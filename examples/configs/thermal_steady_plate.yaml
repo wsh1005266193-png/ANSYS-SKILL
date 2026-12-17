@@ -1,0 +1,15 @@
+# Demo: ANSYS steady-state thermal pre-processing on the same plate.
+# Holes/bosses/planar slivers stay by default; small unprotected fillets and
+# spherical corner blends are cleaned.  Heat-source and cooling regions are
+# declared explicitly to demonstrate module-specific protected kinds.
+mode: thermal-steady
+tolerances:
+  small_fillet_radius: 1.5
+protected_regions:
+  - name: heater_zone
+    kind: heat_source
+    box: {min: [65, 25, -1], max: [75, 35, 11]}
+  - name: cooling_hole
+    kind: cooling
+    sphere: {center: [85, 30, 5], radius: 3.5}
+

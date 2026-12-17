@@ -1,0 +1,14 @@
+# Demo: ANSYS transient thermal pre-processing.  The transient profile uses a
+# larger default protection margin around heat-source regions (2% of bbox
+# diagonal instead of 1%), so features near a heat source are kept longer.
+mode: thermal-transient
+tolerances:
+  small_fillet_radius: 1.5
+protected_regions:
+  - name: heater_zone
+    kind: heat_source
+    box: {min: [65, 25, -1], max: [75, 35, 11]}
+  - name: thermal_mass_boss
+    kind: thermal_mass
+    sphere: {center: [20, 15, 12], radius: 3.0}
+

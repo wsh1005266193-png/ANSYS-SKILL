@@ -1,0 +1,16 @@
+# Demo: ANSYS Icepak pre-processing on a plate with a thin cooling fin.
+# Thin planar faces may be functional fins, so Icepak leaves them untouched
+# unless rules.planar_slivers is explicitly enabled.  Heat-source, heatsink and
+# airflow areas are protected.
+mode: icepak
+protected_regions:
+  - name: heatsink_fin
+    kind: heatsink
+    box: {min: [38, 27, 9], max: [62, 33, 21]}
+  - name: airflow_over_fin
+    kind: airflow
+    box: {min: [-1, -1, 10], max: [101, 61, 21]}
+  - name: board_hotspot
+    kind: heat_source
+    box: {min: [35, 20, 9], max: [65, 40, 11]}
+

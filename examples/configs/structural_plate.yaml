@@ -1,0 +1,24 @@
+# Demo: 100x60x10 rounded plate with two small holes and one small boss.
+# Protect a load patch and the contact/mounting hole at (85,30); the other
+# small hole, the small boss and unprotected small fillets may be removed.
+mode: structural
+rules:
+  fillets: true
+  chamfers: true
+  sliver_faces: true
+  planar_slivers: true
+  small_holes: true
+  small_bosses: true
+tolerances:
+  small_fillet_radius: 1.5
+  small_hole_radius: 2.0
+  small_boss_radius: 2.0
+  small_boss_height: 4.0
+protected_regions:
+  - name: load_patch
+    kind: load
+    box: {min: [42, 26, -1], max: [58, 34, 11]}
+  - name: retained_contact_hole
+    kind: contact
+    box: {min: [83, 28, -1], max: [87, 32, 11]}
+
