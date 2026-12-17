@@ -33,6 +33,7 @@ __all__ = [
     "make_boss_and_blind_hole_plate",
     "make_cavity_cover_assembly",
     "make_thermal_finned_plate",
+    "make_high_boss_with_tall_post",
 ]
 
 # 板/盒件的基础尺寸（mm）；各夹具的局部特征均落在此坐标系内。
@@ -340,6 +341,25 @@ def make_thermal_finned_plate(path: str | Path) -> Path:
     shape = _fuse(plate, fin, "thermal finned plate fuse")
 
     _ensure_valid_solids(shape, "make_thermal_finned_plate", expected_solids=1)
+    return _export_step(shape, path)
+
+
+def make_high_boss_with_tall_post(path: str | Path, *, split_axial: bool = False) -> Path:
+    """高凸台轴向分段回归夹具。
+
+    基体 100x60x10；角落基准柱 r=2 高 10 (z=10..20，用于抬高整体 bbox)；
+    中心功能凸台 r=1.5 高 8 (z=10..18)。``split_axial=True`` 时由两段
+    r=1.5、高 4 (z=10..14 与 z=14..18) 的圆柱分别 fuse 形成同一凸台的两个
+    轴向圆柱面；两段共享同一 axis_origin 但真实总高 8。
+    """
+    base = _make_box(100.0, 60.0, 10.0)
+    shape = _fuse(base, _make_z_cylinder(10.0, 10.0, 10.0, 2.0, 10.0), "tall post fuse")
+    if split_axial:
+        shape = _fuse(shape, _make_z_cylinder(50.0, 30.0, 10.0, 1.5, 4.0), "lower high-boss segment fuse")
+        shape = _fuse(shape, _make_z_cylinder(50.0, 30.0, 14.0, 1.5, 4.0), "upper high-boss segment fuse")
+    else:
+        shape = _fuse(shape, _make_z_cylinder(50.0, 30.0, 10.0, 1.5, 8.0), "high boss fuse")
+    _ensure_valid_solids(shape, f"make_high_boss_with_tall_post(split_axial={split_axial})")
     return _export_step(shape, path)
 
 

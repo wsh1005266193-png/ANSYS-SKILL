@@ -22,6 +22,10 @@ def models(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
         "boss_blind": fixture_factory.make_boss_and_blind_hole_plate(root / "boss_blind.step"),
         "assembly": fixture_factory.make_cavity_cover_assembly(root / "cavity_cover.step"),
         "finned": fixture_factory.make_thermal_finned_plate(root / "finned.step"),
+        "high_boss_single": fixture_factory.make_high_boss_with_tall_post(root / "high_boss_single.step"),
+        "high_boss_split": fixture_factory.make_high_boss_with_tall_post(
+            root / "high_boss_split.step", split_axial=True
+        ),
     }
 
 

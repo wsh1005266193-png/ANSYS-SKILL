@@ -7,10 +7,11 @@ import math
 from typing import Iterable, Sequence
 
 from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRep import BRep_Tool
 from OCP.BRepGProp import BRepGProp, BRepGProp_Face
 from OCP.GProp import GProp_GProps
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
-from OCP.TopExp import TopExp
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
+from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopTools import TopTools_IndexedMapOfShape
 from OCP.TopoDS import TopoDS, TopoDS_Face, TopoDS_Shape, TopoDS_Solid
 from OCP.gp import gp_Pnt, gp_Vec
@@ -39,6 +40,8 @@ class FaceGeometry:
     axis_origin: tuple[float, float, float] | None = None
     axis_direction: tuple[float, float, float] | None = None
     angular_samples: tuple[float, ...] | None = None
+    axial_min: float | None = None
+    axial_max: float | None = None
 
 
 @dataclass
@@ -178,6 +181,28 @@ def _cylinder_infos(adaptor: BRepAdaptor_Surface, face: TopoDS_Face) -> dict[str
         rx, ry, rz = sx - projection * dx, sy - projection * dy, sz - projection * dz
         angle = math.atan2(rx * ey[0] + ry * ey[1] + rz * ey[2], rx * ex[0] + ry * ex[1] + rz * ex[2])
         samples.append(angle % TWO_PI)
+    # Actual axial bounds come from the face geometry projected onto the
+    # canonical axis.  Never derive them from axis_origin: that origin is an
+    # arbitrary point on the infinite axis and is shared by all faces of a
+    # split cylinder, which would collapse an 8 mm segmented boss to 4 mm.
+    axial_projections: list[float] = []
+    vertex_explorer = TopExp_Explorer(face, TopAbs_VERTEX)
+    while vertex_explorer.More():
+        vertex = TopoDS.Vertex_s(vertex_explorer.Current())
+        point_v = BRep_Tool.Pnt_s(vertex)
+        axial_projections.append(
+            float(point_v.X()) * dx + float(point_v.Y()) * dy + float(point_v.Z()) * dz
+        )
+        vertex_explorer.Next()
+    for u_probe in (u0, 0.5 * (u0 + u1), u1):
+        for v_probe in (v0, v1):
+            probe = gp_Pnt()
+            adaptor.D0(u_probe, v_probe, probe)
+            axial_projections.append(
+                float(probe.X()) * dx + float(probe.Y()) * dy + float(probe.Z()) * dz
+            )
+    axial_min = min(axial_projections)
+    axial_max = max(axial_projections)
     return {
         "radius": radius,
         "angular_span": angular_span,
@@ -186,6 +211,8 @@ def _cylinder_infos(adaptor: BRepAdaptor_Surface, face: TopoDS_Face) -> dict[str
         "axis_origin": axis_origin,
         "axis_direction": axis_direction,
         "angular_samples": tuple(samples),
+        "axial_min": axial_min,
+        "axial_max": axial_max,
     }
 
 
@@ -356,11 +383,12 @@ def _classify_cylinder_groups(
             or geom.axis_origin is None
             or geom.axis_direction is None
             or geom.angular_samples is None
+            or geom.axial_min is None
+            or geom.axial_max is None
         ):
             continue
         direction = geom.axis_direction
         matched: int | None = None
-        created = False
         for gpos, group in enumerate(groups):
             gdir = group["direction"]
             assert isinstance(gdir, tuple)
@@ -371,6 +399,12 @@ def _classify_cylinder_groups(
                 continue
             base_radius = float(group["radius"])
             if abs(geom.radius - base_radius) > max(1e-5, 1e-3 * base_radius):
+                continue
+            axial_gap_tolerance = max(1e-4, 1e-3 * max(1.0, base_radius))
+            if (
+                geom.axial_max < float(group["axial_min"]) - axial_gap_tolerance
+                or geom.axial_min > float(group["axial_max"]) + axial_gap_tolerance
+            ):
                 continue
             origin = geom.axis_origin
             base_origin = group["origin"]
@@ -389,30 +423,17 @@ def _classify_cylinder_groups(
                 "radius": geom.radius,
                 "concave": geom.concave,
                 "samples": [],
-                "min_proj": 0.0,
-                "max_proj": 0.0,
+                "axial_min": float(geom.axial_min),
+                "axial_max": float(geom.axial_max),
             }
             groups.append(group)
             matched = len(groups) - 1
-            created = True
         group = groups[matched]
         samples = group["samples"]
         assert isinstance(samples, list)
         samples.extend(geom.angular_samples)
-        origin = geom.axis_origin
-        base_origin = group["origin"]
-        assert isinstance(base_origin, tuple)
-        direction = group["direction"]
-        assert isinstance(direction, tuple)
-        relative = tuple(origin[i] - base_origin[i] for i in range(3))
-        center_proj = sum(a * b for a, b in zip(relative, direction))
-        half_axial = 0.5 * float(geom.axial_length or 0.0)
-        if created:
-            group["min_proj"] = center_proj - half_axial
-            group["max_proj"] = center_proj + half_axial
-        else:
-            group["min_proj"] = min(float(group["min_proj"]), center_proj - half_axial)
-            group["max_proj"] = max(float(group["max_proj"]), center_proj + half_axial)
+        group["axial_min"] = min(float(group["axial_min"]), float(geom.axial_min))
+        group["axial_max"] = max(float(group["axial_max"]), float(geom.axial_max))
         face_group[pos] = matched
 
     decisions: dict[int, tuple[str, str] | None] = {}
@@ -422,7 +443,7 @@ def _classify_cylinder_groups(
         full_circle = _max_angular_gap(samples) <= 0.22
         radius = float(group["radius"])
         concave = bool(group["concave"])
-        axial_extent = float(group["max_proj"]) - float(group["min_proj"])
+        axial_extent = float(group["axial_max"]) - float(group["axial_min"])
         if full_circle:
             if concave:
                 decision: tuple[str, str] | None = (

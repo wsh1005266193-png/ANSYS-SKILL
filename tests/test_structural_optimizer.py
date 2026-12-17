@@ -262,6 +262,44 @@ protected_regions:
     assert boss["face_count"] == 3
 
 
+@pytest.mark.parametrize("fixture_name", ["high_boss_single", "high_boss_split"])
+def test_axially_split_tall_boss_is_not_mistaken_for_small_boss(
+    models: dict[str, Path], tmp_path: Path, fixture_name: str
+) -> None:
+    cfg = _write_config(
+        tmp_path,
+        f"{fixture_name}.yaml",
+        """mode: structural
+tolerances: {small_boss_radius: 1.8, small_boss_height: 4.5}
+protected_regions:
+  - name: load_patch
+    kind: load
+    box: {min: [42, 26, -1], max: [58, 34, 5]}
+""",
+    )
+    out = tmp_path / f"{fixture_name}.step"
+    before = inspect_file(models[fixture_name])
+    result = optimize_file(models[fixture_name], out, config_path=cfg).to_dict()
+    assert not any(item["kind"] == "boss" for item in result["removed_features"])
+    assert result["volume_after"] == pytest.approx(result["volume_before"], abs=1e-6)
+    # Center functional boss (r=1.5) is 8 mm tall and must remain complete.
+    center_cylinders = [
+        face
+        for face in inspect_file(out)["faces"]
+        if face["surface"] == "cylinder"
+        and face["radius"] == pytest.approx(1.5)
+        and abs(face["center"][0] - 50.0) < 0.5
+        and abs(face["center"][1] - 30.0) < 0.5
+    ]
+    assert center_cylinders
+    # The boss top cap at z=18 must also remain.
+    assert any(
+        face["surface"] == "plane"
+        and face["center"] == pytest.approx([50.0, 30.0, 18.0], abs=1e-3)
+        for face in inspect_file(out)["faces"]
+    )
+
+
 def test_output_cannot_overwrite_input(models: dict[str, Path], tmp_path: Path) -> None:
     source = tmp_path / "copy.step"
     source.write_bytes(models["rounded"].read_bytes())
