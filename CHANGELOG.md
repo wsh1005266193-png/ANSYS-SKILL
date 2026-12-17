@@ -2,6 +2,15 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [0.4.0] - 2026-12-17
+
+### Changed
+
+- Moved `SIM-GEOM-OPT` from an independent `MAVIS` submodule into `ANSYS-SKILL` as an ordinary subskill at `subskills/sim-geom-opt/` (history preserved via git subtree).  `MAVIS/SIM-GEOM-OPT` submodule is retired/archived; ANSYS-SKILL is the single maintenance repository.
+- `cae_auto.geometry_optimization` now resolves `subskills/sim-geom-opt` relative to the ANSYS-SKILL repository; env overrides `SIM_GEOM_OPT_HOME`/`SIM_GEOM_OPT_PYTHON` remain.  CLI `optimize-geometry` unchanged.
+- Isolated subskill `.venv` lives at `subskills/sim-geom-opt/.venv` and is not committed; root ANSYS-SKILL environment remains untouched.
+- Docs updated for subskill layout; default resolver regression test added.  Unit tests: 719 passed (2 existing PyVista warnings).
+
 ## [0.3.0] - 2026-12-17
 
 ### Added

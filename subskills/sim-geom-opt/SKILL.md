@@ -13,7 +13,7 @@ description: 面向 ANSYS 结构/热仿真的载荷感知 CAD 几何前处理能
 
 ## 入口
 
-仓库：`G:\GitHub\MAVIS\SIM-GEOM-OPT`，独立虚拟环境：`.venv\Scripts\python.exe`。
+仓库：`G:\GitHub\MAVIS\ANSYS-SKILL\subskills\sim-geom-opt`，独立虚拟环境：`.venv\Scripts\python.exe`。
 
 ```powershell
 $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
@@ -27,7 +27,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
   --mode structural --config <config.yaml> --output <optimized.step>
 ```
 
-或在 `ANSYS-SKILL`（v0.3.0+）中：
+或在 `ANSYS-SKILL`（v0.4.0+）中：
 
 ```powershell
 & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli optimize-geometry `

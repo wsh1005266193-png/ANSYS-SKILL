@@ -46,6 +46,16 @@ def test_resolve_optimizer_root_and_python_from_environment(
     assert geo.resolve_optimizer_python(root.resolve()) == python_exe.resolve()
 
 
+def test_default_resolver_targets_embedded_subskill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SIM_GEOM_OPT_HOME", raising=False)
+    expected = (
+        Path(geo.__file__).resolve().parents[2] / "subskills" / "sim-geom-opt"
+    )
+    assert geo.resolve_optimizer_root() == expected.resolve()
+
+
 def test_optimize_geometry_file_passes_isolated_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

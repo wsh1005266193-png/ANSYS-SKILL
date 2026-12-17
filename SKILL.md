@@ -1,11 +1,11 @@
 ---
 name: ansys-automation
-description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含统一 run_case CLI（静力多载荷/多材料、稳态热含 k/cp、随机振动 PSD、SRS 响应谱、单向热-结构耦合）、真实 Workbench/Mechanical 求解适配、RunManifest 证据、输入契约与离线 plan 预检，以及阶段 B 的环境/许可探测和冒烟基线。用于请求涉及 ANSYS/Mechanical/Workbench 自动化、仿真基准或输入校验的任务；完整组合多物理与螺栓孔位自动映射仍未接入。Fluent 可视化见子技能 ansys-fluent-visualization。
+description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含统一 run_case CLI（静力多载荷/多材料、稳态热含 k/cp、随机振动 PSD、SRS 响应谱、单向热-结构耦合）、真实 Workbench/Mechanical 求解适配、RunManifest 证据、输入契约与离线 plan 预检，以及阶段 B 的环境/许可探测和冒烟基线。用于请求涉及 ANSYS/Mechanical/Workbench 自动化、仿真基准或输入校验的任务；完整组合多物理与螺栓孔位自动映射仍未接入。几何前处理见子技能 sim-geom-opt（subskills/sim-geom-opt/SKILL.md）；Fluent 可视化见子技能 ansys-fluent-visualization。
 ---
 
 # ANSYS Automation（2025-12-17 更新）
 
-当前发布版本：`0.3.0`（见 `VERSION` / `CHANGELOG.md`）。
+当前发布版本：`0.4.0`（见 `VERSION` / `CHANGELOG.md`）。
 
 ## 当前定位与真实边界
 
@@ -23,7 +23,7 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 | `response_spectrum_srs` | `shock.kind=srs`，正 X/Y/Z、单活动体、默认材料；CQC/SRSS、默认 2% 阻尼；不接时程/冲击 PSD/预应力 |
 | `thermal_structural_one_way` | `coupling: thermal_structural_one_way`；单面总热流 → 结构热膨胀；单活动体、固定端同时定温、其余绝热；无机械载荷/重力/对流，默认材料；`allow_model_default_material=True` 必需或显式参数传递 |
 | `plan`（离线） | 不启动求解，列出分析族、所需选择器、缺失规则、缺模型/盘点与阻塞 |
-| `optimize-geometry`（可选，v0.3.0） | 经相邻子仓库 `SIM-GEOM-OPT` 对 STEP 做结构/稳态热/瞬态热/Icepak 几何前处理；不划网格、不求解；在独立 venv 子进程运行，不改现有求解路径 |
+| `optimize-geometry`（可选，v0.4.0） | 经本仓库子技能 `subskills/sim-geom-opt` 对 STEP 做结构/稳态热/瞬态热/Icepak 几何前处理；不划网格、不求解；在子技能独立 venv 子进程运行，不改现有求解路径 |
 
 **明确未完成/一律拒绝（不静默忽略）**：
 - 带机械载荷/重力的热-结构组合、热+PSD、静力+PSD、随机+冲击等组合多物理统一 DAG；
@@ -93,9 +93,9 @@ $py = "$PWD\.venv\Scripts\python.exe"
 | `src/cae_auto/planning/` | 各分析族契约→求解配置解析；显式拒绝未实现组合；`plan` 预检 |
 | `src/cae_auto/ansys/` | 共享 Workbench 批处理/互斥锁、静力/多材料/热/PSD/SRS/耦合生成器与回读、RST 读取 |
 | `src/cae_auto/pipeline.py`, `cli.py` | 统一路由、RunManifest、指标摘要、`plan/inventory/run-case` CLI；`cli.py` 另含可选 `optimize-geometry` 分支（延迟导入） |
-| `src/cae_auto/geometry_optimization.py` | 可选几何前处理桥接：定位相邻 SIM-GEOM-OPT 与独立 venv，子进程调用并解析 JSON；不导入 OCP |
+| `src/cae_auto/geometry_optimization.py` | 可选几何前处理桥接：定位子技能 subskills/sim-geom-opt 与独立 venv，子进程调用并解析 JSON；不导入 OCP |
 | `src/cae_auto/run_manifest.py` | 版本化运行清单、阶段状态机、证据/SHA-256 校验 |
-| `tests/unit/` | 离线单测（当前 718 passed，2 PyVista warnings）；部分测试引用本机真实运行目录 |
+| `tests/unit/` | 离线单测（当前 719 passed，2 PyVista warnings）；部分测试引用本机真实运行目录 |
 | `cases/_benchmarks/` | 受控夹具：解析悬臂、载荷、多材料两段杆、热、随机振动、SRS、热-结构耦合 |
 | `scripts/core/` 等 | 保留的阶段 B 旧入口：环境/许可探测、gRPC/ACT 冒烟、单位换算、基础几何体检、MAPDL 验证模式守卫 |
 
@@ -112,7 +112,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 - PyMechanical gRPC/ACT 曾实测可用，本机 v252 基础版需 `transport_mode="insecure"`；脚本要求返回 `MECH-SMOKE-OK` 哨兵。
 - 直接 PyMAPDL 求解受 node-lock 许可阻塞；`VERIFICATION RUN ONLY` 必须立即失败，扫描完整 `.out/.err`，没有输出也失败。
 - AEDT/Icepak 缺本体与许可，不可用。
-- Fluent 仅保留 `subskills/ansys-fluent-visualization/` 可视化子技能。
+- 子技能：`subskills/sim-geom-opt/` 几何前处理；`subskills/ansys-fluent-visualization/` Fluent 可视化。
 
 ## 操作纪律
 

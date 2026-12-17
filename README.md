@@ -1,6 +1,6 @@
 # ANSYS-SKILL
 
-ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块维护。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v0.3.0**（见 `VERSION`、`CHANGELOG.md`）。
+ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块维护。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v0.4.0**（见 `VERSION`、`CHANGELOG.md`）。
 
 ## 内容
 
@@ -9,7 +9,7 @@ SKILL.md                              # 当前技能入口、能力范围与失�
 pyproject.toml                        # cae_auto 包与依赖
 requirements.txt                      # 本机已实测直接依赖
 src/cae_auto/                         # 契约、规划、ANSYS 适配器、pipeline、CLI、RunManifest、RST 读取
-src/cae_auto/geometry_optimization.py # 可选几何前处理桥接（独立子进程调用 SIM-GEOM-OPT）
+src/cae_auto/geometry_optimization.py # 可选几何前处理桥接（独立子进程调用子技能 subskills/sim-geom-opt）
 config/defaults.yaml                  # 版本化默认假设/求解资源策略
 templates/user_case_full_template.yaml# 用户完整案件输入模板
 docs/ANSYS_AUTO_SIMULATION_PLAN.md    # 批准方案与逐轮变更
@@ -17,9 +17,11 @@ docs/USER_INPUT_GUIDE.md              # 当前路由边界、输入要求、操�
 docs/GEOMETRY_OPTIMIZATION.md         # 可选几何前处理入口与 ID 变更注意事项
 docs/阶段A_方案设计.md / 阶段B_环境实测报告.md # 历史基线（保留）
 cases/_benchmarks/                    # 真实夹具与契约样例
-tests/unit/, tests/integration/       # 离线单测（718 passed）与真实求解驱动
+tests/unit/, tests/integration/       # 离线单测（719 passed）与真实求解驱动
 reports/*.md                          # 验证报告/复核记录（Markdown 摘要）
-scripts/, configs/, subskills/        # 旧阶段 B 入口与 Fluent 可视化子技能
+subskills/sim-geom-opt/               # 几何前处理子技能（独立 venv，可选 optimize-geometry 桥接调用）
+subskills/ansys-fluent-visualization/ # Fluent 可视化子技能
+scripts/, configs/                    # 旧阶段 B 入口
 ```
 
 ## 快速使用
@@ -34,7 +36,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 & $py -X utf8 -m cae_auto.cli plan <case.yaml>
 & $py -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
 & $py -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
-# 可选：先用相邻 SIM-GEOM-OPT 做几何简化，再用优化后的 STEP 更新 case 并重新 inventory
+# 可选：先用子技能 subskills/sim-geom-opt 做几何简化，再用优化后的 STEP 更新 case 并重新 inventory
 & $py -X utf8 -m cae_auto.cli optimize-geometry input.step --mode structural --config geom.yaml --output optimized.step
 ```
 
@@ -43,7 +45,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 ## 当前能力边界
 
 - **已真实验证**：几何盘点；静力多载荷/多材料；稳态热（模型默认或显式 k/cp）；单材料基础随机振动 PSD；单材料 SRS 响应谱；无机械载荷的单向热→结构耦合；RunManifest。
-- **可选几何前处理（v0.3.0）**：`optimize-geometry` 经独立子进程调用相邻 `SIM-GEOM-OPT`，支持结构、稳态热、瞬态热、Icepak 四类几何清理；不生成网格、不启动求解；`plan`/`inventory`/`run-case` 原行为不变。
+- **可选几何前处理（v0.4.0）**：`optimize-geometry` 经独立子进程调用本仓库子技能 `subskills/sim-geom-opt`，支持结构、稳态热、瞬态热、Icepak 四类几何清理；不生成网格、不启动求解；`plan`/`inventory`/`run-case` 原行为不变。
 - **尚不支持自动调度**：带机械载荷/重力的热-结构组合、静力预应力→随机/冲击、热+PSD、多材料热/动态、螺栓位置→孔/面自动映射、时程冲击、疲劳/塑性等。`plan`/resolver 会显式拒绝，`templates` 注释了字段状态。
 - **默认假设**必须透明：随机振动当前 1% 阻尼/6 阶；SRS 2% 阻尼/CQC；热-结构原型默认材料；显式材料属性在未实现路由会被拒绝而不是忽略。
 - ANSYS 2025 R2（v252）为第三方整合安装，Mechanical 当前可用；直接 MAPDL solver 许可 node-lock 阻塞，伪验证模式必须失败。
@@ -51,4 +53,4 @@ $py = "$PWD\.venv\Scripts\python.exe"
 
 ## 同步
 
-本仓库为私有 `wsh1005266193-png/ANSYS-SKILL`；`G:\GITHUB\MAVIS` 通过子模块 `ANSYS-SKILL` 引用。更新时先推送本仓库 main，再在 MAVIS 提交并推送新子模块指针。可选的 `SIM-GEOM-OPT` 与本仓库并排，位于 `G:\GitHub\MAVIS\SIM-GEOM-OPT`。本机 DSH `~\.dsh\skills\ansys-automation` 通过目录联接发现本仓库。详见仓库根 `SKILL.md`。
+本仓库为私有 `wsh1005266193-png/ANSYS-SKILL`；`G:\GITHUB\MAVIS` 通过子模块 `ANSYS-SKILL` 引用。更新时先推送本仓库 main，再在 MAVIS 提交并推送新子模块指针。几何前处理子技能位于本仓库 `subskills/sim-geom-opt/`，不再单独作为子模块维护；本机 DSH `~/.dsh/skills/ansys-automation` 通过目录联接发现本仓库，另有 `~/.dsh/skills/sim-geom-opt` 指向该子技能。详见仓库根 `SKILL.md`。

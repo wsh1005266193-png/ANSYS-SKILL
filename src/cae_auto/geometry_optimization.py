@@ -55,24 +55,30 @@ class GeometryOptimizationOutcome:
 
 
 def resolve_optimizer_root() -> Path:
-    """Locate the sibling SIM-GEOM-OPT checkout without touching sys.path."""
+    """Locate the SIM-GEOM-OPT subskill inside ANSYS-SKILL without touching sys.path."""
     candidates: list[Path] = []
     env_root = os.environ.get("SIM_GEOM_OPT_HOME")
     if env_root:
         candidates.append(Path(env_root))
     here = Path(__file__).resolve()
-    # .../MAVIS/ANSYS-SKILL/src/cae_auto/geometry_optimization.py -> .../MAVIS
-    if len(here.parents) > 3:
-        candidates.append(here.parents[3] / "SIM-GEOM-OPT")
+    # .../ANSYS-SKILL/src/cae_auto/geometry_optimization.py -> .../ANSYS-SKILL
+    if len(here.parents) > 2:
+        candidates.append(here.parents[2] / "subskills" / "sim-geom-opt")
     cwd = Path.cwd().resolve()
-    candidates.extend((cwd / "SIM-GEOM-OPT", cwd.parent / "SIM-GEOM-OPT"))
+    candidates.extend(
+        (
+            cwd / "subskills" / "sim-geom-opt",
+            cwd.parent / "subskills" / "sim-geom-opt",
+        )
+    )
     for candidate in candidates:
         entry = candidate / "src" / "sim_geom_opt" / "__main__.py"
         if entry.is_file():
             return candidate.resolve()
     searched = "; ".join(str(p) for p in candidates)
     raise GeometryOptimizationError(
-        "未找到 SIM-GEOM-OPT。请设置环境变量 SIM_GEOM_OPT_HOME 或将其与 ANSYS-SKILL 并排放置；"
+        "未找到 SIM-GEOM-OPT 子技能。请检查 ANSYS-SKILL/subskills/sim-geom-opt，"
+        "或设置环境变量 SIM_GEOM_OPT_HOME；"
         f"已检查: {searched}"
     )
 

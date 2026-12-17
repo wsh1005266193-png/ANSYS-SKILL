@@ -80,7 +80,7 @@ powershell -ExecutionPolicy Bypass -File scripts\run_examples.ps1
 
 ## 6. 与 ANSYS-SKILL 配合
 
-若使用 `ANSYS-SKILL` v0.3.0+，可以：
+若使用 `ANSYS-SKILL` v0.4.0+，可以：
 
 ```powershell
 cd G:\GitHub\MAVIS\ANSYS-SKILL

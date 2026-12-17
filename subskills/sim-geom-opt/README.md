@@ -22,7 +22,7 @@
 本机使用 Python 3.12 独立虚拟环境（避免改动 ANSYS-SKILL 现有 `.venv`）：
 
 ```powershell
-cd G:\GitHub\MAVIS\SIM-GEOM-OPT
+cd G:\GitHub\MAVIS\ANSYS-SKILL\subskills\sim-geom-opt
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
@@ -126,7 +126,7 @@ sim-geom-opt/
 
 ## 与 ANSYS-SKILL 的衔接
 
-新子仓库通过相邻的 `ANSYS-SKILL`（v0.3.0+）提供可选命令：
+本子技能通过 `ANSYS-SKILL`（v0.4.0+）提供可选命令：
 
 ```powershell
 cd G:\GitHub\MAVIS\ANSYS-SKILL

@@ -1,7 +1,7 @@
-# 可选几何前处理：SIM-GEOM-OPT
+# 可选几何前处理子技能：SIM-GEOM-OPT
 
-`ANSYS-SKILL` 自 v0.3.0 起提供一个**可选**的几何前处理接口，调用相邻子仓库
-`G:\GitHub\MAVIS\SIM-GEOM-OPT`。它只做 CAD 几何简化，不生成网格、不运行 ANSYS
+`ANSYS-SKILL` 自 v0.4.0 起将几何前处理作为普通子技能内置于
+`subskills/sim-geom-opt/`，并通过可选命令 `optimize-geometry` 调用。它只做 CAD 几何简化，不生成网格、不运行 ANSYS
 求解、不生成验证报告，也不改变现有 `plan` / `inventory` / `run-case` 的行为。
 
 ## 为什么是独立命令
@@ -31,8 +31,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 
 桥接层只使用标准库，优先读取：
 
-- `SIM_GEOM_OPT_HOME`：SIM-GEOM-OPT 仓库根路径；否则寻找与 ANSYS-SKILL 并排的
-  `SIM-GEOM-OPT`；
+- `SIM_GEOM_OPT_HOME`：覆盖子技能根路径；默认定位本仓库 `subskills/sim-geom-opt`；
 - `SIM_GEOM_OPT_PYTHON`：优化器 Python 解释器；否则使用其
   `.venv\Scripts\python.exe`。
 
@@ -43,7 +42,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 ## 与现有流水线衔接
 
 ```powershell
-# 0. 先在 SIM-GEOM-OPT 中 inspect 原始 STEP，查看面 ID/质心并填写 protected_regions（见其 README）
+# 0. 先在 subskills/sim-geom-opt 中 inspect 原始 STEP，查看面 ID/质心并填写 protected_regions（见其 README）
 # 1. 优化几何，输出新的 STEP
 & $py -X utf8 -m cae_auto.cli optimize-geometry input.step `
   --mode structural --config geom.yaml --output optimized.step
@@ -63,5 +62,5 @@ $py = "$PWD\.venv\Scripts\python.exe"
 标准输出为单个 JSON，包含模式、优化前后实体/面/边数量、体积、被移除特征摘要和
 警告。原模型始终只读，优化结果写入 `--output`；输入输出不能为同一路径。
 
-规则、阈值、`protected_regions` 的完整语法见 `SIM-GEOM-OPT/README.md` 与
-`SIM-GEOM-OPT/docs/USER_GUIDE.md`。
+规则、阈值、`protected_regions` 的完整语法见 `subskills/sim-geom-opt/README.md` 与
+`subskills/sim-geom-opt/docs/USER_GUIDE.md`。
