@@ -1,0 +1,31 @@
+# Changelog
+
+## [0.1.2] - 2026-12-17
+
+### Fixed
+
+- Broken-fillet-fragment healing: residual convex arc fragments are removed together with their matched tiny vertical side facets (same axial span, perpendicular to axis, unprotected), restoring the sharp corner. Real DZ097 cavity: all 16 residual r2.5 arcs removed (0 remaining), final faces structural 467→192 / thermal 467→197.
+- Envelope guard now compares each attempt against the current solid bbox; only boss removals may shrink the envelope by up to small_boss_height. Prevents trim groups from lowering the DZ097 top rail from z=20 to z=18.5 while preserving valid small-boss cleanup.
+- Added healing-plan regression tests; tests now 61 passed.
+
+## [0.1.1] - 2026-12-17
+
+### Fixed
+
+- Candidate grouping now only unions adjacent candidate faces of the same feature kind.  On the real DZ097 cavity model, touching holes/fillets/chamfers/planar trims previously merged into giant mixed groups, causing premature volume-guard rejection and inconsistent structural vs. thermal cleanup.
+- Planar `chamfer`/`sliver` classification now requires a strip-like aspect ratio (`area / perimeter² <= 0.035`).  Compact small pocket-bottom/pad faces (e.g. area 43.5 mm² near φ2.05 holes) are no longer misclassified as planar chamfers and removed with their adjacent holes.
+- Regression tests added for kind-separated grouping and compact planar faces; real-model validation on DZ097 cavity (467 faces, 1 solid) now preserves all 33 small holes by default while removing small fillets and chamfer faces.
+
+## [0.1.0] - 2026-12-17
+
+### Added
+
+- Initial load-aware CAD geometry pre-processor for ANSYS structural and thermal pre-processing.
+- Four independent modes: `structural`, `thermal-steady`, `thermal-transient`, `icepak`.
+- OCP/OpenCascade STEP read/write, face measurement, feature classification, connected candidate grouping and `BRepAlgoAPI_Defeaturing` execution with validity / solid-count / volume / bbox guards.
+- Protected regions by model-space box, sphere and original `inspect` face IDs; whole-solid protection via `protected_solids`.
+- Conservative defaults for thermal modes (preserve planar slivers / small holes / small bosses) and structural fallback when no protected regions are supplied.
+- CLI `inspect` / `optimize`, example configs, synthetic CAD fixture factory, 56 automated tests and documentation.
+- Protected-face survival guard, target-group disappearance verification, skipped-feature reasons, and split-cylinder aggregation so incomplete/merged features are neither misclassified nor over-reported.
+- Axial bounds of cylindrical fragments are computed from actual face vertices projected onto the canonical axis; only overlapping/adjacent axial intervals merge, so an axially segmented tall boss is not underestimated and deleted.
+- Optional zero-dependency bridge in sibling `ANSYS-SKILL` v0.3.0 (`cae-auto optimize-geometry`).

@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sim-geom-opt"
+version = "0.1.2"
+description = "Load-aware CAD geometry optimization for ANSYS structural and thermal simulation pre-processing"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "cadquery-ocp==7.9.3.1.1",
+  "cadquery-ocp-proxy==7.9.3.1.1",
+  "vtk==9.6.2",
+  "numpy>=2.0",
+  "PyYAML>=6.0,<7",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+sim-geom-opt = "sim_geom_opt.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-ra"

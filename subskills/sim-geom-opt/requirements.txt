@@ -1,0 +1,7 @@
+cadquery-ocp==7.9.3.1.1
+cadquery-ocp-proxy==7.9.3.1.1
+vtk==9.6.2
+numpy>=2.0
+PyYAML>=6.0,<7
+pytest>=8
+

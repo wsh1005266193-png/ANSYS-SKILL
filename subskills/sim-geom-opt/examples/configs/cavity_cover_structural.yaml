@@ -1,0 +1,17 @@
+# Demo: simple two-solid cavity + cover assembly.
+# Protect the flange/contact plane and the cover mounting zone; unprotected
+# small fillets on the cavity may be removed while two solids stay separate.
+mode: structural
+tolerances:
+  small_fillet_radius: 1.5
+  small_hole_radius: 2.0
+  small_boss_radius: 2.0
+  small_boss_height: 4.0
+protected_regions:
+  - name: flange_contact
+    kind: contact
+    box: {min: [0, 0, 28], max: [100, 80, 33]}
+  - name: cover_mount_zone
+    kind: constraint
+    box: {min: [7, 0, 30], max: [13, 5, 33]}
+

@@ -1,0 +1,58 @@
+---
+name: sim-geom-opt
+description: 面向 ANSYS 结构/热仿真的载荷感知 CAD 几何前处理能力。按结构（受力/约束/接触）和热（稳态热/瞬态热/Icepak 热源/散热路径）四个独立模式，清理小圆角、小倒角、碎面碎边、非关键小孔/小凸台，输出优化 STEP；不划网格、不启动求解、不出验证报告。
+---
+
+# SIM-GEOM-OPT（几何前处理）
+
+## 能力边界
+
+- **做**：读 STEP，识别小圆角/倒角/碎面/小孔/小凸台，按工况保护区域过滤后执行 OpenCascade 去特征，输出新的 STEP 副本与简短 JSON 摘要。
+- **不做**：不划分网格、不生成网格控制、不启动 ANSYS、不做结果验证报告、不做力-热耦合、不做拓扑/尺寸重设计。
+- **四个独立模式**：`structural`、`thermal-steady`、`thermal-transient`、`icepak`。规则、默认阈值、保护区类型、输出互相独立。
+
+## 入口
+
+仓库：`G:\GitHub\MAVIS\SIM-GEOM-OPT`，独立虚拟环境：`.venv\Scripts\python.exe`。
+
+```powershell
+$env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
+$py = "$PWD\.venv\Scripts\python.exe"
+
+# 盘点面/实体 ID
+& $py -X utf8 -m sim_geom_opt inspect <model.step>
+
+# 优化
+& $py -X utf8 -m sim_geom_opt optimize <model.step> `
+  --mode structural --config <config.yaml> --output <optimized.step>
+```
+
+或在 `ANSYS-SKILL`（v0.3.0+）中：
+
+```powershell
+& .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli optimize-geometry `
+  <model.step> --mode structural --config <config.yaml> --output <optimized.step>
+```
+
+桥接层通过独立子进程调用本仓库 `.venv`，不污染 ANSYS-SKILL 环境。几何简化后必须用优化模型重新 `inventory` 并更新选择器。
+
+## 使用步骤
+
+1. 先 `inspect` 看面 ID/质心/包围盒；
+2. 选 `mode`，在 YAML 里写 `protected_regions`（载荷/约束/接触，或热源/散热/热接触/风道等）；
+3. 运行 `optimize`，检查 JSON 摘要中的删除特征、前后面数和警告；
+4. 将输出 STEP 导入 ANSYS 做网格和求解验证。
+
+详细配置、阈值含义、模式差异、限制与示例见 `README.md`、`docs/USER_GUIDE.md`、`docs/DESIGN.md`。
+
+## 默认策略速查
+
+| 模式 | 小圆角/碎面 | 平面薄片 | 小孔 | 小凸台 | 默认保护边界 |
+|---|---|---|---|---|---|
+| structural | 删 | 删 | 删（有保护区时默认；无保护区自动关闭） | 删（同上） | 0 |
+| thermal-steady | 删 | 保留 | 保留 | 保留 | 1% 包围盒对角线 |
+| thermal-transient | 删 | 保留 | 保留 | 保留 | 2% 包围盒对角线 |
+| icepak | 删 | 保留 | 保留 | 保留 | 1.5% 包围盒对角线 |
+
+热模式中“平面薄片”可能正是散热筋，因此默认不删；确认不是散热结构时才在 `rules.planar_slivers: true` 显式开启。详细边界和测试证据见 `README.md`。
+
