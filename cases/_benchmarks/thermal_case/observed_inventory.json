@@ -114,6 +114,7 @@
     }
   ],
   "body_count": 1,
+  "model_sha256": "a2397cbe11a979b5fb97fa03faf570b0cb2505353670c2d8ce4618a46be7c975",
   "raw_coordinate_note": "vertices/centroids/areas/volume are raw geometry-interface numbers; infer CAD unit before mapping selectors",
   "schema_version": "1.0"
 }

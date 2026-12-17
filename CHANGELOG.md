@@ -2,6 +2,40 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [0.5.0] - 2026-12-18
+
+### Added
+
+- Independent mesh-only capability under `cae_auto.meshing`, two separate domain modules (no cross-imports of rules; only `common` and `backends` shared):
+  - `mesh-structural`: structural mesh in ANSYS Mechanical (`Static Structural` host; default quadratic; auto/explicit sizing; curvature capture; body/face local sizing) for static, transient, modal, random-vibration/PSD, response-spectrum and topology-optimization pre-processing.
+  - `mesh-thermal`: solid-conduction branch only (`kind: thermal`, `medium: solid`; `Steady-State Thermal` host; default linear; thermal-specific relaxed gates). `medium: fluid` (Fluent CFD/conjugate heat transfer) is explicitly rejected as reserved/out of current scope; probe notes in `docs/mesh_fluid_notes.md`.
+- `config/mesh_defaults.yaml` with independent `structural` and `thermal.solid` sections; templates `templates/mesh_*.yaml`; benchmark cases under `cases/mesh/`; strict YAML contracts (unknown/duplicate keys, bool-as-number, bad refinements rejected).
+- Post-`GenerateMesh` control readback verification: global size, element order before/after, `UseAdaptiveSizing=False`, curvature angle, growth rate, per-refinement kinds/entity IDs/size/behavior/name/type/suppressed/location.
+- Automatic mesh preview `mesh_preview.png` via Mechanical `ExtAPI.Graphics.ExportImage` (batch mode verified) and ANSYS-native volume quality warning/error counts in reports.
+- **Single-session multi-level studies** (`--all-levels`): one Workbench/Mechanical cold start; per level delete old sizing controls, `ClearGeneratedData()`, re-apply controls, `GenerateMesh()`, read back metrics and export `mesh_preview_<level>.png`. Measured: structural beam 3 levels in 65.9 s wall (Mechanical session 8.0 s) vs three separate cold starts; thermal-solid beam 67.1 s wall (session 7.6 s). Results equal per-level single runs (2110/6313/13376 nodes; 348/1200/2695 elements).
+- Final-backend real evidence: structural beam 3-level study `fastS` (succeeded, all gates/controls pass), thermal-solid beam 3-level study `fastT` (succeeded), clean beam `fastB`, `program_controlled`+Hard `fastPH`; Cantilever `fastQ` honestly `quality_failed` (EQ min 0.0947, AR max 16.563; 2 gates fail, manifest failed). Reports refreshed: `reports/mesh_structural.md`, `reports/mesh_thermal_solid.md`, `docs/MESHING.md` §7.
+- Real-model reference delivery for the SIM-GEOM-OPT optimized DZ097 part: 1.5 mm quadratic mesh (406,024 nodes / 239,555 elements) with screenshot, openable Workbench project and report in `G:\能力\网格划分结果\`; user accepted the appearance as a reference. That delivered run used an experimental `MeshOptimization=True + TargetQuality=0.30` setting which is **deferred by user request and NOT part of the default backend**.
+- 1699 new offline unit tests under `tests/unit/mesh/`; full `tests/unit` suite 2418 passed (2 pre-existing PyVista warnings). Includes 32 study-backend tests (template rendering/IronPython 2.7 compile, read result, multi-level success/quality_failed/missing-level/adaptive-readback-failure paths).
+
+### Fixed (independent audits + real-model findings)
+
+- **Mandatory fix #1 (kept, user-requested)**: v252 default `UseAdaptiveSizing=True` ignored an explicit global `ElementSize` (real DZ097 part: 2.0/1.5/1.0 mm produced identical mesh statistics). Backend now sets `mesh.UseAdaptiveSizing=False`, re-reads it after `GenerateMesh`, and fails controls if the readback is not `False`; final benchmarks confirm global size now changes mesh counts (clean beam 225 vs old 80 elements; thermal beam 400 vs old 336 elements at medium).
+- Mechanical mesh-only script sets `ElementSize` last (v252 clears it when `CaptureCurvature` is toggled); every control is re-read after `GenerateMesh`.
+- Control verification compares readback location IDs, sizing name/type/suppressed, curvature angle, growth rate and element order after mesh; body refinements compare mapped geo-body IDs correctly.
+- Metric identity check is fail-closed when `metric` is missing or mismatched; gate evaluation rejects bool/non-finite values and fails closed on missing metrics.
+- `inventory` now writes `model_sha256` (additive field; real run `meshinv01` verified against the model); mesh specs enforce the binding by default, mismatch/missing rejected unless `allow_unverified_inventory: true` explicitly. Refinements preflight rejects out-of-range body indices, unknown face IDs and overlapping controls; input bytes captured before launch for snapshots.
+- RunManifest stage status aligns with mesh outcome (`quality_failed`/`failed` never recorded as succeeded); study runs reject empty/duplicate levels and execute coarse→medium→fine (single level reports monotonic observation `null`); quality-failure error stays `null` (not `mech_status.txt: OK`); cleanup errors in multi-level runs fail closed; a later level's fatal error no longer wipes earlier completed levels; study setup timeout scales with level count.
+- `raw_length_unit` support (default `mm`); atomic strict JSON; strict defaults loader; report rendering rewritten; `pipeline.py` run-id regex anchored (`\A...\Z`) so trailing newlines are rejected; `SolverBusyError` handled by mesh CLI (exit 2 JSON).
+
+### Known limitations
+
+- No fluid/Fluent mesh branch (out of current scope).
+- Mesh-only: no solver launch, no automatic numerical convergence study; meshes are not auto-fed back into `run-case`; host templates fixed to Static Structural / Steady-State Thermal (mesh rules apply to other structural/thermal analyses, not auto-generated inside those systems).
+- **Deferred**: `MeshOptimization=True + TargetQuality` (improved DZ097 prototype quality but user asked to defer it) is not enabled in the default backend; DZ097 delivered screenshot/project remains a reference and may differ from the default backend output.
+- No automatic heat-source/interface/contact detection; no shells/beams; no explicit Meshing method control (Sweep/MultiZone/etc.); quality gates use min/max/average/std of native volume metrics (v252 has no volume OrthogonalQuality); thresholds are engineering starting points, not product acceptance standards.
+- Single-level runs still pay one Workbench+Mechanical cold start (~45–65 s here); no persistent service/session reuse across CLI calls. `--all-levels` avoids the extra cold starts. Single-session studies fail fast on a fatal script error in a later level (earlier completed levels are preserved in the outcome).
+- This machine's ANSYS is a third-party integrated install whose licensing remains run-by-run evidence.
+
 ## [0.4.1] - 2026-12-17
 
 ### Fixed

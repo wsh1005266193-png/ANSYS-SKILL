@@ -1,0 +1,13 @@
+# CAD model fixtures must be checked out byte-for-byte as stored in Git so
+# model_sha256 fingerprints written by `inventory` remain valid across clones
+# and platforms (no CRLF/LF conversion on geometry files).
+*.step -text
+*.stp -text
+*.iges -text
+*.igs -text
+*.x_t -text
+*.x_b -text
+*.parasolid -text
+*.sat -text
+*.sldprt -text
+*.sldasm -text

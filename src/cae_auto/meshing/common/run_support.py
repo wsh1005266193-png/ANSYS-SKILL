@@ -1,0 +1,190 @@
+"""Shared run-directory, manifest and artifact helpers for mesh-only runs."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from cae_auto import __version__
+from cae_auto.run_manifest import (
+    begin_stage,
+    capture_solver_environment,
+    collect_evidence,
+    create_manifest,
+    finish_stage,
+    make_input_ref,
+    verify_evidence_hashes,
+    write_manifest_atomic,
+)
+
+DEFAULT_RUN_ROOT = Path(r"G:\ansys_work\cae_auto\mesh")
+TOOL_NAME = "cae-auto-mesh"
+_NAME_PATTERN = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
+_GEOMETRY_SUFFIXES = {".step", ".stp", ".x_t", ".x_b", ".parasolid", ".igs", ".iges", ".sat", ".sldprt", ".sldasm"}
+
+
+def validate_run_id(run_id: str) -> str:
+    if not isinstance(run_id, str) or not _NAME_PATTERN.match(run_id):
+        raise ValueError("run_id 必须匹配 [A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+    return run_id
+
+
+def validate_case_id(case_id: str) -> str:
+    if not isinstance(case_id, str) or not _NAME_PATTERN.match(case_id):
+        raise ValueError("case_id 必须匹配 [A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+    return case_id
+
+
+def ensure_ascii_path(path: str | Path, label: str) -> Path:
+    resolved = Path(path).resolve()
+    if not str(resolved).isascii():
+        raise ValueError(f"{label} 必须为 ASCII 路径: {resolved}")
+    return resolved
+
+
+def new_run_dir(run_root: str | Path, case_id: str, run_id: str) -> Path:
+    validate_case_id(case_id)
+    validate_run_id(run_id)
+    root = ensure_ascii_path(run_root, "run_root")
+    run_dir = root / case_id / run_id
+    if not str(run_dir).isascii():
+        raise ValueError(f"run dir 必须为 ASCII: {run_dir}")
+    if run_dir.exists():
+        raise FileExistsError(f"拒绝复用已有运行目录: {run_dir}")
+    return run_dir
+
+
+def write_json(path: str | Path, payload: Any) -> Path:
+    """Atomically write strict JSON (NaN/Infinity are rejected, temp+replace)."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=False, allow_nan=False) + "\n"
+    temp = target.with_name(target.name + f".tmp.{os.getpid()}")
+    try:
+        temp.write_text(text, encoding="utf-8")
+        os.replace(temp, target)
+    finally:
+        if temp.exists():
+            try:
+                temp.unlink()
+            except OSError:
+                pass
+    return target
+
+
+def snapshot_inputs(
+    run_dir: str | Path,
+    *,
+    spec_source: str | Path,
+    inventory_path: str | Path | None = None,
+    spec_bytes: bytes | None = None,
+    inventory_bytes: bytes | None = None,
+) -> None:
+    """Write the spec/inventory used for this run into ``run_dir/input``.
+
+    When ``spec_bytes``/``inventory_bytes`` are supplied (captured before the
+    ANSYS launch) the snapshot is exactly the content that was planned on,
+    even if the source file changes while Workbench runs.
+    """
+    input_dir = Path(run_dir) / "input"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    spec_target = input_dir / "mesh_spec_snapshot.yaml"
+    if spec_bytes is not None:
+        spec_target.write_bytes(spec_bytes)
+    else:
+        shutil.copy2(Path(spec_source).resolve(), spec_target)
+    if inventory_path is not None:
+        inventory_target = input_dir / "inventory_snapshot.json"
+        if inventory_bytes is not None:
+            inventory_target.write_bytes(inventory_bytes)
+        else:
+            shutil.copy2(Path(inventory_path).resolve(), inventory_target)
+
+
+def _input_role(name: str) -> str:
+    lower = name.lower()
+    if lower == "mesh_spec_snapshot.yaml":
+        return "mesh_spec"
+    if lower == "inventory_snapshot.json":
+        return "inventory"
+    if Path(lower).suffix in _GEOMETRY_SUFFIXES:
+        return "geometry"
+    return "aux_input"
+
+
+def finalize_manifest(
+    run_dir: str | Path,
+    *,
+    case_id: str,
+    run_id: str,
+    stage_name: str,
+    command: Sequence[str] | str | None,
+    stage_status: str,
+    returncode: int | None,
+    timed_out: bool = False,
+    evidence_names: Sequence[str] = (),
+    operator: str = "cae-auto meshing",
+) -> dict[str, Any]:
+    """Hash inputs/evidence and write the RunManifest (``run_manifest.json``).
+
+    ``stage_status`` is the mesh outcome status (succeeded / quality_failed /
+    failed). Only ``succeeded`` is recorded as a succeeded stage; a mesh that
+    generated but failed quality gates or control verification is recorded as
+    a failed stage so the manifest can never overstate acceptance.
+    """
+    run = Path(run_dir).resolve()
+    inputs = []
+    input_dir = run / "input"
+    if input_dir.is_dir():
+        for path in sorted(input_dir.iterdir()):
+            if path.is_file():
+                inputs.append(make_input_ref(run, _input_role(path.name), path))
+    existing_evidence = [name for name in evidence_names if (run / name).is_file()]
+    evidence_refs = collect_evidence(run, existing_evidence)
+    manifest = create_manifest(
+        case_id=case_id,
+        run_id=run_id,
+        operator=operator,
+        inputs=inputs,
+        solver_environment=capture_solver_environment(),
+        stage_names=(stage_name,),
+        tool_name=TOOL_NAME,
+        tool_version=__version__,
+    )
+    manifest = begin_stage(manifest, stage_name, command=command)
+    if timed_out:
+        status = "timed_out"
+    elif stage_status == "succeeded":
+        status = "succeeded"
+    else:
+        status = "failed"
+    manifest = finish_stage(
+        manifest,
+        stage_name,
+        status=status,
+        returncode=returncode,
+        evidence=evidence_refs,
+    )
+    manifest_path = write_manifest_atomic(run, manifest)
+    verification = verify_evidence_hashes(manifest, run)
+    return {
+        "manifest_path": str(manifest_path),
+        "manifest_verified": bool(verification.ok),
+        "manifest_check_count": len(verification.checks),
+        "manifest_failures": [check.to_dict() for check in verification.failures],
+        "manifest_stage_status": status,
+    }
+
+
+def relative_artifact_urls(run_dir: str | Path, names: Mapping[str, str]) -> dict[str, str]:
+    run = Path(run_dir)
+    out: dict[str, str] = {}
+    for key, name in names.items():
+        candidate = run / name
+        if candidate.is_file():
+            out[key] = str(candidate)
+    return out

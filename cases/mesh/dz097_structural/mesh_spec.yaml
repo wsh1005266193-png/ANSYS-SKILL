@@ -1,0 +1,20 @@
+# Structural mesh case for the real optimized DZ097 cavity part
+# Source CAD: G:\GitHub\MAVIS\SIM-GEOM-OPT\examples\output\dz097\dz097_structural_default.step
+# Frozen copy with identical SHA-256 in ./input/.
+schema_version: "1.0"
+kind: structural
+case_id: mesh_dz097_structural
+model: input/dz097_structural_default.step
+inventory: observed_inventory.json
+# Thin-walled cavity housing (bbox 180x116x20 mm, volume ~60 cm^3, 192 faces).
+# bbox auto (215/24 = 8.96 mm, 20/3 = 6.67 mm) is far too coarse for ~1.5-2 mm
+# walls, so an explicit medium-level size is used. The backend sets
+# UseAdaptiveSizing=False so the global ElementSize is actually honored.
+# NOTE: the delivered reference run (G:\能力\网格划分结果\) was produced with a
+# prototype that also enabled MeshOptimization/TargetQuality; that option is
+# now DEFERRED and is NOT enabled by the final default backend.
+global_size_mm: 1.5
+element_order: quadratic
+capture_curvature: true
+curvature_normal_angle_deg: 30.0
+growth_rate: 1.2

@@ -47,7 +47,17 @@ def main(argv: list[str] | None = None) -> int:
     p_geo.add_argument("--mode", default=None, choices=("structural", "thermal-steady", "thermal-transient", "icepak"))
     p_geo.add_argument("--config", default=None, help="SIM-GEOM-OPT YAML config")
     p_geo.add_argument("--timeout-s", type=int, default=300)
+
+    # Additive mesh-only commands (structural / thermal-solid, separate modules
+    # under cae_auto.meshing); existing routes stay unchanged.
+    from .meshing.cli import register_mesh_subcommands
+
+    register_mesh_subcommands(sub)
     args = parser.parse_args(argv)
+    if args.command in ("mesh-structural", "mesh-thermal"):
+        from .meshing.cli import dispatch_mesh_command
+
+        return dispatch_mesh_command(args)
     if args.command == "optimize-geometry":
         # Lazy import + isolated subprocess: existing plan/inventory/run-case
         # paths never import OCP and keep their original dependencies/behavior.

@@ -1,6 +1,6 @@
 # ANSYS-SKILL
 
-ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块做发布引用；**唯一源码维护位置仍是本仓库**（子技能 `sim-geom-opt` 也不再单设仓库/子模块）。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v0.4.1**（见 `VERSION`、`CHANGELOG.md`）。
+ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块做发布引用；**唯一源码维护位置仍是本仓库**（子技能 `sim-geom-opt` 也不再单设仓库/子模块）。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v0.5.0**（见 `VERSION`、`CHANGELOG.md`）。
 
 ## 内容
 
@@ -10,14 +10,20 @@ pyproject.toml                        # cae_auto 包与依赖
 requirements.txt                      # 本机已实测直接依赖
 src/cae_auto/                         # 契约、规划、ANSYS 适配器、pipeline、CLI、RunManifest、RST 读取
 src/cae_auto/geometry_optimization.py # 可选几何前处理桥接（独立子进程调用子技能 subskills/sim-geom-opt）
+src/cae_auto/meshing/                 # 独立网格能力：common / backends / structural / thermal(仅固体)
 config/defaults.yaml                  # 版本化默认假设/求解资源策略
+config/mesh_defaults.yaml             # 结构 / 热固体两套独立网格默认（尺寸、三档倍率、门槛）
 templates/user_case_full_template.yaml# 用户完整案件输入模板
+templates/mesh_structural_template.yaml, mesh_thermal_solid_template.yaml # 网格 spec 模板
 docs/ANSYS_AUTO_SIMULATION_PLAN.md    # 批准方案与逐轮变更
 docs/USER_INPUT_GUIDE.md              # 当前路由边界、输入要求、操作步骤
 docs/GEOMETRY_OPTIMIZATION.md         # 可选几何前处理入口与 ID 变更注意事项
+docs/MESHING.md                       # 网格能力使用指南、门槛、证据与边界
+docs/mesh_fluid_notes.md              # Fluent 流体分支探测记录与“不做”范围结论
 docs/阶段A_方案设计.md / 阶段B_环境实测报告.md # 历史基线（保留）
 cases/_benchmarks/                    # 真实夹具与契约样例
-tests/unit/, tests/integration/       # 离线单测（719 passed）与真实求解驱动
+cases/mesh/                           # 结构/热固体网格基准 spec 与真实件 DZ097 参考件
+tests/unit/, tests/integration/       # 离线单测（2418 passed）与真实求解驱动
 reports/*.md                          # 验证报告/复核记录（Markdown 摘要）
 subskills/sim-geom-opt/               # 几何前处理子技能（独立 venv，可选 optimize-geometry 桥接调用）
 subskills/ansys-fluent-visualization/ # Fluent 可视化子技能
@@ -46,6 +52,10 @@ $py = "$PWD\.venv\Scripts\python.exe"
 & $py -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
 # 可选：先用子技能 subskills/sim-geom-opt 做几何简化，再用优化后的 STEP 更新 case 并重新 inventory
 & $py -X utf8 -m cae_auto.cli optimize-geometry input.step --mode structural --config geom.yaml --output optimized.step
+
+# 仅划分网格（不求解）：结构 / 固体热；--all-levels 在单次 Workbench/Mechanical 会话内完成三档
+& $py -X utf8 -m cae_auto.cli mesh-structural cases\mesh\structural_beam_refined\mesh_spec.yaml --run-id m01 --level medium
+& $py -X utf8 -m cae_auto.cli mesh-thermal cases\mesh\thermal_solid_beam\mesh_spec.yaml --run-id t01 --level medium
 ```
 
 每次 `run-case` 写出 `pipeline_result.json`、`run_manifest.json`（证据/SHA-256）、解析审计和原生 Workbench 运行证据到 ASCII 外部运行目录（默认 `G:\ansys_work\cae_auto\cases\<case_id>\<run_id>`）。本地 `.venv/`、`logs/`、缓存和原始许可明细不入库。
@@ -53,7 +63,8 @@ $py = "$PWD\.venv\Scripts\python.exe"
 ## 当前能力边界
 
 - **已真实验证**：几何盘点；静力多载荷/多材料；稳态热（模型默认或显式 k/cp）；单材料基础随机振动 PSD；单材料 SRS 响应谱；无机械载荷的单向热→结构耦合；RunManifest。
-- **可选几何前处理（v0.4.0 引入，当前 v0.4.1）**：`optimize-geometry` 经独立子进程调用本仓库子技能 `subskills/sim-geom-opt`，支持结构、稳态热、瞬态热、Icepak 四类几何清理；不生成网格、不启动求解；`plan`/`inventory`/`run-case` 原行为不变。
+- **可选几何前处理（v0.4.0 引入，当前 v0.4.1）**：`optimize-geometry` 经独立子进程调用本仓库子技能 `subskills/sim-geom-opt`，支持结构、稳态热、瞬态热、Icepak 四类几何清理；不生成网格、不启动求解；`plan`/`run-case`/`optimize-geometry` 原行为不变；`inventory` 自 v0.5.0 起输出新增 `model_sha256`（模型文件 SHA-256，供网格绑定核对），其余不变。
+- **独立网格能力（v0.5.0）**：`mesh-structural` 与 `mesh-thermal`（仅 `medium: solid` 固体导热）为两条独立 Mechanical mesh-only 命令：auto/显式尺寸、body/face 局部 sizing、GenerateMesh 后控制项回读核对（含显式关闭 `UseAdaptiveSizing` 使全局 `ElementSize` 真正生效）、原生体积指标门槛（ElementQuality/Skewness/AspectRatio/JacobianRatio）与 ANSYS 原生 Warning/Error 统计、自动导出 `mesh_preview.png`、RunManifest；`--all-levels` 在**单次 Workbench/Mechanical 会话**内完成三档（结构梁三档 65.9 s、热固体三档 67.1 s，≈单档一次冷启动）。**不做 Fluent 流体/共轭传热网格**（`medium: fluid` 显式拒绝）；`MeshOptimization/TargetQuality` 已评估但暂缓、不在默认中。详见 `docs/MESHING.md`。
 - **尚不支持自动调度**：带机械载荷/重力的热-结构组合、静力预应力→随机/冲击、热+PSD、多材料热/动态、螺栓位置→孔/面自动映射、时程冲击、疲劳/塑性等。`plan`/resolver 会显式拒绝，`templates` 注释了字段状态。
 - **默认假设**必须透明：随机振动当前 1% 阻尼/6 阶；SRS 2% 阻尼/CQC；热-结构原型默认材料；显式材料属性在未实现路由会被拒绝而不是忽略。
 - ANSYS 2025 R2（v252）为第三方整合安装，Mechanical 当前可用；直接 MAPDL solver 许可 node-lock 阻塞，伪验证模式必须失败。

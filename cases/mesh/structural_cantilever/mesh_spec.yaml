@@ -1,0 +1,19 @@
+schema_version: "1.0"
+kind: structural
+case_id: mesh_structural_cantilever
+model: ../../_benchmarks/cantilever_static/input/Cantilever.stp
+inventory: ../../_benchmarks/cantilever_static/observed_inventory.json
+global_size_mm: auto
+element_order: quadratic
+capture_curvature: true
+curvature_normal_angle_deg: 30.0
+growth_rate: 1.3
+refinements:
+  - target: body
+    body_indices: [0]
+    size_mm: 2.5
+    behavior: soft
+  - target: face
+    face_ids: [26]
+    size_mm: 1.5
+    behavior: soft

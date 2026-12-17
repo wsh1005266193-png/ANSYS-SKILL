@@ -1,11 +1,11 @@
 ---
 name: ansys-automation
-description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含统一 run_case CLI（静力多载荷/多材料、稳态热含 k/cp、随机振动 PSD、SRS 响应谱、单向热-结构耦合）、真实 Workbench/Mechanical 求解适配、RunManifest 证据、输入契约与离线 plan 预检，以及阶段 B 的环境/许可探测和冒烟基线。用于请求涉及 ANSYS/Mechanical/Workbench 自动化、仿真基准或输入校验的任务；完整组合多物理与螺栓孔位自动映射仍未接入。几何前处理见子技能 sim-geom-opt（subskills/sim-geom-opt/SKILL.md）；Fluent 可视化见子技能 ansys-fluent-visualization。
+description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含统一 run_case CLI（静力多载荷/多材料、稳态热含 k/cp、随机振动 PSD、SRS 响应谱、单向热-结构耦合）、独立网格划分命令 mesh-structural 与 mesh-thermal（仅 Mechanical 固体导热；--all-levels 单会话三档；不做 Fluent 流体网格）、真实 Workbench/Mechanical 适配、RunManifest 证据、输入契约与离线 plan 预检，以及阶段 B 的环境/许可探测和冒烟基线。用于请求涉及 ANSYS/Mechanical/Workbench 自动化、网格划分、仿真基准或输入校验的任务；完整组合多物理、螺栓孔位自动映射与流体网格未接入。几何前处理见子技能 sim-geom-opt（subskills/sim-geom-opt/SKILL.md）；Fluent 可视化见子技能 ansys-fluent-visualization。
 ---
 
 # ANSYS Automation（2025-12-17 更新）
 
-当前发布版本：`0.4.1`（见 `VERSION` / `CHANGELOG.md`）。
+当前发布版本：`0.5.0`（见 `VERSION` / `CHANGELOG.md`）。
 
 ## 当前定位与真实边界
 
@@ -15,7 +15,7 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 
 | `run_case` 路由/入口 | 当前验证范围 |
 |---|---|
-| `inventory` | STEP 导入后真实盘点 body/face ID、面积、质心、体积、质量、当前单位 |
+| `inventory` | STEP 导入后真实盘点 body/face ID、面积、质心、体积、质量、当前单位；v0.5.0 起输出新增 `model_sha256`（模型文件 SHA-256），供网格模块校验盘点是否为当前模型 |
 | `static_loads` | 单材料显式 E/ν/ρ；1 个 fixed；重力、任意多个 force、pressure；无 thermal/bolt/dynamic |
 | `static_multimaterial` | ≥2 材料 MatML 导入独立赋给 body；1 个 fixed、1 个 force；无 gravity/pressure |
 | `steady_thermal` | 恰好 1 个热源（体发热或面热流）、1 个 fixed 温度端；无对流时其余面绝热；支持模型默认材料显式 opt-in 或显式 `k/cp` 原地覆盖 |
@@ -24,6 +24,8 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 | `thermal_structural_one_way` | `coupling: thermal_structural_one_way`；单面总热流 → 结构热膨胀；单活动体、固定端同时定温、其余绝热；无机械载荷/重力/对流，默认材料；`allow_model_default_material=True` 必需或显式参数传递 |
 | `plan`（离线） | 不启动求解，列出分析族、所需选择器、缺失规则、缺模型/盘点与阻塞 |
 | `optimize-geometry`（可选，v0.4.0 引入，当前 v0.4.1） | 经本仓库子技能 `subskills/sim-geom-opt` 对 STEP 做结构/稳态热/瞬态热/Icepak 几何前处理；不划网格、不求解；在子技能独立 venv 子进程运行，不改现有求解路径 |
+| `mesh-structural`（v0.5.0） | Mechanical mesh-only（不求解）：auto/显式尺寸与三档倍率、二次单元、曲率捕获、body/face 局部 sizing、`UseAdaptiveSizing=False` 回读核对、结构专属质量门槛、ANSYS 原生 Warning/Error 统计、mesh_preview、RunManifest；`--all-levels` 单会话三档。基准梁三档 66 s 全过；Cantilever 支架如实 quality_failed |
+| `mesh-thermal`（v0.5.0，仅 `medium: solid`） | Mechanical mesh-only（Steady-State Thermal 宿主模板，不求解）：一次单元、热专属尺寸/门槛、face/body 局部加密、`UseAdaptiveSizing=False`；`--all-levels` 单会话三档基准全过；`medium: fluid`（Fluent CFD/共轭传热）显式拒绝为预留/当前范围外 |
 
 **明确未完成/一律拒绝（不静默忽略）**：
 - 带机械载荷/重力的热-结构组合、热+PSD、静力+PSD、随机+冲击等组合多物理统一 DAG；
@@ -31,6 +33,7 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 - 多材料热/动态、体发热与热-结构耦合组合、时程冲击/冲击 PSD；
 - 疲劳/断裂/塑性等未接入分析；
 - `requested_metrics` 非空当前所有 route 都拒绝；
+- 网格能力不含 Fluent 流体/共轭传热网格（`medium: fluid` 拒绝）；`MeshOptimization/TargetQuality` 已评估但暂缓、不在默认中；不自动识别热源/接触/螺栓孔、不做壳体/梁、不自动求解或自动评估数值收敛、未把网格回灌 `run-case`；
 - 真实用户 CAD/边界/材料未提供时没有最终产品结果。
 
 ## 统一入口（优先使用）
@@ -69,6 +72,28 @@ $py = "$PWD\.venv\Scripts\python.exe"
 
 所有真实求解必须经 `cae_auto.ansys.run_workbench_mechanical_batch` / 同 Semaphore 租约包装器（`G:\ansys_work\.cae_auto_solver.lock`），不得绕过许可或并发抢许可。失败禁止伪造结果。
 
+## 独立网格能力（mesh-structural / mesh-thermal，v0.5.0）
+
+```powershell
+# 结构网格（静力/瞬态/模态/随机振动/PSD/响应谱/拓扑优化前处理）
+& $py -X utf8 -m cae_auto.cli mesh-structural <mesh_spec.yaml> --run-id m01 --level medium
+& $py -X utf8 -m cae_auto.cli mesh-structural <mesh_spec.yaml> --run-id study01 --all-levels
+
+# 热网格：仅固体导热（Steady-State Thermal 宿主模板，不求解）；spec 必须 kind: thermal, medium: solid
+& $py -X utf8 -m cae_auto.cli mesh-thermal <mesh_spec.yaml> --run-id t01 --level medium
+& $py -X utf8 -m cae_auto.cli mesh-thermal <mesh_spec.yaml> --run-id study01 --all-levels
+```
+
+- 运行目录：`G:\ansys_work\cae_auto\mesh\<case_id>\<run_id>\`；退出码 0=全过、1=质量/运行失败、2=输入拒绝。`--all-levels` 在**单次 Workbench/Mechanical 冷启动**内按 coarse→medium→fine 逐档删除旧 sizing、`ClearGeneratedData()`、重设控制项并 GenerateMesh（冷启动只付一次；不再为每档各起一次 Workbench）。
+- 单档产物：`mesh_outcome.json`、`mesh_quality.json`、`mesh_report.md`、`mesh_preview.png`、`run_manifest.json`（SHA-256 复验）、`mesh_mechanical_result.json`、原生 Workbench `proj\proj.wbpj`、`mech_setup.py`/`journal.wbjn`。
+- 三档产物（同一 run 目录）：`mesh_study_outcome.json`、`mesh_study_quality.json`、`mesh_study_report.md`、`mesh_study_mechanical.json`、每档 `mesh_preview_<level>.png`、`run_manifest.json`、`proj\proj.wbpj`（保留最后一档网格）。
+- **只划网不求解**：`finalize_update=False`，仅调用 `mesh.GenerateMesh()`；三档数值收敛需另行求解对照，本命令不宣称。Manifest 阶段状态与结果一致（quality_failed/failed 不写 succeeded）。
+- 质量指标为 v252 Mechanical 原生体积指标 `ElementQuality`/`Skewness`/`AspectRatio`/`JacobianRatio`（无 OrthogonalQuality），并记录 ANSYS 原生 Warning/Error 计数；门槛默认值在 `config/mesh_defaults.yaml` 分 `structural` 与 `thermal.solid` 两段互不共享、可按 spec 覆盖，属工程初值而非产品验收标准；超门槛如实返回，不放宽凑通过。
+- **真实件教训（已固化）**：v252 默认 `UseAdaptiveSizing=True` 会忽略显式全局 `ElementSize`（同一真实件 2.0/1.5/1.0 mm 网格逐位相同），脚本固定设 `UseAdaptiveSizing=False` 并在 GenerateMesh 后回读核对；`MeshOptimization=True + TargetQuality=0.30` 的实验虽可改善质量，但按用户要求**暂缓，不在默认中**。
+- 输入：`global_size_mm: auto` 或显式 mm；`auto` 或给出 `refinements` 时必须给 `inventory`（含 `model_sha256`；缺失或不匹配当前模型默认拒绝，旧盘点需显式 `allow_unverified_inventory: true` 才接受并标记未验证）；`raw_length_unit` 默认 `mm`；`refinements`: `target: body` + `body_indices`（0-based）或 `target: face` + `face_ids`，重叠/越界/未知 ID 启动前拒绝。宿主模板固定 `Static Structural` / `Steady-State Thermal`（网格规则适用于同类其他分析，但未在各分析系统自动生成/求解）。
+- **你的分析不包含 Fluent 流体网格**：稳态/瞬态热、结构/模态/PSD、导热垫/硅脂/灌封胶都在 Mechanical 固体域里。`medium: fluid` 显式报错；探测记录见 `docs/mesh_fluid_notes.md`。
+- 使用指南/证据/边界：`docs/MESHING.md`；报告 `reports/mesh_structural.md`、`reports/mesh_thermal_solid.md`；模板 `templates/mesh_structural_template.yaml`、`templates/mesh_thermal_solid_template.yaml`；真实参考件交付 `G:\能力\网格划分结果\`。
+
 ## 可选几何前处理（不进入 `run-case`）
 
 ```powershell
@@ -76,7 +101,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
   --mode structural --config geom.yaml --output optimized.step
 ```
 
-- 仅当需要时由独立命令调用；`plan` / `inventory` / `run-case` 的参数和行为保持不变。
+- 仅当需要时由独立命令调用；`plan` / `run-case` / `optimize-geometry` 参数和行为保持不变；`inventory` 自 v0.5.0 起输出新增 `model_sha256` 字段（纯新增，其余行为不变）。
 - 几何删除会改变 body/face ID；应在优化后的 STEP 上重新 `inventory` 并更新 case 选择器，再运行 `run-case`。
 - 不依赖 ANSYS-SKILL `.venv` 中的新包，不会改动现有 OCP/VTK/PyANSYS 环境；详见 `docs/GEOMETRY_OPTIMIZATION.md`。
 
@@ -85,6 +110,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 - 模板：`templates/user_case_full_template.yaml`
 - 输入指南：`docs/USER_INPUT_GUIDE.md`
 - 可选几何前处理接口：`docs/GEOMETRY_OPTIMIZATION.md`
+- 网格能力：`docs/MESHING.md`、`docs/mesh_fluid_notes.md`、`templates/mesh_*.yaml`、`cases/mesh/`、`reports/mesh_*.md`
 - 总体方案/变更记录：`docs/ANSYS_AUTO_SIMULATION_PLAN.md`
 - 统一流水线验证与限制：`reports/G5_unified_pipeline.md`
 - 解析基准（注意：实际 SOLID186 KEYOPT(2)=0 缩减积分，报告已更正）：`reports/G2_analytic_cantilever.md`
@@ -99,8 +125,9 @@ $py = "$PWD\.venv\Scripts\python.exe"
 | `src/cae_auto/ansys/` | 共享 Workbench 批处理/互斥锁、静力/多材料/热/PSD/SRS/耦合生成器与回读、RST 读取 |
 | `src/cae_auto/pipeline.py`, `cli.py` | 统一路由、RunManifest、指标摘要、`plan/inventory/run-case` CLI；`cli.py` 另含可选 `optimize-geometry` 分支（延迟导入） |
 | `src/cae_auto/geometry_optimization.py` | 可选几何前处理桥接：定位子技能 subskills/sim-geom-opt 与独立 venv，子进程调用并解析 JSON；不导入 OCP |
+| `src/cae_auto/meshing/` | 独立网格能力：`common`（尺寸/质量门槛/报告/Manifest 底座）、`backends/mechanical_mesh.py`（单档脚本与回读）、`backends/mechanical_study.py`（单会话多档）、`structural`（结构）、`thermal`（仅 solid；fluid 显式拒绝） |
 | `src/cae_auto/run_manifest.py` | 版本化运行清单、阶段状态机、证据/SHA-256 校验 |
-| `tests/unit/` | 离线单测（当前 719 passed，2 PyVista warnings）；部分测试引用本机真实运行目录 |
+| `tests/unit/` | 离线单测（当前 2418 passed = 原 719 + 网格新增 1699，2 PyVista warnings）；部分测试引用本机真实运行目录 |
 | `cases/_benchmarks/` | 受控夹具：解析悬臂、载荷、多材料两段杆、热、随机振动、SRS、热-结构耦合 |
 | `scripts/core/` 等 | 保留的阶段 B 旧入口：环境/许可探测、gRPC/ACT 冒烟、单位换算、基础几何体检、MAPDL 验证模式守卫 |
 

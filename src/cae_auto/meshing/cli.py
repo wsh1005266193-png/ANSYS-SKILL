@@ -1,0 +1,106 @@
+"""CLI registration and dispatch for ``mesh-structural`` / ``mesh-thermal``.
+
+Kept separate from the existing ``plan / inventory / run-case`` pipeline; the
+mesh commands are additive and never touch solver routes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from typing import Any
+
+from .common.run_support import DEFAULT_RUN_ROOT
+from .common.sizing import LEVELS
+from cae_auto.ansys.runtime import SolverBusyError
+
+
+def register_mesh_subcommands(sub: argparse._SubParsersAction) -> None:
+    p_struct = sub.add_parser(
+        "mesh-structural",
+        help="structural mesh-only run(s) in ANSYS Mechanical (no solver)",
+    )
+    p_struct.add_argument("spec_yaml", help="structural mesh spec YAML")
+    p_struct.add_argument("--run-id", required=True, help="ASCII run id prefix")
+    p_struct.add_argument("--run-root", default=str(DEFAULT_RUN_ROOT))
+    p_struct.add_argument("--level", default="medium", choices=list(LEVELS))
+    p_struct.add_argument("--all-levels", action="store_true", help="run coarse, medium, fine in ONE Workbench/Mechanical session (one cold start)")
+    p_struct.add_argument("--timeout-s", type=int, default=900)
+    p_struct.add_argument("--setup-timeout-s", type=int, default=600)
+
+    p_thermal = sub.add_parser(
+        "mesh-thermal",
+        help="thermal mesh-only run(s) in ANSYS Mechanical: solid conduction branch (medium: solid); no fluid/CFD",
+    )
+    p_thermal.add_argument("spec_yaml", help="thermal mesh spec YAML (kind: thermal, medium: solid)")
+    p_thermal.add_argument("--run-id", required=True, help="ASCII run id prefix")
+    p_thermal.add_argument("--run-root", default=str(DEFAULT_RUN_ROOT))
+    p_thermal.add_argument("--level", default="medium", choices=list(LEVELS))
+    p_thermal.add_argument("--all-levels", action="store_true", help="run coarse, medium, fine in ONE Workbench/Mechanical session (one cold start)")
+    p_thermal.add_argument("--timeout-s", type=int, default=900)
+    p_thermal.add_argument("--setup-timeout-s", type=int, default=600)
+
+
+def _print_json(payload: Any) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+
+
+def dispatch_mesh_command(args: argparse.Namespace) -> int:
+    try:
+        if args.command == "mesh-structural":
+            from .structural.runner import run_structural_mesh, run_structural_study
+
+            if args.all_levels:
+                result = run_structural_study(
+                    args.spec_yaml,
+                    run_id=args.run_id,
+                    run_root=args.run_root,
+                    levels=tuple(LEVELS),
+                    timeout_s=args.timeout_s,
+                    setup_timeout_s=args.setup_timeout_s,
+                )
+            else:
+                result = run_structural_mesh(
+                    args.spec_yaml,
+                    run_id=args.run_id,
+                    run_root=args.run_root,
+                    level=args.level,
+                    timeout_s=args.timeout_s,
+                    setup_timeout_s=args.setup_timeout_s,
+                )
+        elif args.command == "mesh-thermal":
+            # Validate the spec before any run so an out-of-scope fluid spec is
+            # rejected immediately with a clear message.
+            from .thermal.contract import ThermalSolidMeshSpec, load_thermal_spec
+
+            spec = load_thermal_spec(args.spec_yaml)
+            if not isinstance(spec, ThermalSolidMeshSpec):
+                raise ValueError("mesh-thermal 当前只支持 medium: solid（Mechanical 固体导热）")
+            from .thermal.solid.runner import run_thermal_solid_mesh, run_thermal_solid_study
+
+            if args.all_levels:
+                result = run_thermal_solid_study(
+                    args.spec_yaml,
+                    run_id=args.run_id,
+                    run_root=args.run_root,
+                    levels=tuple(LEVELS),
+                    timeout_s=args.timeout_s,
+                    setup_timeout_s=args.setup_timeout_s,
+                )
+            else:
+                result = run_thermal_solid_mesh(
+                    args.spec_yaml,
+                    run_id=args.run_id,
+                    run_root=args.run_root,
+                    level=args.level,
+                    timeout_s=args.timeout_s,
+                    setup_timeout_s=args.setup_timeout_s,
+                )
+        else:  # pragma: no cover - dispatch is only called for mesh commands
+            _print_json({"status": "rejected", "error": f"未知 mesh 子命令: {args.command!r}"})
+            return 2
+    except (ValueError, FileNotFoundError, FileExistsError, SolverBusyError) as exc:
+        _print_json({"status": "rejected", "error": str(exc)})
+        return 2
+    _print_json(result)
+    return 0 if result.get("status") == "succeeded" else 1

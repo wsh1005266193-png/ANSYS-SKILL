@@ -49,12 +49,13 @@ from cae_auto.run_manifest import (
     create_manifest,
     finish_stage,
     make_input_ref,
+    sha256_file,
     verify_evidence_hashes,
     write_manifest_atomic,
 )
 
 DEFAULT_RUN_ROOT = Path(r"G:\ansys_work\cae_auto\cases")
-_RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$")
+_RUN_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,47}\Z")
 
 
 class UnsupportedPipelineCase(ValueError):
@@ -581,6 +582,9 @@ def run_inventory_for_case(
     if not (batch.done and batch.returncode == 0 and not batch.timed_out and not batch.failed_marker):
         raise RuntimeError(f"geometry inventory failed; see {run_dir / 'journal_log.txt'}")
     data = read_inventory(run_dir)
+    # Bind the inventory to the exact model file it was produced from, so the mesh
+    # capability can reject a stale inventory paired with a changed CAD file.
+    data["model_sha256"] = sha256_file(bundle.model_path)
     target = Path(output_path) if output_path else bundle.source_path.parent / "observed_inventory.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")

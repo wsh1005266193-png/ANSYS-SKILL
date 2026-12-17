@@ -1,0 +1,40 @@
+# Thermal mesh spec template — SOLID branch (kind: thermal, medium: solid).
+# Strict schema: unknown keys are rejected. Relative paths resolve from this file's directory.
+schema_version: "1.0"
+kind: thermal
+medium: solid
+case_id: my_thermal_solid_mesh_case
+model: path/to/model.step
+inventory: path/to/observed_inventory.json  # needed for auto sizing
+
+# auto (bbox diagonal / 20 and thinnest body extent / 3.0, clamped) or mm at medium level.
+global_size_mm: auto
+refinement_factor: 1.4
+element_order: linear            # linear (default for pure thermal) | quadratic (for later thermal-stress) | program_controlled
+growth_rate: 1.3
+capture_curvature: true
+curvature_normal_angle_deg: 30.0
+
+# v1 does not auto-detect heat sources / thermal interfaces: list them explicitly.
+# Use finer sizing on heat-source bodies/faces, thermal-interface faces and thin
+# high-gradient walls; thin walls need enough elements across the conduction direction.
+refinements:
+  - target: face
+    face_ids: [24, 25]
+    size_mm: 3.0
+    behavior: soft
+
+# raw units of inventory vertices/areas/volumes; sizes are always mm. Default mm.
+# raw_length_unit: mm
+# Inventory must carry model_sha256 matching the model (re-run `inventory` after CAD
+# changes). Legacy inventories without a hash are rejected unless explicitly allowed:
+# allow_unverified_inventory: false
+
+# Overrides of thermal.solid quality gates (thermal-specific, relaxed vs structural).
+# quality_gates:
+#   min_element_quality: 0.20
+#   min_average_element_quality: 0.65
+#   max_skewness: 0.90
+#   max_aspect_ratio: 10.0
+#   max_jacobian_ratio: 20.0
+#   require_mesh_nonempty: true

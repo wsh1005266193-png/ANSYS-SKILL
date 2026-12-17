@@ -1,0 +1,48 @@
+# Structural mesh spec template (module: mesh-structural, ANSYS Mechanical).
+# Strict schema: unknown keys are rejected. Relative paths resolve from this file's directory.
+schema_version: "1.0"
+kind: structural
+case_id: my_structural_mesh_case
+model: path/to/model.step
+# Optional when global_size_mm is explicit; needed for auto sizing (or place
+# observed_inventory.json next to this spec).
+inventory: path/to/observed_inventory.json
+
+# auto (bbox diagonal / 24 and thinnest body extent / 3.0, clamped) or size in mm
+# at the medium level. Coarse = medium * refinement_factor, fine = medium / factor.
+global_size_mm: auto
+refinement_factor: 1.4            # optional override, default from config/mesh_defaults.yaml
+element_order: quadratic           # quadratic | linear | program_controlled
+growth_rate: 1.3                   # 1.0..5.0
+capture_curvature: true
+curvature_normal_angle_deg: 30.0   # 1..179
+
+# Optional local sizing controls. Sizes are medium-level; coarse/fine runs scale them
+# by the same factor as the global size.
+# body_indices are 0-based indices in observed_inventory.json "bodies" order.
+# face_ids are raw geometric face ids from the inventory.
+refinements:
+  - target: body
+    body_indices: [0]
+    size_mm: 2.5
+    behavior: soft                 # soft | hard
+  - target: face
+    face_ids: [24, 25]
+    size_mm: 1.5
+    behavior: soft
+
+# raw units of inventory vertices/areas/volumes; only sizes are always mm. Default mm.
+# raw_length_unit: mm
+# By default an inventory must carry model_sha256 matching the model file (re-run
+# the `inventory` command after CAD changes). Legacy inventories without a hash are
+# rejected unless this explicit opt-out is set:
+# allow_unverified_inventory: false
+
+# Optional overrides of the structural quality gates (structural.quality_gates); omitted keys use defaults.
+# quality_gates:
+#   min_element_quality: 0.30
+#   min_average_element_quality: 0.70
+#   max_skewness: 0.85
+#   max_aspect_ratio: 5.0
+#   max_jacobian_ratio: 10.0
+#   require_mesh_nonempty: true

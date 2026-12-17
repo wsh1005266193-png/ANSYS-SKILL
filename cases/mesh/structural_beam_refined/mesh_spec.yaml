@@ -1,0 +1,19 @@
+schema_version: "1.0"
+kind: structural
+case_id: mesh_structural_beam_refined
+model: ../../_benchmarks/thermal_case/input/beam_100x12x12.step
+inventory: ../../_benchmarks/thermal_case/observed_inventory.json
+global_size_mm: auto
+element_order: quadratic
+capture_curvature: true
+curvature_normal_angle_deg: 30.0
+growth_rate: 1.3
+refinements:
+  - target: body
+    body_indices: [0]
+    size_mm: 2.5
+    behavior: soft
+  - target: face
+    face_ids: [24]
+    size_mm: 2.0
+    behavior: soft
