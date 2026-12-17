@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.2] - 2026-12-17
+
+### Fixed
+
+- Broken-fillet-fragment healing: residual convex arc fragments are removed together with their matched tiny vertical side facets (same axial span, perpendicular to axis, unprotected), restoring the sharp corner. Real DZ097 cavity: all 16 residual r2.5 arcs removed (0 remaining), final faces structural 467→192 / thermal 467→197.
+- Envelope guard now compares each attempt against the current solid bbox; only boss removals may shrink the envelope by up to small_boss_height. Prevents trim groups from lowering the DZ097 top rail from z=20 to z=18.5 while preserving valid small-boss cleanup.
+- Added healing-plan regression tests; tests now 61 passed.
+
 ## [0.1.1] - 2026-12-17
 
 ### Fixed

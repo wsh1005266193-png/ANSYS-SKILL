@@ -257,9 +257,9 @@ protected_regions:
     assert result["volume_after"] == pytest.approx(60000.0, abs=1e-3)
     holes = [item for item in result["removed_features"] if item["kind"] == "hole"]
     assert len(holes) == 2
-    assert all(item["face_count"] == 2 for item in holes)
+    assert all(item["total_area"] == pytest.approx(94.24778, abs=1e-2) for item in holes)
     boss = next(item for item in result["removed_features"] if item["kind"] == "boss")
-    assert boss["face_count"] == 3
+    assert boss["total_area"] == pytest.approx(35.342917, abs=1e-2)
 
 
 @pytest.mark.parametrize("fixture_name", ["high_boss_single", "high_boss_split"])

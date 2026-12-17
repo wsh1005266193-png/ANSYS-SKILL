@@ -8,10 +8,14 @@ import time
 from pathlib import Path
 from typing import Any, Sequence
 
+from OCP.BRep import BRep_Tool
+from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Defeaturing
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
-from OCP.TopoDS import TopoDS_Face, TopoDS_Shape, TopoDS_Solid
+from OCP.TopAbs import TopAbs_VERTEX
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS, TopoDS_Face, TopoDS_Shape, TopoDS_Solid
 
 from .config import (
     BoxSelector,
@@ -473,6 +477,109 @@ def _group_sort_key(infos: Sequence[FaceInfo], indices: Sequence[int]) -> tuple[
     return (priority, -float(summary["total_area"]), -len(indices))
 
 
+def _plane_normal(face: TopoDS_Face) -> tuple[float, float, float]:
+    direction = BRepAdaptor_Surface(face).Plane().Axis().Direction()
+    return (float(direction.X()), float(direction.Y()), float(direction.Z()))
+
+
+def _face_axial_bounds(
+    face: TopoDS_Face, direction: tuple[float, float, float]
+) -> tuple[float, float] | None:
+    values: list[float] = []
+    explorer = TopExp_Explorer(face, TopAbs_VERTEX)
+    while explorer.More():
+        point = BRep_Tool.Pnt_s(TopoDS.Vertex_s(explorer.Current()))
+        values.append(
+            float(point.X()) * direction[0]
+            + float(point.Y()) * direction[1]
+            + float(point.Z()) * direction[2]
+        )
+        explorer.Next()
+    if not values:
+        return None
+    return (min(values), max(values))
+
+
+def _broken_fillet_healing_plan(
+    infos: Sequence[FaceInfo],
+    adjacency: Sequence[set[int]],
+    group: Sequence[int],
+    tolerances: ResolvedTolerances,
+) -> tuple[list[int], list[int]] | None:
+    """Find tiny coplanar side facets that must be removed with broken arcs.
+
+    After neighbouring fillets are removed, OCC sometimes leaves two short
+    convex arc fragments plus their tiny vertical side facets.  Defeaturing
+    the arc alone is a no-op, but submitting the arc(s) together with the
+    matched side facet(s) restores the clean sharp corner.  Only small planar
+    faces perpendicular to the cylinder axis with the exact same axial span
+    as the fragment qualify; large walls/top faces and protected faces never
+    enter this auxiliary set.
+    """
+    if not group:
+        return None
+    members: set[int] = set(group)
+    for index in group:
+        info = infos[index]
+        if info.kind != "fillet" or info.protected or info.geom.surface_type != "cylinder":
+            return None
+    auxiliary: set[int] = set()
+    for index in list(group):
+        geom = infos[index].geom
+        if (
+            geom.axis_direction is None
+            or geom.axial_min is None
+            or geom.axial_max is None
+            or geom.radius is None
+        ):
+            continue
+        direction = geom.axis_direction
+        axial_span = abs(geom.axial_max - geom.axial_min)
+        axial_tolerance = max(1e-3, 0.05 * axial_span)
+        max_aux_area = max(
+            tolerances.tiny_face_area * 1.5,
+            math.pi * geom.radius * geom.radius * 0.75,
+        )
+        for neighbor_pos in adjacency[index]:
+            neighbor = infos[neighbor_pos]
+            if neighbor.protected or neighbor.geom.surface_type != "plane":
+                continue
+            if neighbor.kind not in (None, "trim"):
+                continue
+            normal = _plane_normal(neighbor.face)
+            alignment = abs(
+                normal[0] * direction[0]
+                + normal[1] * direction[1]
+                + normal[2] * direction[2]
+            )
+            if alignment > 0.25:
+                continue
+            bounds = _face_axial_bounds(neighbor.face, direction)
+            if bounds is None:
+                continue
+            if (
+                abs(bounds[0] - geom.axial_min) > axial_tolerance
+                or abs(bounds[1] - geom.axial_max) > axial_tolerance
+            ):
+                continue
+            if neighbor.geom.area > max_aux_area:
+                continue
+            auxiliary.add(neighbor_pos)
+    if not auxiliary:
+        return None
+    # If two arc fragments share one tiny side facet, remove them together.
+    for aux_index in auxiliary:
+        for neighbor_pos in adjacency[aux_index]:
+            neighbor = infos[neighbor_pos]
+            if (
+                neighbor.kind == "fillet"
+                and not neighbor.protected
+                and neighbor.geom.surface_type == "cylinder"
+            ):
+                members.add(neighbor_pos)
+    return sorted(members), sorted(auxiliary)
+
+
 def optimize_solid(
     solid: TopoDS_Solid,
     *,
@@ -560,6 +667,12 @@ def optimize_solid(
             group, sig = pending[0]
             summary = group_summary(current_infos, group)
             summary["solid_id"] = solid_id
+            group_bbox_tolerance = (
+                max(bbox_tolerance, tolerances.small_boss_height)
+                if summary["kind"] == "boss"
+                else bbox_tolerance
+            )
+            current_bbox = shape_bbox(current, label=f"solid {solid_id} current")
             protected_now = [
                 ProtectedFaceRef(solid_id, info.geom) for info in current_infos if info.protected
             ]
@@ -567,13 +680,41 @@ def optimize_solid(
                 current,
                 [current_infos[i].face for i in group],
                 baseline_volume=baseline_volume,
-                baseline_bbox=baseline_bbox,
-                bbox_tolerance=bbox_tolerance,
+                baseline_bbox=current_bbox,
+                bbox_tolerance=group_bbox_tolerance,
                 tolerances=tolerances,
                 protected_faces=protected_now,
                 solid_id=solid_id,
                 center_tolerance=center_tolerance,
             )
+            record_group = list(group)
+            if attempt is None and summary["kind"] == "fillet":
+                plan = _broken_fillet_healing_plan(
+                    current_infos, current_adjacency, group, tolerances
+                )
+                if plan is not None:
+                    healing_members, auxiliary = plan
+                    healing_summary = group_summary(current_infos, healing_members)
+                    healing_summary["solid_id"] = solid_id
+                    healing_summary["healed_auxiliary_faces"] = len(auxiliary)
+                    healing_attempt, _healing_reason = _attempt_defeature(
+                        current,
+                        [
+                            current_infos[i].face
+                            for i in (*healing_members, *auxiliary)
+                        ],
+                        baseline_volume=baseline_volume,
+                        baseline_bbox=current_bbox,
+                        bbox_tolerance=bbox_tolerance,
+                        tolerances=tolerances,
+                        protected_faces=protected_now,
+                        solid_id=solid_id,
+                        center_tolerance=center_tolerance,
+                    )
+                    if healing_attempt is not None:
+                        attempt = healing_attempt
+                        summary = healing_summary
+                        record_group = healing_members
             if attempt is None:
                 rejected.add(sig)
                 skipped_summary = dict(summary)
@@ -583,7 +724,7 @@ def optimize_solid(
             raw_after = _analyze_raw_solid(attempt, solid_id, 1)
             if not _group_fully_removed(
                 raw_after.geoms,
-                [current_infos[i].geom for i in group],
+                [current_infos[i].geom for i in record_group],
                 summary,
                 center_tolerance,
             ):
@@ -644,10 +785,10 @@ def optimize_file(
     face_refs = _build_face_refs(raw_solids, config)
 
     center_tolerance = max(1e-3, 0.003 * size.bbox_diagonal)
-    # Removing a small boss/pin attached to the outer envelope necessarily
-    # shrinks the bounding box by at most the configured small-boss height.
-    # Other features (fillets, holes, chamfers) do not move the envelope.
-    bbox_tolerance = max(1e-5, 0.002 * size.bbox_diagonal, tolerances.small_boss_height)
+    # Fillets/holes/chamfers/trim must not move the outer envelope.  Only a
+    # boss/pin removal may shrink it (by at most small_boss_height), so the
+    # boss allowance is applied per boss group in optimize_solid, not globally.
+    bbox_tolerance = max(1e-5, 0.002 * size.bbox_diagonal)
 
     if not config.protected_regions and config.mode != "structural":
         warnings.append("未提供 protected_regions：热关键区未被显式标记，建议标记 heat_source/cooling/airflow 等区域")
