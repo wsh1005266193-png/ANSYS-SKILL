@@ -1,0 +1,38 @@
+# 稳态热（P0）参数模板 —— 未指定的项填默认值，标注「默认值，需复核」
+module: mapdl_steady_thermal
+
+geometry:
+  step_file: ""
+  units_hint: mm
+
+mesh:
+  global_size_mm: 2.0            # 默认值，需复核
+  refinements: []
+
+materials:
+  - bodies: [ALL]
+    source: library
+    name: "Structural Steel"
+    user_values:
+      density_kg_m3: 7850        # 稳态热不需要密度/比热，仍收集备用
+      conductivity_w_mk: 50.0    # 默认值，需复核
+
+boundary_conditions:
+  fixed_temperature_c: []        # [{selection: {...}, value_c: 60}]
+  convection:                    # [{selection, h_w_m2k, ambient_c}]
+    - selection: {by: area_gt, value_mm2: 200}
+      h_w_m2k: 10.0              # 默认值，需复核
+      ambient_c: 22.0            # 默认值，需复核
+  heat_flux_w_m2: []             # [{selection, value}]
+  heat_gen_w_m3: []              # [{volume_selection, value}]（体热源，如芯片功耗）
+  radiation: []                  # [{selection, emissivity, ambient_c}]；默认不启用，需复核
+  contact_pairs: []              # [{master, slave, tcc_w_m2k: 默认值需复核}] 接触热导
+
+solver:
+  static: direct                 # 默认 direct
+  steady_convergence_tol_c: 0.01 # 默认值，需复核
+
+outputs:
+  - maxmin_summary               # 最高/最低温度
+  - contour_png                  # 温度云图
+  - heat_balance                 # 热流平衡校核

@@ -1,0 +1,42 @@
+# 瞬态热（P0）参数模板 —— 未指定的项填默认值，标注「默认值，需复核」
+module: mapdl_transient_thermal
+
+geometry:
+  step_file: ""
+  units_hint: mm
+
+mesh:
+  global_size_mm: 2.0            # 默认值，需复核
+  refinements: []
+
+materials:                       # 瞬态热必须提供密度与比热
+  - bodies: [ALL]
+    source: library
+    name: "Structural Steel"
+    user_values:
+      density_kg_m3: 7850        # 默认值，需复核
+      conductivity_w_mk: 50.0    # 默认值，需复核
+      specific_heat_j_kgk: 460   # 默认值，需复核
+
+boundary_conditions:
+  initial_temperature_c: 22.0    # 默认值，需复核
+  fixed_temperature_c: []
+  convection:
+    - selection: {by: area_gt, value_mm2: 200}
+      h_w_m2k: 10.0              # 默认值，需复核
+      ambient_c: 22.0            # 默认值，需复核
+  heat_flux_w_m2: []
+  heat_gen_w_m3: []              # 可带时间历程: [{selection, value, arrival_s}]
+
+solver:
+  type: transient
+  end_time_s: 600.0              # 默认值，需复核
+  initial_step_s: 1.0            # 默认值，需复核
+  max_step_s: 10.0               # 默认值，需复核
+  min_step_s: 0.01               # 默认值，需复核
+  output_interval: 1             # 默认值，需复核
+
+outputs:
+  - maxmin_summary
+  - history_csv                  # 监视点温度时程
+  - contour_png                  # 关键时刻温度云图

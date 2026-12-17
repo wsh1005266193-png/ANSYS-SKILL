@@ -1,0 +1,7 @@
+# 本机 2025 R2 实测版本（Python 3.12）；未安装/不可用的可选依赖不列入
+ansys-mechanical-core==0.13.5
+ansys-mapdl-core==0.74.1
+ansys-fluent-core==0.45.0
+PyYAML==6.0.4
+pandas==2.3.3
+matplotlib==3.11.2

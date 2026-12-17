@@ -1,0 +1,46 @@
+# 瞬态结构（P0）参数模板 —— 未指定的项填默认值，标注「默认值，需复核」
+module: mapdl_transient_struct
+
+geometry:
+  step_file: ""
+  units_hint: mm
+
+mesh:
+  global_size_mm: 2.0            # 默认值，需复核
+  refinements: []
+
+materials:
+  - bodies: [ALL]
+    source: library
+    name: "Structural Steel"
+    user_values:
+      density_kg_m3: 7850
+      youngs_modulus_pa: 2.0e11
+      poisson: 0.3
+
+boundary_conditions:
+  fixed: []
+  pressure_mpa: []
+  force_n: []
+  contact_pairs: []
+
+loads_time_history:
+  # 载荷时间历程：[{name, type: force|pressure|accel, selection, peak_value, arrival_s}]
+  # 未指定则默认阶跃加载
+  curves: []
+  arrival_s: 0.01                # 默认值，需复核
+
+solver:
+  type: full                     # 瞬态结构用 full method；默认值
+  end_time_s: 0.1                # 默认值，需复核
+  initial_step_s: 1.0e-4         # 默认值，需复核
+  max_step_s: 5.0e-3             # 默认值，需复核
+  min_step_s: 1.0e-6             # 默认值，需复核
+  damping_alpha: 0.0             # Rayleigh α；默认0，需复核
+  damping_beta: 0.0              # Rayleigh β；默认0，需复核
+  output_interval: 1             # 每子步写出；默认值，需复核
+
+outputs:
+  - maxmin_summary
+  - history_csv                  # 关键点/极值时程
+  - contour_png                  # 末时刻变形/应力云图

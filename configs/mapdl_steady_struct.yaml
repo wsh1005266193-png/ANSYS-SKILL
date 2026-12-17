@@ -1,0 +1,35 @@
+# 稳态结构（P0）参数模板 —— 未由用户指定的项已填默认值，全部标注「默认值，需复核」
+module: mapdl_steady_struct
+
+geometry:
+  step_file: ""                  # 阶段C由用户提供
+  units_hint: mm                 # STP 单位提示；以体检报告 bbox 核对为准
+
+mesh:
+  global_size_mm: 2.0            # 默认值，需复核（体检确认几何尺寸后再定）
+  refinements: []                # [{selection: {...}, size_mm: 0.5}]
+
+materials:                       # 每个条目 = 一组体
+  - bodies: [ALL]                # 体选择；ALL 或体编号列表
+    source: library              # library=Mechanical材料库 | user_values=用户提供数值
+    name: "Structural Steel"     # 牌号；user_values 时按 user_values 填数值
+    user_values:                 # SI 输入，units.py 换算为 N-mm-t-s-K（报告中标注换算值）
+      density_kg_m3: 7850        # 默认值，需复核
+      youngs_modulus_pa: 2.0e11  # 默认值，需复核
+      poisson: 0.3               # 默认值，需复核
+
+boundary_conditions:
+  fixed: []                      # [{selection: {...}}] 固定约束（D ALL 0）
+  displacement: []               # [{selection: {...}, dof: UX|UY|UZ|ALL, value_mm: 0}]
+  pressure_mpa: []               # [{selection: {...}, value_mpa: 1.0}]
+  force_n: []                    # [{selection: {...}, xyz_n: [0,-100,0]}]
+  contact_pairs: []              # [{master: {...}, slave: {...}, type: bonded|frictionless, friction_mu: 0.2(默认值,需复核)}]
+
+solver:
+  static: direct                 # direct=稀疏直接 | iterative=迭代；默认 direct，需复核
+  large_deflection: false        # 默认关闭，需复核
+
+outputs:
+  - maxmin_summary               # 变形/应力极值表
+  - contour_png                  # von Mises + 总变形云图 PNG
+  - reaction_summary             # 反力平衡检查

@@ -1,0 +1,34 @@
+# Icepak 稳态（P0，独立验收 §7）参数模板 —— 未指定的项填默认值，标注「默认值，需复核」
+# 注意：当前环境 AEDT 未安装（阶段B实测），本模板待 AEDT 补装后启用。
+module: icepak_steady
+
+geometry:
+  step_file: ""
+  import_units: mm               # PyAEDT STEP 导入单位；默认值，需复核
+  cabinet_auto: true             # 由几何自动生成求解域；默认值，需复核
+  margin_mm: [20, 20, 20]        # 求解域外扩；默认值，需复核
+
+heat_sources:                    # 功耗块：[{body_selection_or_name, power_w}]
+  - name: ""                     # 阶段C由 §6 表提供
+    power_w: 0.0                 # 默认值，需复核
+
+boundary_conditions:
+  ambient_c: 25.0                # 默认值，需复核
+  openings: natural              # natural=自然对流开孔 | velocity_inlet | pressure_outlet；默认值，需复核
+  gravity:                       # 重力方向（自然对流必需）
+    on: true
+    direction: "-Z"              # 默认值，需复核
+  fan: []                        # [{type, location, p_q_curve}]；默认无风扇，需复核
+
+mesh:
+  level: 2                       # 1-5 档；默认值，需复核
+
+solver:
+  type: steady
+  convergence: default           # 默认残差准则，需复核
+  iterations: 100                # 默认值，需复核
+
+outputs:
+  - maxmin_summary               # 最高温度（重点器件）
+  - contour_png                  # 温度云图 + 切面
+  - flow_summary                 # 流速极值/流量

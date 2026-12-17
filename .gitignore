@@ -1,0 +1,35 @@
+# Python / 本地运行产物
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+logs/
+*.log
+*.tmp
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*~
+
+# 本地环境与凭据
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.lic
+*.p12
+*.pfx
+.netrc
+id_rsa*
+id_ed25519*
+credentials.json
+token.json
