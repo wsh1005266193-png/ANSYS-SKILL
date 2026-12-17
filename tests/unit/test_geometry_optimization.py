@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from cae_auto import geometry_optimization as geo
+from cae_auto.cli import main as cli_main
+
+
+def test_build_optimize_command_with_and_without_optionals(tmp_path: Path) -> None:
+    cmd = geo.build_optimize_command(
+        "py.exe",
+        tmp_path / "in.step",
+        tmp_path / "out.step",
+        mode="thermal-steady",
+        config_path=tmp_path / "cfg.yaml",
+    )
+    assert cmd[:6] == ["py.exe", "-X", "utf8", "-m", "sim_geom_opt", "optimize"]
+    assert "--output" in cmd and str(tmp_path / "out.step") in cmd
+    assert cmd[cmd.index("--mode") + 1] == "thermal-steady"
+    assert cmd[cmd.index("--config") + 1] == str(tmp_path / "cfg.yaml")
+    minimal = geo.build_optimize_command("py.exe", "a.step", "b.step")
+    assert "--mode" not in minimal and "--config" not in minimal
+    with pytest.raises(geo.GeometryOptimizationError, match="未知几何优化 mode"):
+        geo.build_optimize_command("py.exe", "a.step", "b.step", mode="coupled")
+
+
+def _fake_optimizer_tree(root: Path) -> tuple[Path, Path]:
+    (root / "src" / "sim_geom_opt").mkdir(parents=True)
+    (root / "src" / "sim_geom_opt" / "__main__.py").write_text("", encoding="utf-8")
+    python_exe = root / "fake-python.exe"
+    python_exe.write_bytes(b"not a real executable; subprocess is mocked")
+    return root, python_exe
+
+
+def test_resolve_optimizer_root_and_python_from_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, python_exe = _fake_optimizer_tree(tmp_path / "opt-home")
+    monkeypatch.setenv("SIM_GEOM_OPT_HOME", str(root))
+    monkeypatch.setenv("SIM_GEOM_OPT_PYTHON", str(python_exe))
+    assert geo.resolve_optimizer_root() == root.resolve()
+    assert geo.resolve_optimizer_python(root.resolve()) == python_exe.resolve()
+
+
+def test_optimize_geometry_file_passes_isolated_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, python_exe = _fake_optimizer_tree(tmp_path / "opt-home")
+    monkeypatch.setenv("SIM_GEOM_OPT_HOME", str(root))
+    monkeypatch.setenv("SIM_GEOM_OPT_PYTHON", str(python_exe))
+    model = tmp_path / "model.step"
+    model.write_bytes(b"fake step")
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("mode: structural\n", encoding="utf-8")
+    output = tmp_path / "optimized.step"
+
+    captured: dict[str, object] = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        output.write_bytes(b"optimized")
+        summary = {
+            "status": "succeeded",
+            "mode": "structural",
+            "counts_before": {"solids": 1, "faces": 10},
+            "counts_after": {"solids": 1, "faces": 6},
+            "removed_feature_count": 2,
+            "warnings": [],
+        }
+        return subprocess.CompletedProcess(command, 0, json.dumps(summary), "")
+
+    monkeypatch.setattr(geo.subprocess, "run", fake_run)
+    outcome = geo.optimize_geometry_file(
+        model, output, mode="structural", config_path=cfg, timeout_s=45
+    )
+    command = captured["command"]
+    kwargs = captured["kwargs"]
+    assert isinstance(command, list)
+    assert command[0] == str(python_exe.resolve())
+    assert command[1:6] == ["-X", "utf8", "-m", "sim_geom_opt", "optimize"]
+    assert command[command.index("--mode") + 1] == "structural"
+    assert command[command.index("--config") + 1] == str(cfg.resolve())
+    assert kwargs["cwd"] == str(root.resolve())
+    assert kwargs["timeout"] == 45
+    assert kwargs["check"] is False
+    env = kwargs["env"]
+    assert str(root.resolve() / "src") in env["PYTHONPATH"]
+    assert env["PYTHONUTF8"] == "1"
+    assert outcome.mode == "structural"
+    assert outcome.removed_feature_count == 2
+    assert outcome.output == str(output.resolve())
+    payload = outcome.to_dict()
+    assert payload["status"] == "succeeded"
+    assert payload["counts_after"]["faces"] == 6
+
+
+def test_optimize_geometry_file_surfaces_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, python_exe = _fake_optimizer_tree(tmp_path / "opt-home")
+    monkeypatch.setenv("SIM_GEOM_OPT_HOME", str(root))
+    monkeypatch.setenv("SIM_GEOM_OPT_PYTHON", str(python_exe))
+    model = tmp_path / "model.step"
+    model.write_bytes(b"fake")
+
+    def fake_fail(command, **kwargs):
+        return subprocess.CompletedProcess(
+            command, 2, json.dumps({"status": "rejected", "error": "bad config"}), ""
+        )
+
+    monkeypatch.setattr(geo.subprocess, "run", fake_fail)
+    with pytest.raises(geo.GeometryOptimizationError, match="bad config"):
+        geo.optimize_geometry_file(model, tmp_path / "out.step", mode="structural")
+
+
+def test_optimize_geometry_file_surfaces_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, python_exe = _fake_optimizer_tree(tmp_path / "opt-home")
+    monkeypatch.setenv("SIM_GEOM_OPT_HOME", str(root))
+    monkeypatch.setenv("SIM_GEOM_OPT_PYTHON", str(python_exe))
+    model = tmp_path / "model.step"
+    model.write_bytes(b"fake")
+
+    def fake_timeout(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(geo.subprocess, "run", fake_timeout)
+    with pytest.raises(geo.GeometryOptimizationError, match="超时"):
+        geo.optimize_geometry_file(model, tmp_path / "out.step", timeout_s=3)
+
+
+def test_cli_help_keeps_existing_commands_and_adds_geometry(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        cli_main(["--help"])
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    for command in ("plan", "inventory", "run-case", "optimize-geometry"):
+        assert command in help_text
+
+
+def test_cli_optimize_geometry_branch_delegates_without_loading_solver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    model = tmp_path / "model.step"
+    model.write_bytes(b"fake")
+    output = tmp_path / "out.step"
+    fake_outcome = geo.GeometryOptimizationOutcome(
+        output=str(output),
+        mode="icepak",
+        counts_before={"solids": 1, "faces": 11},
+        counts_after={"solids": 1, "faces": 11},
+        removed_feature_count=0,
+        warnings=("kept",),
+        optimizer_root="fake-root",
+        summary={"status": "succeeded"},
+    )
+    called: dict[str, object] = {}
+
+    def fake_optimize(model_path, output_path, **kwargs):
+        called["args"] = (model_path, output_path, kwargs)
+        return fake_outcome
+
+    monkeypatch.setattr(geo, "optimize_geometry_file", fake_optimize)
+    code = cli_main(
+        [
+            "optimize-geometry",
+            str(model),
+            "--mode",
+            "icepak",
+            "--output",
+            str(output),
+            "--config",
+            str(tmp_path / "cfg.yaml"),
+        ]
+    )
+    assert code == 0
+    assert called["args"][0] == str(model)
+    assert called["args"][1] == str(output)
+    kwargs = called["args"][2]
+    assert kwargs["mode"] == "icepak"
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "succeeded"
+    assert payload["mode"] == "icepak"

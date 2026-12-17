@@ -37,7 +37,35 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--allow-model-default-material", action="store_true")
     p_run.add_argument("--timeout-s", type=int, default=1800)
     p_run.add_argument("--setup-timeout-s", type=int, default=600)
+
+    p_geo = sub.add_parser(
+        "optimize-geometry",
+        help="optional load-aware geometry preprocessing via sibling SIM-GEOM-OPT (no mesh / no solver)",
+    )
+    p_geo.add_argument("model", help="input STEP/STP path")
+    p_geo.add_argument("--output", required=True, help="optimized STEP/STP path (must differ from input)")
+    p_geo.add_argument("--mode", default=None, choices=("structural", "thermal-steady", "thermal-transient", "icepak"))
+    p_geo.add_argument("--config", default=None, help="SIM-GEOM-OPT YAML config")
+    p_geo.add_argument("--timeout-s", type=int, default=300)
     args = parser.parse_args(argv)
+    if args.command == "optimize-geometry":
+        # Lazy import + isolated subprocess: existing plan/inventory/run-case
+        # paths never import OCP and keep their original dependencies/behavior.
+        from .geometry_optimization import GeometryOptimizationError, optimize_geometry_file
+
+        try:
+            outcome = optimize_geometry_file(
+                args.model,
+                args.output,
+                mode=args.mode,
+                config_path=args.config,
+                timeout_s=args.timeout_s,
+            )
+        except (GeometryOptimizationError, ValueError, FileNotFoundError, FileExistsError) as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        print(json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2))
+        return 0
     try:
         if args.command == "inventory":
             output = run_inventory_for_case(

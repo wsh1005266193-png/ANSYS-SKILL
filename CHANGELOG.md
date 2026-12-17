@@ -2,6 +2,27 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [0.3.0] - 2026-12-17
+
+### Added
+
+- Optional `cae-auto optimize-geometry` command and
+  `cae_auto.geometry_optimization.optimize_geometry_file` bridge for the
+  sibling `SIM-GEOM-OPT` submodule: load-aware CAD cleanup for `structural`,
+  `thermal-steady`, `thermal-transient` and `icepak` pre-processing.
+- Geometry optimization runs in an isolated subprocess with its own sibling
+  `.venv`; the existing ANSYS `.venv`, imports, solver routes and RunManifest
+  flow receive no new hard dependency.
+- `docs/GEOMETRY_OPTIMIZATION.md` and unit tests for command building, lazy CLI
+  dispatch, failure surfacing and help/backward compatibility.
+
+### Unchanged
+
+- `plan`, `inventory` and `run-case` keep their existing behavior and arguments.
+- The optimizer is intentionally a separate pre-processing command, because
+  removing faces changes body/face IDs used by existing selection rules; after
+  optimizing a model, refresh `inventory` and re-bind selectors before `run-case`.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added

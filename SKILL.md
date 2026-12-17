@@ -5,7 +5,7 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 
 # ANSYS Automation（2025-12-17 更新）
 
-当前发布版本：`0.2.0`（见 `VERSION` / `CHANGELOG.md`）。
+当前发布版本：`0.3.0`（见 `VERSION` / `CHANGELOG.md`）。
 
 ## 当前定位与真实边界
 
@@ -23,6 +23,7 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 | `response_spectrum_srs` | `shock.kind=srs`，正 X/Y/Z、单活动体、默认材料；CQC/SRSS、默认 2% 阻尼；不接时程/冲击 PSD/预应力 |
 | `thermal_structural_one_way` | `coupling: thermal_structural_one_way`；单面总热流 → 结构热膨胀；单活动体、固定端同时定温、其余绝热；无机械载荷/重力/对流，默认材料；`allow_model_default_material=True` 必需或显式参数传递 |
 | `plan`（离线） | 不启动求解，列出分析族、所需选择器、缺失规则、缺模型/盘点与阻塞 |
+| `optimize-geometry`（可选，v0.3.0） | 经相邻子仓库 `SIM-GEOM-OPT` 对 STEP 做结构/稳态热/瞬态热/Icepak 几何前处理；不划网格、不求解；在独立 venv 子进程运行，不改现有求解路径 |
 
 **明确未完成/一律拒绝（不静默忽略）**：
 - 带机械载荷/重力的热-结构组合、热+PSD、静力+PSD、随机+冲击等组合多物理统一 DAG；
@@ -63,10 +64,22 @@ $py = "$PWD\.venv\Scripts\python.exe"
 
 所有真实求解必须经 `cae_auto.ansys.run_workbench_mechanical_batch` / 同 Semaphore 租约包装器（`G:\ansys_work\.cae_auto_solver.lock`），不得绕过许可或并发抢许可。失败禁止伪造结果。
 
+## 可选几何前处理（不进入 `run-case`）
+
+```powershell
+& $py -X utf8 -m cae_auto.cli optimize-geometry input.step `
+  --mode structural --config geom.yaml --output optimized.step
+```
+
+- 仅当需要时由独立命令调用；`plan` / `inventory` / `run-case` 的参数和行为保持不变。
+- 几何删除会改变 body/face ID；应在优化后的 STEP 上重新 `inventory` 并更新 case 选择器，再运行 `run-case`。
+- 不依赖 ANSYS-SKILL `.venv` 中的新包，不会改动现有 OCP/VTK/PyANSYS 环境；详见 `docs/GEOMETRY_OPTIMIZATION.md`。
+
 ## 输入与文档
 
 - 模板：`templates/user_case_full_template.yaml`
 - 输入指南：`docs/USER_INPUT_GUIDE.md`
+- 可选几何前处理接口：`docs/GEOMETRY_OPTIMIZATION.md`
 - 总体方案/变更记录：`docs/ANSYS_AUTO_SIMULATION_PLAN.md`
 - 统一流水线验证与限制：`reports/G5_unified_pipeline.md`
 - 解析基准（注意：实际 SOLID186 KEYOPT(2)=0 缩减积分，报告已更正）：`reports/G2_analytic_cantilever.md`
@@ -79,9 +92,10 @@ $py = "$PWD\.venv\Scripts\python.exe"
 | `src/cae_auto/contract/` | Pydantic 输入契约、严格单位/范围校验、YAML 重复键拒绝 |
 | `src/cae_auto/planning/` | 各分析族契约→求解配置解析；显式拒绝未实现组合；`plan` 预检 |
 | `src/cae_auto/ansys/` | 共享 Workbench 批处理/互斥锁、静力/多材料/热/PSD/SRS/耦合生成器与回读、RST 读取 |
-| `src/cae_auto/pipeline.py`, `cli.py` | 统一路由、RunManifest、指标摘要、`plan/inventory/run-case` CLI |
+| `src/cae_auto/pipeline.py`, `cli.py` | 统一路由、RunManifest、指标摘要、`plan/inventory/run-case` CLI；`cli.py` 另含可选 `optimize-geometry` 分支（延迟导入） |
+| `src/cae_auto/geometry_optimization.py` | 可选几何前处理桥接：定位相邻 SIM-GEOM-OPT 与独立 venv，子进程调用并解析 JSON；不导入 OCP |
 | `src/cae_auto/run_manifest.py` | 版本化运行清单、阶段状态机、证据/SHA-256 校验 |
-| `tests/unit/` | 离线单测（当前 711 passed，2 PyVista warnings）；部分测试引用本机真实运行目录 |
+| `tests/unit/` | 离线单测（当前 718 passed，2 PyVista warnings）；部分测试引用本机真实运行目录 |
 | `cases/_benchmarks/` | 受控夹具：解析悬臂、载荷、多材料两段杆、热、随机振动、SRS、热-结构耦合 |
 | `scripts/core/` 等 | 保留的阶段 B 旧入口：环境/许可探测、gRPC/ACT 冒烟、单位换算、基础几何体检、MAPDL 验证模式守卫 |
 
