@@ -47,12 +47,13 @@ cli.py        inspect / optimize 命令行入口
 
 - 面窄度用水力直径 `4 × area / perimeter` 近似；对长条倒角面，水力直径约为条宽的 2 倍，因此阈值比较用 `hydraulic_diameter <= 2 × small_chamfer_width`，且面积 `<= sliver_max_area`。
 - 平面或锥面满足窄度且 `rules.chamfers` 开启 → `trim/chamfer`。
+- 平面还必须是“窄条”而不是小方块/小垫面：要求 `area / perimeter² <= 0.035`（正方形约为 0.0625）。否则像真实腔体中面积约 43.5 mm² 的小平面（靠近小孔）会被误当倒角，并在同组去特征时连带吞掉小孔。
 - 任意面面积 `<= tiny_face_area` 或（水力直径 `<= sliver_width` 且面积 `<= sliver_max_area`）→ `trim/sliver_face`（仍受规则开关约束）。
 - **平面特例**：`rules.planar_slivers` 为 false 时，上述平面处理全部跳过，避免热模型把散热翅片/薄壁当碎面删除。热模式默认 false；可在 YAML 中显式设 true。
 
 ### 3.5 候选成组
 
-通过共享拓扑边建立面邻接，再对未保护候选面做并查集连通分量。相邻的圆角圆柱/圆环球面、倒角平面与小角面、孔圆柱与孔底、凸台侧面与顶盖会成组提交给 `BRepAlgoAPI_Defeaturing`。
+通过共享拓扑边建立面邻接，再对未保护候选面做并查集连通分量，但**只在相同 `kind` 内合并**：`hole` / `boss` / `fillet` / `trim` 不跨类合并。真实铸件里孔、孔口倒角、圆角带经常彼此相接，若跨类合并会把大量独立小特征并成一个巨型组，导致体积守卫过早拒绝或一次删除过多。孔底/凸台顶盖已继承父特征 `kind`，仍与圆柱面成组提交给 `BRepAlgoAPI_Defeaturing`。
 
 ## 4. 载荷感知保护
 

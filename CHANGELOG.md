@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1] - 2026-12-17
+
+### Fixed
+
+- Candidate grouping now only unions adjacent candidate faces of the same feature kind.  On the real DZ097 cavity model, touching holes/fillets/chamfers/planar trims previously merged into giant mixed groups, causing premature volume-guard rejection and inconsistent structural vs. thermal cleanup.
+- Planar `chamfer`/`sliver` classification now requires a strip-like aspect ratio (`area / perimeter² <= 0.035`).  Compact small pocket-bottom/pad faces (e.g. area 43.5 mm² near φ2.05 holes) are no longer misclassified as planar chamfers and removed with their adjacent holes.
+- Regression tests added for kind-separated grouping and compact planar faces; real-model validation on DZ097 cavity (467 faces, 1 solid) now preserves all 33 small holes by default while removing small fillets and chamfer faces.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added

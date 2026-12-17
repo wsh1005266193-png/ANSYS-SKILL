@@ -7,12 +7,17 @@ import pytest
 
 from sim_geom_opt.config import ModelSize, Tolerances, resolve_tolerances
 from sim_geom_opt.features import (
+    FaceGeometry,
+    FaceInfo,
+    candidate_groups,
     classify_faces,
     face_adjacency,
     measure_face,
     solid_faces,
+    _classify_one,
 )
 from sim_geom_opt.geometry import (
+    BBox3,
     GeometryError,
     combine_solids,
     export_step,
@@ -113,3 +118,67 @@ def test_combine_solids_keeps_assembly_solids(models: dict[str, Path], tmp_path:
     out = export_step(combined, tmp_path / "assembly.step")
     assert len(extract_solids(load_shape(out))) == 2
 
+
+def test_candidate_groups_do_not_merge_different_feature_kinds() -> None:
+    bbox = BBox3((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+
+    def info(index: int, kind: str | None, *, protected: bool = False) -> FaceInfo:
+        geom = FaceGeometry(
+            index=index,
+            area=1.0,
+            perimeter=4.0,
+            hydraulic_diameter=1.0,
+            center=(float(index), 0.0, 0.0),
+            bbox=bbox,
+            surface_type="plane",
+        )
+        return FaceInfo(geom=geom, face=None, kind=kind, detail=kind, protected=protected)  # type: ignore[arg-type]
+
+    infos = [
+        info(1, "hole"),
+        info(2, "trim"),
+        info(3, "fillet"),
+        info(4, "fillet"),
+        info(5, "hole", protected=True),
+    ]
+    adjacency = [{1}, {0, 2}, {1, 3}, {2, 4}, {3}]
+    groups = candidate_groups(infos, adjacency)
+    assert groups == [[0], [1], [2, 3]]
+
+
+def test_compact_small_square_plane_is_not_a_planar_chamfer() -> None:
+    # Mirrors the real DZ097 pocket-bottom face (area 43.48, perimeter ~31):
+    # small hydraulic diameter but not a narrow strip.
+    bbox = BBox3((0.0, 0.0, 0.0), (1.0, 1.0, 0.0))
+    geom = FaceGeometry(
+        index=1,
+        area=43.48,
+        perimeter=31.0,
+        hydraulic_diameter=4.0 * 43.48 / 31.0,
+        center=(0.0, 0.0, 0.0),
+        bbox=bbox,
+        surface_type="plane",
+    )
+    from sim_geom_opt.config import FeatureRules, ResolvedTolerances
+
+    rules = FeatureRules(
+        fillets=True,
+        chamfers=True,
+        sliver_faces=True,
+        planar_slivers=True,
+        small_holes=True,
+        small_bosses=True,
+    )
+    tolerances = ResolvedTolerances(
+        small_fillet_radius=4.0,
+        small_chamfer_width=3.2,
+        small_hole_radius=2.0,
+        small_boss_radius=2.0,
+        small_boss_height=4.0,
+        sliver_width=1.1,
+        tiny_face_area=22.0,
+        sliver_max_area=700.0,
+        protection_margin=0.0,
+        max_volume_change_percent=2.0,
+    )
+    assert _classify_one(geom, rules, tolerances) is None

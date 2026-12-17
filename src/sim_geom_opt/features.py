@@ -328,6 +328,12 @@ def _classify_one(geom: FaceGeometry, rules: FeatureRules, tolerances: ResolvedT
         geom.hydraulic_diameter <= 2.0 * tolerances.small_chamfer_width
         and geom.area <= tolerances.sliver_max_area
     )
+    # A compact small square/pad can also have a small hydraulic diameter.
+    # Real planar chamfer/sliver strips have a high perimeter-to-area aspect
+    # ratio (area / perimeter^2 well below a square's 1/16 = 0.0625).
+    strip_like = (
+        geom.perimeter > 1e-12 and geom.area / (geom.perimeter * geom.perimeter) <= 0.035
+    )
     sliverish = (
         geom.hydraulic_diameter <= tolerances.sliver_width
         and geom.area <= tolerances.sliver_max_area
@@ -336,9 +342,9 @@ def _classify_one(geom: FaceGeometry, rules: FeatureRules, tolerances: ResolvedT
     if geom.surface_type == "plane":
         if not rules.planar_slivers:
             return None
-        if rules.chamfers and narrow:
+        if rules.chamfers and narrow and strip_like:
             return ("trim", "chamfer")
-        if rules.sliver_faces and (tiny or sliverish):
+        if rules.sliver_faces and (tiny or (sliverish and strip_like)):
             return ("trim", "sliver_face")
         return None
     if geom.surface_type == "cone":
@@ -523,7 +529,15 @@ def candidate_groups(
     infos: Sequence[FaceInfo],
     adjacency: Sequence[set[int]],
 ) -> list[list[int]]:
-    """Connected components among non-protected candidate faces."""
+    """Connected components among non-protected candidates of the same kind.
+
+    Different feature families frequently touch in real castings: a small hole
+    meets a chamfer/trim face, which meets a fillet band.  Merging across kinds
+    turns many independent small features into one giant "feature" whose
+    removal is either rejected by volume guards or much too aggressive.
+    Hole/boss caps already share their parent kind, so keeping the kind
+    boundary still removes each hole/boss as one complete feature.
+    """
     parent: dict[int, int] = {}
 
     def find(x: int) -> int:
@@ -542,7 +556,7 @@ def candidate_groups(
         parent[i] = i
     for i in candidates:
         for j in adjacency[i]:
-            if j in candidates:
+            if j in candidates and infos[i].kind == infos[j].kind:
                 union(i, j)
     groups: dict[int, list[int]] = {}
     for i in sorted(candidates):

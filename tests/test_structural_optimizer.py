@@ -181,7 +181,7 @@ def test_chamfered_box_cleaned_to_six_faces(models: dict[str, Path], tmp_path: P
     assert len(result["removed_features"]) == 1
     removed = result["removed_features"][0]
     assert removed["kind"] == "trim"
-    assert removed["details"] == ["chamfer"]
+    assert "chamfer" in removed["details"]
     assert removed["face_count"] == 20
 
 
