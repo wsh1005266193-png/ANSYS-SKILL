@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cae-auto"
-version = "0.4.0"
+version = "0.4.1"
 description = "ANSYS Workbench/Mechanical automation pipeline for the CAE-AUTO workspace"
 requires-python = ">=3.11"
 dependencies = [

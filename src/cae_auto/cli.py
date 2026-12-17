@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_geo = sub.add_parser(
         "optimize-geometry",
-        help="optional load-aware geometry preprocessing via sibling SIM-GEOM-OPT (no mesh / no solver)",
+        help="optional load-aware geometry preprocessing via embedded subskill subskills/sim-geom-opt (no mesh / no solver)",
     )
     p_geo.add_argument("model", help="input STEP/STP path")
     p_geo.add_argument("--output", required=True, help="optimized STEP/STP path (must differ from input)")

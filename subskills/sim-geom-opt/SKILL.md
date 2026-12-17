@@ -13,7 +13,7 @@ description: 面向 ANSYS 结构/热仿真的载荷感知 CAD 几何前处理能
 
 ## 入口
 
-仓库：`G:\GitHub\MAVIS\ANSYS-SKILL\subskills\sim-geom-opt`，独立虚拟环境：`.venv\Scripts\python.exe`。
+目录：`ANSYS-SKILL/subskills/sim-geom-opt`（本子技能根）；独立虚拟环境：`.venv\Scripts\python.exe`。以下独立命令在该目录执行：
 
 ```powershell
 $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
@@ -27,11 +27,13 @@ $py = "$PWD\.venv\Scripts\python.exe"
   --mode structural --config <config.yaml> --output <optimized.step>
 ```
 
-或在 `ANSYS-SKILL`（v0.4.0+）中：
+或在 `ANSYS-SKILL` 根目录（v0.4.1+，注意用根 `.venv` 并先设置根 `PYTHONPATH`）：
 
 ```powershell
+cd <ANSYS-SKILL 根目录>
+$env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
 & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli optimize-geometry `
-  <model.step> --mode structural --config <config.yaml> --output <optimized.step>
+  subskills\sim-geom-opt\<model.step> --mode structural --config <config.yaml> --output <optimized.step>
 ```
 
 桥接层通过独立子进程调用本仓库 `.venv`，不污染 ANSYS-SKILL 环境。几何简化后必须用优化模型重新 `inventory` 并更新选择器。

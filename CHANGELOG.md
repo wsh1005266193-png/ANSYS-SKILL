@@ -2,6 +2,15 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [0.4.1] - 2026-12-17
+
+### Fixed
+
+- Documentation follow-up after embedding `subskills/sim-geom-opt`: root README/SKILL now state ANSYS-SKILL is the single source-maintenance repository and MAVIS only holds a release-reference submodule pointer; added clean-clone root `.venv` creation/install steps.
+- Subskill README/SKILL/USER_GUIDE now use repo-relative paths, correct bridge invocation (ANSYS-SKILL root `PYTHONPATH` + root `.venv`), and correct example count (5 STEP fixtures).
+- CLI help and bridge docstring no longer call SIM-GEOM-OPT a sibling repository; docs/USER_INPUT_GUIDE commands now use current repo root instead of legacy `G:\杂活儿\CAE-AUTO`.
+- Tests unchanged at 719 passed (root) / 61 passed (subskill).
+
 ## [0.4.0] - 2026-12-17
 
 ### Changed

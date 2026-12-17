@@ -1,6 +1,6 @@
 # ANSYS-SKILL
 
-ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块维护。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v0.4.0**（见 `VERSION`、`CHANGELOG.md`）。
+ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块做发布引用；**唯一源码维护位置仍是本仓库**（子技能 `sim-geom-opt` 也不再单设仓库/子模块）。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v0.4.1**（见 `VERSION`、`CHANGELOG.md`）。
 
 ## 内容
 
@@ -26,7 +26,15 @@ scripts/, configs/                    # 旧阶段 B 入口
 
 ## 快速使用
 
-推荐 Windows + Python 3.12；本机已有隔离 `.venv`：
+推荐 Windows + Python 3.12。若仓库根目录没有 `.venv`，先创建并安装依赖；已有可跳过：
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+以下命令均在 ANSYS-SKILL 仓库根目录执行：
+
 
 ```powershell
 $env:PYTHONUTF8='1'
@@ -45,7 +53,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 ## 当前能力边界
 
 - **已真实验证**：几何盘点；静力多载荷/多材料；稳态热（模型默认或显式 k/cp）；单材料基础随机振动 PSD；单材料 SRS 响应谱；无机械载荷的单向热→结构耦合；RunManifest。
-- **可选几何前处理（v0.4.0）**：`optimize-geometry` 经独立子进程调用本仓库子技能 `subskills/sim-geom-opt`，支持结构、稳态热、瞬态热、Icepak 四类几何清理；不生成网格、不启动求解；`plan`/`inventory`/`run-case` 原行为不变。
+- **可选几何前处理（v0.4.0 引入，当前 v0.4.1）**：`optimize-geometry` 经独立子进程调用本仓库子技能 `subskills/sim-geom-opt`，支持结构、稳态热、瞬态热、Icepak 四类几何清理；不生成网格、不启动求解；`plan`/`inventory`/`run-case` 原行为不变。
 - **尚不支持自动调度**：带机械载荷/重力的热-结构组合、静力预应力→随机/冲击、热+PSD、多材料热/动态、螺栓位置→孔/面自动映射、时程冲击、疲劳/塑性等。`plan`/resolver 会显式拒绝，`templates` 注释了字段状态。
 - **默认假设**必须透明：随机振动当前 1% 阻尼/6 阶；SRS 2% 阻尼/CQC；热-结构原型默认材料；显式材料属性在未实现路由会被拒绝而不是忽略。
 - ANSYS 2025 R2（v252）为第三方整合安装，Mechanical 当前可用；直接 MAPDL solver 许可 node-lock 阻塞，伪验证模式必须失败。
@@ -53,4 +61,4 @@ $py = "$PWD\.venv\Scripts\python.exe"
 
 ## 同步
 
-本仓库为私有 `wsh1005266193-png/ANSYS-SKILL`；`G:\GITHUB\MAVIS` 通过子模块 `ANSYS-SKILL` 引用。更新时先推送本仓库 main，再在 MAVIS 提交并推送新子模块指针。几何前处理子技能位于本仓库 `subskills/sim-geom-opt/`，不再单独作为子模块维护；本机 DSH `~/.dsh/skills/ansys-automation` 通过目录联接发现本仓库，另有 `~/.dsh/skills/sim-geom-opt` 指向该子技能。详见仓库根 `SKILL.md`。
+本仓库为私有 `wsh1005266193-png/ANSYS-SKILL`；`G:\GITHUB\MAVIS` 通过子模块 `ANSYS-SKILL` 引用。**MAVIS 里的子模块仅作发布引用指针，不承载第二份源码**：更新时先推送本仓库 main，再在 MAVIS 更新该子模块指针即可。几何前处理子技能位于本仓库 `subskills/sim-geom-opt/`，不再单独作为子模块维护；本机 DSH `~/.dsh/skills/ansys-automation` 通过目录联接发现本仓库，另有 `~/.dsh/skills/sim-geom-opt` 指向该子技能。详见仓库根 `SKILL.md`。

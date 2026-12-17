@@ -1,7 +1,7 @@
-"""Optional bridge to the standalone SIM-GEOM-OPT geometry pre-processor.
+"""Optional bridge to the embedded SIM-GEOM-OPT geometry subskill.
 
 This module deliberately uses only the Python standard library and runs the
-optimizer in its own sibling repository virtual environment.  Importing
+optimizer in the subskill's own isolated virtual environment.  Importing
 ``cae_auto`` therefore never imports OCP/VTK and cannot alter the existing
 ANSYS solver environment or its pinned dependencies.
 """

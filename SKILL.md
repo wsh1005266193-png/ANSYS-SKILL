@@ -5,7 +5,7 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 
 # ANSYS Automation（2025-12-17 更新）
 
-当前发布版本：`0.4.0`（见 `VERSION` / `CHANGELOG.md`）。
+当前发布版本：`0.4.1`（见 `VERSION` / `CHANGELOG.md`）。
 
 ## 当前定位与真实边界
 
@@ -23,7 +23,7 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 | `response_spectrum_srs` | `shock.kind=srs`，正 X/Y/Z、单活动体、默认材料；CQC/SRSS、默认 2% 阻尼；不接时程/冲击 PSD/预应力 |
 | `thermal_structural_one_way` | `coupling: thermal_structural_one_way`；单面总热流 → 结构热膨胀；单活动体、固定端同时定温、其余绝热；无机械载荷/重力/对流，默认材料；`allow_model_default_material=True` 必需或显式参数传递 |
 | `plan`（离线） | 不启动求解，列出分析族、所需选择器、缺失规则、缺模型/盘点与阻塞 |
-| `optimize-geometry`（可选，v0.4.0） | 经本仓库子技能 `subskills/sim-geom-opt` 对 STEP 做结构/稳态热/瞬态热/Icepak 几何前处理；不划网格、不求解；在子技能独立 venv 子进程运行，不改现有求解路径 |
+| `optimize-geometry`（可选，v0.4.0 引入，当前 v0.4.1） | 经本仓库子技能 `subskills/sim-geom-opt` 对 STEP 做结构/稳态热/瞬态热/Icepak 几何前处理；不划网格、不求解；在子技能独立 venv 子进程运行，不改现有求解路径 |
 
 **明确未完成/一律拒绝（不静默忽略）**：
 - 带机械载荷/重力的热-结构组合、热+PSD、静力+PSD、随机+冲击等组合多物理统一 DAG；
@@ -35,7 +35,12 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 
 ## 统一入口（优先使用）
 
-在仓库根目录（或任何安装该源码的环境）运行：
+以下命令在 ANSYS-SKILL 仓库根目录执行。干净克隆若没有根 `.venv`，先创建并安装依赖（本机已有可跳过）：
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
 
 ```powershell
 $env:PYTHONUTF8='1'
@@ -120,9 +125,9 @@ $py = "$PWD\.venv\Scripts\python.exe"
 2. 输入先 `plan` 再 `run-case`；任何缺规则、缺材料物性、组合不支持或请求指标未实现必须显式拒绝，不猜、不静默忽略。
 3. 材料/热/几何/单位假设必须出现在结果 JSON 和报告中；不能把默认钢材/默认阻尼/6阶截断隐藏在正文里。
 4. 数值正确性靠真实求解、基准解析对照、支反力/能量/回读和独立复核；同环境复现不能证明物理真值，缩减积分告警不得称为全积分。
-5. 能力更新后同步本仓库、推送私有远端 `wsh1005266193-png/ANSYS-SKILL`，并在父仓库 `MAVIS/ANSYS-SKILL` 子模块更新提交指针。
+5. 能力更新后在本仓库提交并推送 `wsh1005266193-png/ANSYS-SKILL`；父仓库 `MAVIS/ANSYS-SKILL` 只作发布引用，更新其子模块提交指针即可，不在父仓库维护第二份源码。
 6. `.venv/`、`logs/`、缓存、凭据、原始许可明细不提交。
 
 ## 来源与同步
 
-维护位置：`wsh1005266193-png/ANSYS-SKILL`（private），`G:\GITHUB\MAVIS\ANSYS-SKILL` 子模块工作树；本机 DSH 技能目录联接指向该处。同步时同时提交本仓库与父仓库 MAVIS 的子模块指针。
+唯一源码维护位置：`wsh1005266193-png/ANSYS-SKILL`（private）。本机通常 checkout 到 `G:\GITHUB\MAVIS\ANSYS-SKILL`，它是 MAVIS 的发布引用子模块；本机 DSH 技能目录联接指向该工作树，`~/.dsh/skills/sim-geom-opt` 指向其 `subskills/sim-geom-opt`。同步时先推送本仓库，再更新父仓库 MAVIS 的引用子模块指针。

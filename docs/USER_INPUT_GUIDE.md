@@ -26,8 +26,9 @@
 ## 建议工作流
 
 ```powershell
-$env:PYTHONUTF8='1'; $env:PYTHONPATH='G:\杂活儿\CAE-AUTO\src'
-$py='G:\GITHUB\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe'
+# 以下命令在 ANSYS-SKILL 仓库根目录执行
+$env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
+$py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 README 的说明安装
 
 & $py -X utf8 -m cae_auto.cli plan G:\<case>\case.yaml
 & $py -X utf8 -m cae_auto.cli inventory G:\<case>\case.yaml --run-id inv01 --run-root G:\ansys_work\cae_auto\cases

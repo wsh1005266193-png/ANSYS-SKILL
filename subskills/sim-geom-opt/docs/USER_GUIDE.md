@@ -80,10 +80,10 @@ powershell -ExecutionPolicy Bypass -File scripts\run_examples.ps1
 
 ## 6. 与 ANSYS-SKILL 配合
 
-若使用 `ANSYS-SKILL` v0.4.0+，可以：
+若使用 `ANSYS-SKILL` 根仓库 v0.4.1+，可以：
 
 ```powershell
-cd G:\GitHub\MAVIS\ANSYS-SKILL
+cd <ANSYS-SKILL 根目录>
 $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
 & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli optimize-geometry `
   G:\path\input.step --mode thermal-steady --config G:\path\geom.yaml `

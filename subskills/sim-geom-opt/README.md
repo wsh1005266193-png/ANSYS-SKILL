@@ -22,7 +22,7 @@
 本机使用 Python 3.12 独立虚拟环境（避免改动 ANSYS-SKILL 现有 `.venv`）：
 
 ```powershell
-cd G:\GitHub\MAVIS\ANSYS-SKILL\subskills\sim-geom-opt
+cd subskills\sim-geom-opt   # 从 ANSYS-SKILL 根目录进入子技能
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
@@ -115,7 +115,7 @@ unify_same_domain: true   # 可选：清理后合并共面/同域面，默认 tr
 sim-geom-opt/
 ├── src/sim_geom_opt/      # 配置、OCP 几何 I/O、特征识别、优化器、CLI
 ├── tests/                 # pytest 单测 + 合成 CAD 夹具生成器
-├── examples/models/       # 4 类示例 STEP（板/倒角盒/凸台盲孔板/腔体盖板装配）
+├── examples/models/       # 5 个示例 STEP（板/倒角盒/凸台盲孔板/腔体盖板装配/散热筋板）
 ├── examples/configs/      # 四个模式和装配体示例 YAML
 ├── scripts/run_examples.ps1
 ├── docs/                  # 设计说明与用户指南
@@ -126,10 +126,10 @@ sim-geom-opt/
 
 ## 与 ANSYS-SKILL 的衔接
 
-本子技能通过 `ANSYS-SKILL`（v0.4.0+）提供可选命令：
+本子技能通过 `ANSYS-SKILL` 根仓库（v0.4.1+）提供可选命令（注意用根仓库 `.venv`，不是子技能 `.venv`）：
 
 ```powershell
-cd G:\GitHub\MAVIS\ANSYS-SKILL
+cd <ANSYS-SKILL 根目录>
 $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
 & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli optimize-geometry `
   input.step --mode structural --config geom.yaml --output optimized.step
