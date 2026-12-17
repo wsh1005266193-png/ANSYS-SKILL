@@ -1,6 +1,6 @@
 # ANSYS-SKILL
 
-ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块维护。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。
+ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块维护。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v0.2.0**（见 `VERSION`、`CHANGELOG.md`）。
 
 ## 内容
 

@@ -5,6 +5,8 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 
 # ANSYS Automation（2025-12-17 更新）
 
+当前发布版本：`0.2.0`（见 `VERSION` / `CHANGELOG.md`）。
+
 ## 当前定位与真实边界
 
 本仓库是 Windows 本机 ANSYS 自动仿真的**唯一技能源码仓库**。当前已从阶段 B 环境基线扩展到「真实 Workbench/Mechanical 自动仿真流水线」，但仍是受控范围，不得把下面未列出的能力或基准结果宣传为任意用户模型最终结果。
