@@ -1,0 +1,38 @@
+schema_version: "1.0"
+case_id: rectangular_cantilever
+title: "Analytic benchmark: 100x12x12 mm steel cantilever, fixed at x=0, 10 N tip force in -Z at x=100"
+model:
+  file: input/beam_100x12x12.step
+  units: mm
+materials:
+  - target: "body:beam"
+    grade: "STEEL-E210-NU030"
+    properties:
+      youngs_modulus_Pa: 210000000000.0
+      poisson_ratio: 0.3
+      density_kg_m3: 7850.0
+supports:
+  - type: fixed
+    target: "face:F_fixed"
+loads:
+  - type: force
+    target: "face:F_load"
+    vector_N: [0.0, 0.0, -10.0]
+selection_rules:
+  "body:beam":
+    mode: body_ids
+    ids: [0]
+  "face:F_fixed":
+    mode: body_extreme_centroid
+    bodies: [0]
+    axis: X
+    side: min
+    tolerance_raw: 1.0e-6
+    min_area_raw: 100.0
+  "face:F_load":
+    mode: body_extreme_centroid
+    bodies: [0]
+    axis: X
+    side: max
+    tolerance_raw: 1.0e-6
+    min_area_raw: 100.0

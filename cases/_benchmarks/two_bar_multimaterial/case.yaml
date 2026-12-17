@@ -1,0 +1,51 @@
+schema_version: "1.0"
+case_id: two_bar_multimaterial
+title: "Two-segment series bar: contract-driven multi-material static benchmark (Lane H)"
+model:
+  file: input/two_bar_multimaterial.step
+  units: mm
+
+materials:
+  - target: body:bar_al
+    grade: CAE_AL_E70
+    properties:
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+  - target: body:bar_mg
+    grade: CAE_MG_E45
+    properties:
+      youngs_modulus_Pa: 45000000000.0
+      poisson_ratio: 0.35
+      density_kg_m3: 1800.0
+
+loads:
+  - type: force
+    target: face:bar_mg_tip
+    vector_N: [1000.0, 0.0, 0.0]
+
+supports:
+  - type: fixed
+    target: face:bar_al_root
+
+selection_rules:
+  body:bar_al:
+    mode: body_ids
+    ids: [0]
+  body:bar_mg:
+    mode: body_ids
+    ids: [1]
+  face:bar_al_root:
+    mode: body_extreme_centroid
+    bodies: [0]
+    axis: X
+    side: min
+    tolerance_raw: 0.000001
+    min_area_raw: 50.0
+  face:bar_mg_tip:
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: X
+    side: max
+    tolerance_raw: 0.000001
+    min_area_raw: 50.0

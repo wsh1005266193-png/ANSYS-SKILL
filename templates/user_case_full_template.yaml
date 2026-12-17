@@ -1,0 +1,99 @@
+# Copy next to your CAD in a case folder, fill values, then run:
+#   python -m cae_auto.cli plan case.yaml
+#   python -m cae_auto.cli inventory case.yaml --run-id inv01
+#   python -m cae_auto.cli run-case case.yaml --run-id r01
+# The current unified one-shot routes are limited; `plan` lists blockers for mixed/unsupported scopes.
+schema_version: "1.0"
+case_id: TARGET_CASE_ID
+title: "Describe the product and load cases"
+model:
+  file: input/model.step
+  units: mm
+
+materials:
+  - target: "body:ALL_BODIES"       # map to explicit body IDs/names below
+    grade: "ADC12"                   # or explicit material library later
+    properties:                      # SI; required for static routes
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+      thermal_conductivity_W_mK: 96.0       # optional; only used in steady_thermal route
+      specific_heat_J_kgK: 900.0            # optional; written only with thermal props
+      # yield_strength_Pa: 150000000.0      # not yet consumed by structural solver
+      # ultimate_strength_Pa: 240000000.0
+
+gravity:
+  direction: [0.0, 0.0, -1.0]
+  acceleration_m_s2: 9.80665
+
+supports:
+  - type: fixed
+    target: "face:F_fixed"          # explicit face ID(s) from inventory recommended
+
+loads:
+  - type: force
+    target: "face:F_load"
+    vector_N: [0.0, 0.0, -100.0]
+  # - type: pressure
+  #   target: "face:F_pressure"
+  #   value_Pa: 20000.0
+  # - type: moment
+  #   target: "face:F_moment"
+  #   vector_Nm: [0.0, 0.0, 1.0]
+
+bolts:                              # optional; currently mapped only by manual prototype/face IDs
+  # - id: B1
+  #   position_mm: [10.0, 20.0, 0.0]
+  #   axis: [0.0, 0.0, 1.0]
+  #   diameter_mm: 4.0              # required only for connection: beam
+  #   grade: "8.8"
+  #   connection: bonded_equivalent # or beam / rigid_spider
+  #   preload_N: 1000.0             # only valid with connection: beam
+  []
+
+thermal:
+  sources:
+    - target: "body:chip"           # body ID/name or face selector; one source per case currently
+      power_W: 35.0
+  ambient_C: 25.0
+  # Use explicit convection targets+film if you want convection; otherwise unspecified other faces
+  # are explicitly adiabatic in steady_thermal resolver.
+  # convection_W_m2K: 10.0
+  # convection_targets: ["face:F_exterior"]
+
+random_vibration:
+  direction: Z                      # positive X/Y/Z only in current prototype
+  reference: base
+  psd:
+    - {frequency_Hz: 20.0, psd_g2_Hz: 0.01}
+    - {frequency_Hz: 2000.0, psd_g2_Hz: 0.001}
+  # damping_ratio: 0.02             # currently rejected if non-null; default template 1% used
+
+shock:
+  kind: srs                         # only SRS is connected to run_case currently
+  direction: Z
+  spectrum:
+    - {frequency_Hz: 20.0, acceleration_g: 1.0}
+    - {frequency_Hz: 2000.0, acceleration_g: 5.0}
+  # damping_ratio: 0.02
+
+requested_metrics: []               # leave empty until result-metric routing is implemented
+
+# Stable selectors. Prefer explicit IDs from `inventory` output.
+# The aliases are placeholders; replace with real IDs/names/targets.
+selection_rules:
+  "body:ALL_BODIES":
+    mode: body_name
+    names: ["REPLACE_WITH_REAL_BODY_NAME"]
+  "face:F_fixed":
+    mode: body_extreme_centroid
+    bodies: [0]
+    axis: X
+    side: min
+    tolerance_raw: 1.0e-6
+  "face:F_load":
+    mode: face_ids
+    ids: [1]
+  "body:chip":
+    mode: body_ids
+    ids: [1]

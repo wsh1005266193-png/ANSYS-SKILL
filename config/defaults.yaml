@@ -1,0 +1,47 @@
+# Versioned engineering assumptions used only when the user does not supply a value.
+# Every applied default must be copied into the run manifest and final report.
+schema_version: "1.0"
+
+units:
+  internal: SI
+  length_input: mm
+  solver_consistent_set: "N-mm-t-s-K"
+
+thermal:
+  ambient_C: 25.0
+  natural_convection_W_m2K: 10.0
+  convection_scope: "all_external_free_surfaces"
+  radiation_enabled: false
+  steady_state_assumption: true
+
+modal:
+  extract_modes: 20
+  participation_mass_target: 0.90
+
+random_vibration:
+  damping_ratio: 0.02
+  damping_sensitivity: [0.01, 0.03, 0.05]
+  output_sigma: [1.0, 3.0]
+
+shock:
+  srs_damping_ratio: 0.02
+  modal_combination: "CQC"
+  missing_mass_method: "residual_vector"
+
+bolts:
+  default_connection: "bonded_equivalent"
+  stiffness_sensitivity_models: ["bonded_equivalent", "beam", "rigid_spider"]
+  require_hole_match_tolerance_mm: 0.5
+
+mesh:
+  element_order: "quadratic"
+  global_size_policy: "derive_from_bbox_and_wall_features"
+  local_refinement_around: ["supports", "bolts", "heat_sources", "load_targets"]
+  convergence_levels: 3
+  convergence_target_on_primary_metric: 0.05
+
+solver:
+  serialized_license_access: true
+  run_root: "G:/ansys_work"
+  fail_on_verification_mode: true
+  fail_on_missing_or_stale_results: true

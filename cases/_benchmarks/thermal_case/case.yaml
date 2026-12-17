@@ -1,0 +1,28 @@
+schema_version: "1.0"
+case_id: thermal_case_body
+title: "Steady-state thermal benchmark: 100x12x12 mm model-default steel bar, 10 W uniform body heat generation, x=0 face held at 25 C, all other faces insulated"
+model:
+  file: input/beam_100x12x12.step
+  units: mm
+materials:
+  - target: "body:beam"
+    grade: "MODEL_DEFAULT_UNMODIFIED"
+supports:
+  - type: fixed
+    target: "face:F_sink"
+thermal:
+  sources:
+    - target: "body:beam"
+      power_W: 10.0
+  ambient_C: 25.0
+selection_rules:
+  "body:beam":
+    mode: body_ids
+    ids: [0]
+  "face:F_sink":
+    mode: body_extreme_centroid
+    bodies: [0]
+    axis: X
+    side: min
+    tolerance_raw: 1.0e-6
+    min_area_raw: 100.0

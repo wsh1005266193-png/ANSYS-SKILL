@@ -1,0 +1,568 @@
+"""Mechanical static-structural setup generator with gravity, pressure and multiple forces.
+
+Extends the narrow single-force generator in :mod:`cae_auto.ansys.mechanical_static`
+without changing it: same IronPython 2.7 ``Model.SendCommand`` transport, same
+single-material in-place override, fixed support, automatic mesh at a global
+element size, and total deformation / equivalent stress / reaction force output.
+
+Load coverage (all optional, at least one required):
+
+* ``GravityLoad`` -> ``analysis.AddEarthGravity()`` with X/Y/Z component fields
+  in the active unit system (m, N, Pa, kg, s -> ``m/s^2``).
+* ``ForceLoad`` (0..N) -> one ``analysis.AddForce()`` object per entry, nodal
+  components on the given faces (same ACT pattern as the verified single force).
+* ``PressureLoad`` (0..N) -> one ``analysis.AddPressure()`` object per entry,
+  normal-to-face magnitude in Pa on the given faces.
+
+EarthGravity sign convention (verified live on ANSYS 2025 R2 v252, unit system
+m-N-Pa-kg): the raw component field outputs (``XComponent.Output`` ...
+``ZComponent.Output``) read back the NEGATIVE of the physical gravitational
+acceleration shown in the details view / applied by the solver.  For example,
+fresh ``AddEarthGravity()`` has ``Direction == "NegativeZAxis"``, the visible
+``ZComponent`` property is ``-9.80665 [m sec^-1 sec^-1]``, while the raw field
+output is ``+9.80665``.  ``GravityLoad.direction`` is the physical direction in
+which gravity pulls the body; :func:`gravity_components_for_act` negates that
+acceleration vector when writing the component fields.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from dataclasses import dataclass
+
+from .mechanical_static import SingleMaterialOverride
+
+_STANDARD_GRAVITY_M_S2 = 9.80665
+
+
+@dataclass(frozen=True)
+class GravityLoad:
+    """Uniform gravitational acceleration (body force = density * acceleration).
+
+    ``direction`` is the physical pull direction (does not need to be a unit
+    vector; it is normalized).  ``acceleration_m_s2`` is the magnitude, e.g.
+    9.80665 for standard gravity.
+    """
+
+    acceleration_m_s2: float
+    direction: tuple[float, float, float] = (0.0, 0.0, -1.0)
+
+    def validate(self) -> None:
+        if not _finite_number(self.acceleration_m_s2) or self.acceleration_m_s2 <= 0:
+            raise ValueError("gravity.acceleration_m_s2 必须是有限正数")
+        if len(self.direction) != 3 or not all(_finite_number(v) for v in self.direction):
+            raise ValueError("gravity.direction 必须是 3 个有限数")
+        if math.sqrt(sum(float(v) * float(v) for v in self.direction)) <= 0:
+            raise ValueError("gravity.direction 不能是零向量")
+
+    def acceleration_vector_m_s2(self) -> tuple[float, float, float]:
+        """Physical gravitational acceleration vector (pull direction * magnitude)."""
+        self.validate()
+        dx, dy, dz = (float(v) for v in self.direction)
+        norm = math.sqrt(dx * dx + dy * dy + dz * dz)
+        a = float(self.acceleration_m_s2)
+        return (a * dx / norm, a * dy / norm, a * dz / norm)
+
+
+@dataclass(frozen=True)
+class ForceLoad:
+    """One nodal force object on a set of faces with three global components in N."""
+
+    face_ids: tuple[int, ...]
+    vector_N: tuple[float, float, float]
+
+    def validate(self) -> None:
+        _validate_face_ids(self.face_ids, "force.face_ids")
+        if len(self.vector_N) != 3 or not all(_finite_number(v) for v in self.vector_N):
+            raise ValueError("force.vector_N 必须是 3 个有限数")
+        if all(float(v) == 0 for v in self.vector_N):
+            raise ValueError("force.vector_N 不能是零向量")
+
+
+@dataclass(frozen=True)
+class PressureLoad:
+    """One normal pressure load on a set of faces, magnitude in Pa (> 0)."""
+
+    face_ids: tuple[int, ...]
+    magnitude_Pa: float
+
+    def validate(self) -> None:
+        _validate_face_ids(self.face_ids, "pressure.face_ids")
+        if not _finite_number(self.magnitude_Pa) or self.magnitude_Pa <= 0:
+            raise ValueError("pressure.magnitude_Pa 必须是有限正数")
+
+
+@dataclass(frozen=True)
+class MechanicalStaticLoadsSetup:
+    """Declarative input for one generated static-structural Mechanical script."""
+
+    active_body_indices: tuple[int, ...]
+    fixed_face_ids: tuple[int, ...]
+    element_size_mm: float
+    gravity: GravityLoad | None = None
+    forces: tuple[ForceLoad, ...] = ()
+    pressures: tuple[PressureLoad, ...] = ()
+    suppress_inactive_bodies: bool = True
+    result_prefix: str = "static_loads"
+    material: SingleMaterialOverride | None = None
+
+    def validate(self) -> None:
+        if not self.active_body_indices or any(
+            isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in self.active_body_indices
+        ):
+            raise ValueError("active_body_indices 必须是非空非负整数")
+        if len(set(self.active_body_indices)) != len(self.active_body_indices):
+            raise ValueError("active_body_indices 不能重复")
+        _validate_face_ids(self.fixed_face_ids, "fixed_face_ids")
+        if not _finite_number(self.element_size_mm) or self.element_size_mm <= 0:
+            raise ValueError("element_size_mm 必须是有限正数")
+        if not re.fullmatch(r"[A-Za-z0-9_]+", self.result_prefix):
+            raise ValueError("result_prefix 只能含 ASCII 字母数字下划线且非空")
+        if not isinstance(self.forces, tuple):
+            raise ValueError("forces 必须是 ForceLoad 元组")
+        if not isinstance(self.pressures, tuple):
+            raise ValueError("pressures 必须是 PressureLoad 元组")
+        if self.gravity is None and not self.forces and not self.pressures:
+            raise ValueError("至少需要 gravity / forces / pressures 之一")
+        if self.gravity is not None:
+            self.gravity.validate()
+        for force in self.forces:
+            force.validate()
+        for pressure in self.pressures:
+            pressure.validate()
+        if self.material is not None:
+            self.material.validate()
+
+
+def _finite_number(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(float(value))
+
+
+def _validate_face_ids(face_ids: tuple[int, ...], label: str) -> None:
+    if not face_ids or any(isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in face_ids):
+        raise ValueError(f"{label} 必须非空且为非负整数")
+    if len(set(face_ids)) != len(face_ids):
+        raise ValueError(f"{label} 不能重复")
+
+
+def gravity_components_for_act(gravity: GravityLoad) -> tuple[float, float, float]:
+    """Return the X/Y/Z triplet to store in EarthGravity raw component fields.
+
+    Live v252 evidence: raw ``Field.Output.DiscreteValues`` of EarthGravity are
+    sign-inverted relative to the physical pull direction (see module docstring),
+    therefore the physical acceleration vector is negated before writing.
+    """
+    ax, ay, az = gravity.acceleration_vector_m_s2()
+    return (-ax, -ay, -az)
+
+
+def expected_gravity_body_force_N(mass_kg: float, gravity: GravityLoad) -> tuple[float, float, float]:
+    """Expected total gravity body force vector on a mass in kg: m * a_vector."""
+    if not _finite_number(mass_kg) or mass_kg <= 0:
+        raise ValueError("mass_kg 必须是有限正数")
+    ax, ay, az = gravity.acceleration_vector_m_s2()
+    m = float(mass_kg)
+    return (m * ax, m * ay, m * az)
+
+
+def sum_force_vectors_N(forces: tuple[ForceLoad, ...]) -> tuple[float, float, float]:
+    """Vector sum of all explicit force loads (each validated) in N."""
+    sx = sy = sz = 0.0
+    for force in forces:
+        force.validate()
+        sx += float(force.vector_N[0])
+        sy += float(force.vector_N[1])
+        sz += float(force.vector_N[2])
+    return (sx, sy, sz)
+
+
+def expected_support_reaction_N(
+    *,
+    force_sum_N: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    gravity_body_force_N: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    pressure_resultant_N: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> tuple[float, float, float]:
+    """Static equilibrium support reaction at the fixed support: -(applied loads).
+
+    Sign convention matches Mechanical ``ForceReaction`` on a fixed support as
+    observed in this project: an applied +Y force produces a negative
+    ``YAxis`` reaction.  The pressure resultant is not derived here because
+    it depends on face area and normal; compute it from inventory geometry
+    (pressure * area along the inward normal) and pass it in.
+    """
+    vectors = (force_sum_N, gravity_body_force_N, pressure_resultant_N)
+    total = [0.0, 0.0, 0.0]
+    for vector in vectors:
+        if len(vector) != 3 or not all(_finite_number(v) for v in vector):
+            raise ValueError("载荷向量必须是 3 个有限数")
+        for axis in range(3):
+            total[axis] += float(vector[axis])
+    return (-total[0], -total[1], -total[2])
+
+
+_TEMPLATE = r'''"""CAE-AUTO generated Mechanical static setup with gravity/pressure/forces (IronPython 2.7)."""
+import json
+import math
+import os
+import time
+import traceback
+
+RD = os.path.normpath(r"@ROUND_DIR@")
+ACTIVE_BODY_INDICES = @ACTIVE_BODY_INDICES@
+FIXED_FACE_IDS = @FIXED_FACE_IDS@
+ELEMENT_SIZE_MM = @ELEMENT_SIZE_MM@
+SUPPRESS_INACTIVE = @SUPPRESS_INACTIVE@
+RESULT_PREFIX = @RESULT_PREFIX@
+MATERIAL_ENABLED = @MATERIAL_ENABLED@
+MATERIAL_LABEL = @MATERIAL_LABEL@
+MATERIAL_E_PA = @MATERIAL_E_PA@
+MATERIAL_NU = @MATERIAL_NU@
+MATERIAL_DENSITY = @MATERIAL_DENSITY@
+GRAVITY_ENABLED = @GRAVITY_ENABLED@
+GRAVITY_ACCEL_VECTOR_M_S2 = @GRAVITY_ACCEL_VECTOR_M_S2@
+FORCE_LOADS = @FORCE_LOADS@
+PRESSURE_LOADS = @PRESSURE_LOADS@
+
+STATUS_PATH = os.path.join(RD, "mech_status.txt")
+RESULT_PATH = os.path.join(RD, "results.json")
+ERROR_PATH = os.path.join(RD, "mechanical_error.txt")
+
+
+def write_text(path, text):
+    fh = open(path, "wb")
+    try:
+        fh.write(unicode(text).encode("utf-8"))
+    finally:
+        fh.close()
+
+
+def to_text(value):
+    try:
+        return unicode(value)
+    except Exception:
+        try:
+            return str(value)
+        except Exception:
+            return "<unprintable>"
+
+
+def set_field_components(obj, vector):
+    try:
+        obj.DefineBy = LoadDefineBy.Components
+    except Exception:
+        pass
+    names = ("XComponent", "YComponent", "ZComponent")
+    for index in range(3):
+        field = getattr(obj, names[index])
+        variable = field.Output
+        if variable is None:
+            raise RuntimeError("%s has no output variable" % names[index])
+        for expr in ("VariableDefinitionType.Discrete",):
+            try:
+                variable.DefinitionType = eval(expr)
+                break
+            except Exception:
+                pass
+        variable.DiscreteValues = [Quantity(float(vector[index]), "N")]
+
+
+def read_load_components(obj, names):
+    out = {}
+    for name in names:
+        try:
+            variable = getattr(obj, name).Output
+            out[name] = [to_text(v) for v in list(variable.DiscreteValues)]
+        except Exception as exc:
+            out[name] = "ERR " + repr(exc)
+    return out
+
+
+def make_selection(ids, selection_enum):
+    selection = ExtAPI.SelectionManager.CreateSelectionInfo(selection_enum)
+    selection.Ids = [int(item) for item in ids]
+    return selection
+
+
+def select_analysis(model):
+    analyses = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
+    if not analyses:
+        analyses = [model.AddStaticStructuralAnalysis()]
+    if len(analyses) != 1:
+        raise RuntimeError("expected exactly one analysis, got %d" % len(analyses))
+    return analyses[0]
+
+
+def apply_material_override(model, bodies):
+    material_names = sorted(set([str(b.Material) for b in bodies]))
+    if len(material_names) != 1:
+        raise RuntimeError("single-material override requires one pre-existing material, got %r" % material_names)
+    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+    matches = [m for m in materials if str(m.Name) == material_names[0]]
+    if len(matches) != 1:
+        raise RuntimeError("cannot uniquely resolve material %r (matches=%d)" % (material_names[0], len(matches)))
+    material = matches[0]
+    eda = material.GetEngineeringDataMaterial()
+    mp = eda.MaterialProperties
+    hit_density = False
+    hit_elasticity = False
+    for index in range(int(mp.Count)):
+        prop = mp.Item[index]
+        pname = str(prop.Name)
+        if pname == "Density":
+            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_DENSITY))
+            hit_density = True
+        elif pname == "Elasticity":
+            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_E_PA))
+            prop.MaterialPropertyDatas.Item[0].Variables.Item[1].SetDoubleData(0, float(MATERIAL_NU))
+            hit_elasticity = True
+    if not hit_density or not hit_elasticity:
+        raise RuntimeError("material property objects missing: density=%s elasticity=%s" % (hit_density, hit_elasticity))
+    model.Materials.RefreshMaterials()
+    as_dict = material.GetAsDictionary()
+    rho = float(as_dict["Density"]["Density"][1][0])
+    ee = as_dict["Isotropic Elasticity"]
+    e_read = float(ee["Young's Modulus"][1][0])
+    nu_read = float(ee["Poisson's Ratio"][1][0])
+    if abs(rho - MATERIAL_DENSITY) > 1e-9 * max(1.0, abs(MATERIAL_DENSITY)):
+        raise RuntimeError("density verification failed: %r vs %r" % (rho, MATERIAL_DENSITY))
+    if abs(e_read - MATERIAL_E_PA) > 1e-9 * max(1.0, abs(MATERIAL_E_PA)):
+        raise RuntimeError("Young modulus verification failed: %r vs %r" % (e_read, MATERIAL_E_PA))
+    if abs(nu_read - MATERIAL_NU) > 1e-9:
+        raise RuntimeError("Poisson ratio verification failed: %r vs %r" % (nu_read, MATERIAL_NU))
+    return {
+        "mode": "modified_single_material_in_place",
+        "requested_label": MATERIAL_LABEL,
+        "workbench_material": str(material.Name),
+        "youngs_modulus_Pa": e_read,
+        "poisson_ratio": nu_read,
+        "density_kg_m3": rho,
+    }
+
+
+def apply_gravity_load(analysis):
+    gravity = analysis.AddEarthGravity()
+    physical = [float(x) for x in GRAVITY_ACCEL_VECTOR_M_S2]
+    # Live v252: raw EarthGravity component outputs are the negation of the physical
+    # gravitational acceleration applied by the solver, so store the negated triplet.
+    stored = [-physical[0], -physical[1], -physical[2]]
+    names = ("XComponent", "YComponent", "ZComponent")
+    for index in range(3):
+        variable = getattr(gravity, names[index]).Output
+        if variable is None:
+            raise RuntimeError("%s has no output variable" % names[index])
+        try:
+            variable.DefinitionType = VariableDefinitionType.Discrete
+        except Exception:
+            pass
+        variable.DiscreteValues = [Quantity(float(stored[index]), "m/s^2")]
+    record = {
+        "load_type": "earth_gravity",
+        "act_constructor": "AddEarthGravity",
+        "requested_acceleration_vector_m_s2": physical,
+        "stored_field_outputs": stored,
+        "field_output_readback": read_load_components(gravity, names),
+    }
+    visible = {}
+    for name in names:
+        try:
+            visible[name] = to_text(gravity.GetPropertyValue(name))
+        except Exception as exc:
+            visible[name] = "ERR " + repr(exc)
+    record["visible_property_readback"] = visible
+    for prop in ("Direction", "LoadVectorAssignment"):
+        try:
+            record[prop] = to_text(getattr(gravity, prop))
+        except Exception as exc:
+            record[prop] = "ERR " + repr(exc)
+    return record
+
+
+def apply_force_loads(analysis, selection_enum):
+    records = []
+    for index in range(len(FORCE_LOADS)):
+        item = FORCE_LOADS[index]
+        face_ids = [int(x) for x in item["face_ids"]]
+        vector = [float(x) for x in item["vector_N"]]
+        force = analysis.AddForce()
+        force.Location = make_selection(face_ids, selection_enum)
+        set_field_components(force, vector)
+        record = {
+            "load_index": index,
+            "load_type": "force",
+            "act_constructor": "AddForce",
+            "face_ids": face_ids,
+            "requested_vector_N": vector,
+            "field_output_readback": read_load_components(force, ("XComponent", "YComponent", "ZComponent")),
+        }
+        try:
+            record["define_by"] = to_text(force.DefineBy)
+        except Exception as exc:
+            record["define_by"] = "ERR " + repr(exc)
+        records.append(record)
+    return records
+
+
+def apply_pressure_loads(analysis, selection_enum):
+    records = []
+    for index in range(len(PRESSURE_LOADS)):
+        item = PRESSURE_LOADS[index]
+        face_ids = [int(x) for x in item["face_ids"]]
+        magnitude = float(item["magnitude_Pa"])
+        pressure = analysis.AddPressure()
+        pressure.Location = make_selection(face_ids, selection_enum)
+        pressure.Magnitude = Quantity(magnitude, "Pa")
+        record = {
+            "load_index": index,
+            "load_type": "pressure",
+            "act_constructor": "AddPressure",
+            "face_ids": face_ids,
+            "requested_magnitude_Pa": magnitude,
+            "field_output_readback": read_load_components(pressure, ("Magnitude",)),
+        }
+        for prop in ("DefineBy", "AppliedBy", "LoadedArea"):
+            try:
+                record[prop] = to_text(getattr(pressure, prop))
+            except Exception as exc:
+                record[prop] = "ERR " + repr(exc)
+        try:
+            record["visible_magnitude_readback"] = to_text(pressure.GetPropertyValue("Magnitude"))
+        except Exception as exc:
+            record["visible_magnitude_readback"] = "ERR " + repr(exc)
+        records.append(record)
+    return records
+
+
+def main():
+    model = ExtAPI.DataModel.Project.Model
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    if not bodies:
+        raise RuntimeError("no bodies in imported model")
+    for index in ACTIVE_BODY_INDICES:
+        if index >= len(bodies):
+            raise RuntimeError("active body index out of range: %d" % index)
+
+    suppressed = []
+    if SUPPRESS_INACTIVE:
+        for index in range(len(bodies)):
+            if index not in ACTIVE_BODY_INDICES:
+                bodies[index].Suppressed = True
+                suppressed.append(index)
+
+    material_record = {"mode": "model_default_unmodified"}
+    if MATERIAL_ENABLED:
+        material_record = apply_material_override(model, bodies)
+
+    active_masses = []
+    for index in ACTIVE_BODY_INDICES:
+        entry = {"body_index": index}
+        try:
+            entry["mass"] = to_text(bodies[index].Mass)
+        except Exception as exc:
+            entry["mass"] = "ERR " + repr(exc)
+        active_masses.append(entry)
+
+    analysis = select_analysis(model)
+    selection_enum = SelectionTypeEnum.GeometryEntities
+
+    fixed = analysis.AddFixedSupport()
+    fixed.Location = make_selection(FIXED_FACE_IDS, selection_enum)
+
+    gravity_record = None
+    if GRAVITY_ENABLED:
+        gravity_record = apply_gravity_load(analysis)
+
+    force_records = apply_force_loads(analysis, selection_enum)
+    pressure_records = apply_pressure_loads(analysis, selection_enum)
+
+    mesh = model.Mesh
+    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
+    mesh.GenerateMesh()
+
+    solution = analysis.Solution
+    deformation = solution.AddTotalDeformation()
+    stress = solution.AddEquivalentStress()
+    reaction = solution.AddForceReaction()
+    reaction.BoundaryConditionSelection = fixed
+
+    model.Solve(True)
+
+    result = {
+        "schema_version": "1.0",
+        "solver": "ANSYS Mechanical via Workbench",
+        "generator": "mechanical_static_loads",
+        "result_prefix": RESULT_PREFIX,
+        "material_mode": material_record["mode"],
+        "material": material_record,
+        "active_body_indices": list(ACTIVE_BODY_INDICES),
+        "active_body_masses": active_masses,
+        "suppressed_body_indices": suppressed,
+        "fixed_face_ids": list(FIXED_FACE_IDS),
+        "element_size_mm": ELEMENT_SIZE_MM,
+        "gravity_enabled": bool(GRAVITY_ENABLED),
+        "gravity": gravity_record,
+        "force_load_count": len(force_records),
+        "force_loads": force_records,
+        "pressure_load_count": len(pressure_records),
+        "pressure_loads": pressure_records,
+        "max_total_deformation": to_text(deformation.Maximum),
+        "max_equivalent_stress": to_text(stress.Maximum),
+        "reaction_total": to_text(reaction.Total),
+        "reaction_x": to_text(reaction.XAxis),
+        "reaction_y": to_text(reaction.YAxis),
+        "reaction_z": to_text(reaction.ZAxis),
+        "deformation_min": to_text(deformation.Minimum),
+        "stress_min": to_text(stress.Minimum),
+    }
+    write_text(RESULT_PATH, json.dumps(result, ensure_ascii=True, sort_keys=True))
+
+
+try:
+    main()
+    status = "OK"
+except Exception as exc:
+    write_text(ERROR_PATH, repr(exc) + "\n" + traceback.format_exc())
+    status = "FAIL"
+
+write_text(STATUS_PATH, status)
+'''
+
+
+def render_mechanical_static_loads_setup(config: MechanicalStaticLoadsSetup) -> str:
+    """Render the IronPython 2.7 Mechanical setup script for ``config``."""
+    config.validate()
+    gravity_enabled = config.gravity is not None
+    gravity_vector = list(config.gravity.acceleration_vector_m_s2()) if config.gravity is not None else []
+    force_payload = [
+        {"face_ids": [int(i) for i in force.face_ids], "vector_N": [float(v) for v in force.vector_N]}
+        for force in config.forces
+    ]
+    pressure_payload = [
+        {"face_ids": [int(i) for i in pressure.face_ids], "magnitude_Pa": float(pressure.magnitude_Pa)}
+        for pressure in config.pressures
+    ]
+    replacements = {
+        "@ACTIVE_BODY_INDICES@": json.dumps(list(config.active_body_indices)),
+        "@FIXED_FACE_IDS@": json.dumps(list(config.fixed_face_ids)),
+        "@ELEMENT_SIZE_MM@": repr(float(config.element_size_mm)),
+        "@SUPPRESS_INACTIVE@": "True" if config.suppress_inactive_bodies else "False",
+        "@RESULT_PREFIX@": json.dumps(config.result_prefix),
+        "@MATERIAL_ENABLED@": "True" if config.material is not None else "False",
+        "@MATERIAL_LABEL@": json.dumps(config.material.label if config.material else ""),
+        "@MATERIAL_E_PA@": repr(float(config.material.youngs_modulus_Pa) if config.material else 0.0),
+        "@MATERIAL_NU@": repr(float(config.material.poisson_ratio) if config.material else 0.0),
+        "@MATERIAL_DENSITY@": repr(float(config.material.density_kg_m3) if config.material else 0.0),
+        "@GRAVITY_ENABLED@": "True" if gravity_enabled else "False",
+        "@GRAVITY_ACCEL_VECTOR_M_S2@": json.dumps(gravity_vector),
+        "@FORCE_LOADS@": json.dumps(force_payload),
+        "@PRESSURE_LOADS@": json.dumps(pressure_payload),
+    }
+    script = _TEMPLATE
+    for token, value in replacements.items():
+        script = script.replace(token, value)
+    if not script.isascii():
+        raise RuntimeError("generated Mechanical script is not ASCII")
+    return script

@@ -1,0 +1,350 @@
+"""Versioned, fail-fast input contract.
+
+User-provided inputs stay in business/SI units. Solver adapters convert to a
+single solver unit system and record the conversion in the run manifest.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
+
+Axis = Literal["X", "Y", "Z", "-X", "-Y", "-Z"]
+
+
+def _tuple_from_yaml(value: object) -> object:
+    # YAML has no tuple type; only normalize the container, not numeric types.
+    return tuple(value) if isinstance(value, list) else value
+
+
+Vec3 = Annotated[tuple[float, float, float], BeforeValidator(_tuple_from_yaml)]
+PositiveFinite = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+NonNegativeFinite = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+Selector = Annotated[
+    str,
+    Field(
+        min_length=3,
+        max_length=160,
+        pattern=r"^[a-z][a-z_]*:[^\s].*$",
+        description="Stable selector, e.g. face:F_fixed or body:base",
+    ),
+]
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+
+
+def _require_nonzero(vec: Vec3, label: str) -> Vec3:
+    if sum(v * v for v in vec) <= 1e-30:
+        raise ValueError(f"{label} 不能是零向量")
+    return vec
+
+
+def _require_increasing(values: list[float], label: str) -> None:
+    if any(b <= a for a, b in zip(values, values[1:])):
+        raise ValueError(f"{label} 必须严格递增")
+
+
+class ModelSpec(StrictModel):
+    file: str = Field(min_length=1)
+    units: Literal["mm", "m"] = "mm"
+
+    @field_validator("file")
+    @classmethod
+    def validate_file(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("model.file 不能包含 NUL")
+        return value
+
+
+class FaceIdsRule(StrictModel):
+    mode: Literal["face_ids"]
+    ids: list[int] = Field(min_length=1)
+
+    @field_validator("ids")
+    @classmethod
+    def validate_ids(cls, value: list[int]) -> list[int]:
+        if any(item <= 0 for item in value):
+            raise ValueError("face_ids 必须为正整数")
+        if len(value) != len(set(value)):
+            raise ValueError("face_ids 不能重复")
+        return value
+
+
+class BodyExtremeCentroidRule(StrictModel):
+    """Deterministic selector from inventory centroids along one global axis."""
+
+    mode: Literal["body_extreme_centroid"]
+    bodies: list[int] = Field(min_length=1)
+    axis: Literal["X", "Y", "Z"]
+    side: Literal["min", "max"]
+    tolerance_raw: NonNegativeFinite = 1e-6
+    min_area_raw: NonNegativeFinite | None = None
+
+    @field_validator("bodies")
+    @classmethod
+    def validate_bodies(cls, value: list[int]) -> list[int]:
+        if any(item < 0 for item in value) or len(value) != len(set(value)):
+            raise ValueError("bodies 必须是非负且不重复的整数列表")
+        return value
+
+
+class BodyIdsRule(StrictModel):
+    mode: Literal["body_ids"]
+    ids: list[int] = Field(min_length=1)
+
+    @field_validator("ids")
+    @classmethod
+    def validate_ids(cls, value: list[int]) -> list[int]:
+        if any(item < 0 for item in value):
+            raise ValueError("body_ids 必须为非负整数")
+        if len(value) != len(set(value)):
+            raise ValueError("body_ids 不能重复")
+        return value
+
+
+class BodyNameRule(StrictModel):
+    mode: Literal["body_name"]
+    names: list[str] = Field(min_length=1)
+
+    @field_validator("names")
+    @classmethod
+    def validate_names(cls, value: list[str]) -> list[str]:
+        if any(not name for name in value) or len(value) != len(set(value)):
+            raise ValueError("body_name.names 必须非空且不重复")
+        return value
+
+
+SelectionRule = Annotated[
+    FaceIdsRule | BodyExtremeCentroidRule | BodyIdsRule | BodyNameRule,
+    Field(discriminator="mode"),
+]
+
+
+class StructuralProperties(StrictModel):
+    youngs_modulus_Pa: PositiveFinite
+    poisson_ratio: float = Field(gt=-1, lt=0.5, allow_inf_nan=False)
+    density_kg_m3: PositiveFinite
+    thermal_conductivity_W_mK: PositiveFinite | None = None
+    specific_heat_J_kgK: PositiveFinite | None = None
+    yield_strength_Pa: PositiveFinite | None = None
+    ultimate_strength_Pa: PositiveFinite | None = None
+
+    @model_validator(mode="after")
+    def validate_strengths(self) -> "StructuralProperties":
+        if (
+            self.yield_strength_Pa is not None
+            and self.ultimate_strength_Pa is not None
+            and self.ultimate_strength_Pa < self.yield_strength_Pa
+        ):
+            raise ValueError("ultimate_strength_Pa 不能小于 yield_strength_Pa")
+        return self
+
+
+class MaterialSpec(StrictModel):
+    target: Selector
+    grade: str | None = Field(default=None, min_length=1, max_length=80)
+    properties: StructuralProperties | None = None
+
+    @model_validator(mode="after")
+    def require_grade_or_properties(self) -> "MaterialSpec":
+        if self.grade is None and self.properties is None:
+            raise ValueError("材料必须给 grade 或显式 properties 之一")
+        return self
+
+
+class ForceLoad(StrictModel):
+    type: Literal["force"]
+    target: Selector
+    vector_N: Vec3
+
+    @field_validator("vector_N")
+    @classmethod
+    def validate_vector(cls, value: Vec3) -> Vec3:
+        return _require_nonzero(value, "force.vector_N")
+
+
+class PressureLoad(StrictModel):
+    type: Literal["pressure"]
+    target: Selector
+    value_Pa: float = Field(allow_inf_nan=False)
+
+
+class MomentLoad(StrictModel):
+    type: Literal["moment"]
+    target: Selector
+    vector_Nm: Vec3
+
+    @field_validator("vector_Nm")
+    @classmethod
+    def validate_vector(cls, value: Vec3) -> Vec3:
+        return _require_nonzero(value, "moment.vector_Nm")
+
+
+LoadSpec = Annotated[ForceLoad | PressureLoad | MomentLoad, Field(discriminator="type")]
+
+
+class GravitySpec(StrictModel):
+    direction: Vec3
+    acceleration_m_s2: PositiveFinite = 9.80665
+
+    @field_validator("direction")
+    @classmethod
+    def validate_direction(cls, value: Vec3) -> Vec3:
+        return _require_nonzero(value, "gravity.direction")
+
+
+class FixedSupport(StrictModel):
+    type: Literal["fixed"]
+    target: Selector
+
+
+class BoltSpec(StrictModel):
+    id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_\-]{0,31}$")
+    position_mm: Vec3
+    axis: Vec3 = (0.0, 0.0, 1.0)
+    diameter_mm: PositiveFinite | None = None
+    grade: str | None = Field(default=None, min_length=1, max_length=40)
+    preload_N: NonNegativeFinite | None = None
+    connection: Literal["bonded_equivalent", "beam", "rigid_spider"] = "bonded_equivalent"
+
+    @field_validator("axis")
+    @classmethod
+    def validate_axis(cls, value: Vec3) -> Vec3:
+        return _require_nonzero(value, "bolt.axis")
+
+    @model_validator(mode="after")
+    def validate_beam_requirements(self) -> "BoltSpec":
+        if self.connection == "beam":
+            if self.diameter_mm is None or self.grade is None:
+                raise ValueError("connection=beam 时必须给 diameter_mm 与 grade")
+            if self.preload_N is not None and self.grade is None:
+                raise ValueError("带预紧的螺栓必须给 grade")
+        if self.preload_N is not None and self.connection != "beam":
+            raise ValueError("preload_N 只允许用于 connection=beam 的线性等效梁连接")
+        return self
+
+
+class HeatSource(StrictModel):
+    target: Selector
+    power_W: float = Field(allow_inf_nan=False)
+
+    @field_validator("power_W")
+    @classmethod
+    def non_zero_power(cls, value: float) -> float:
+        if value == 0:
+            raise ValueError("heat source power_W 不能为 0")
+        return value
+
+
+class ThermalSpec(StrictModel):
+    sources: list[HeatSource] = Field(min_length=1)
+    ambient_C: float | None = Field(default=None, gt=-273.15, allow_inf_nan=False)
+    convection_W_m2K: PositiveFinite | None = None
+    convection_targets: list[Selector] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_cooling_inputs(self) -> "ThermalSpec":
+        if self.convection_targets and self.convection_W_m2K is None:
+            raise ValueError("给了 convection_targets 就必须给 convection_W_m2K")
+        return self
+
+
+class PsdPoint(StrictModel):
+    frequency_Hz: PositiveFinite
+    psd_g2_Hz: NonNegativeFinite
+
+
+class RandomVibrationSpec(StrictModel):
+    direction: Axis
+    reference: Literal["base"] = "base"
+    damping_ratio: float | None = Field(default=None, gt=0, lt=1, allow_inf_nan=False)
+    psd: list[PsdPoint] = Field(min_length=2)
+
+    @model_validator(mode="after")
+    def validate_psd_order(self) -> "RandomVibrationSpec":
+        _require_increasing([p.frequency_Hz for p in self.psd], "random_vibration.psd.frequency_Hz")
+        return self
+
+
+class SrsPoint(StrictModel):
+    frequency_Hz: PositiveFinite
+    acceleration_g: NonNegativeFinite
+
+
+class ShockSrsSpec(StrictModel):
+    kind: Literal["srs"]
+    direction: Axis
+    damping_ratio: float | None = Field(default=None, gt=0, lt=1, allow_inf_nan=False)
+    spectrum: list[SrsPoint] = Field(min_length=2)
+
+    @model_validator(mode="after")
+    def validate_order(self) -> "ShockSrsSpec":
+        _require_increasing([p.frequency_Hz for p in self.spectrum], "shock.spectrum.frequency_Hz")
+        return self
+
+
+class TimeHistoryPoint(StrictModel):
+    time_s: NonNegativeFinite
+    acceleration_g: float = Field(allow_inf_nan=False)
+
+
+class ShockTimeHistorySpec(StrictModel):
+    kind: Literal["time_history"]
+    direction: Axis
+    samples: list[TimeHistoryPoint] = Field(min_length=3)
+
+    @model_validator(mode="after")
+    def validate_order(self) -> "ShockTimeHistorySpec":
+        if self.samples[0].time_s != 0:
+            raise ValueError("shock.samples 必须从 time_s=0 开始")
+        _require_increasing([p.time_s for p in self.samples], "shock.samples.time_s")
+        return self
+
+
+class ShockPsdSpec(StrictModel):
+    kind: Literal["psd"]
+    direction: Axis
+    damping_ratio: float | None = Field(default=None, gt=0, lt=1, allow_inf_nan=False)
+    psd: list[PsdPoint] = Field(min_length=2)
+
+    @model_validator(mode="after")
+    def validate_order(self) -> "ShockPsdSpec":
+        _require_increasing([p.frequency_Hz for p in self.psd], "shock.psd.frequency_Hz")
+        return self
+
+
+ShockSpec = Annotated[
+    ShockSrsSpec | ShockTimeHistorySpec | ShockPsdSpec,
+    Field(discriminator="kind"),
+]
+
+
+class CaseSpec(StrictModel):
+    schema_version: Literal["1.0"] = "1.0"
+    case_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
+    title: str | None = Field(default=None, max_length=200)
+    model: ModelSpec
+    materials: list[MaterialSpec] = Field(min_length=1)
+    loads: list[LoadSpec] = Field(default_factory=list)
+    gravity: GravitySpec | None = None
+    supports: list[FixedSupport] = Field(min_length=1)
+    bolts: list[BoltSpec] = Field(default_factory=list)
+    thermal: ThermalSpec | None = None
+    random_vibration: RandomVibrationSpec | None = None
+    shock: ShockSpec | None = None
+    coupling: Literal["thermal_structural_one_way"] | None = None
+    requested_metrics: list[str] = Field(default_factory=list)
+    selection_rules: dict[Selector, SelectionRule] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_unique_targets(self) -> "CaseSpec":
+        bolt_ids = [b.id for b in self.bolts]
+        if len(bolt_ids) != len(set(bolt_ids)):
+            raise ValueError("bolts.id 不能重复")
+        if any(math.isnan(p.diameter_mm or 1.0) for p in self.bolts):
+            raise ValueError("bolt.diameter_mm 不能为 NaN")
+        return self

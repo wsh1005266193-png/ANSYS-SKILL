@@ -1,0 +1,823 @@
+"""Reliable multi-material import/assignment for Mechanical (IronPython 2.7).
+
+Why this module exists
+----------------------
+In the third-party integrated ANSYS 2025 R2 (v252) build on this host,
+``Material.Duplicate()`` returned a wrapper that aliased the existing
+Engineering Data material: renaming or editing the duplicate also changed the
+original ``Structural Steel``.  ``Model.Materials.Import(path)`` is the
+documented Mechanical scripting entry point for MatML/Engineering Data XML and
+creates genuinely independent materials.  This module builds that XML and
+renders a Mechanical script that imports the library, assigns materials per
+body, verifies names and property dictionaries do not cross-contaminate, and
+runs the same linear static setup as ``mechanical_static``.
+
+Only linear elastic isotropic materials (constant E, nu, rho) are represented;
+no temperature-dependent, plastic, or thermal property data is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from xml.sax.saxutils import escape
+
+_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_. -]{0,63}$")
+_RESERVED_NAMES = {"structural steel"}
+
+
+@dataclass(frozen=True)
+class LinearElasticMaterial:
+    """One constant-property isotropic linear elastic material in SI units."""
+
+    name: str
+    youngs_modulus_Pa: float
+    poisson_ratio: float
+    density_kg_m3: float
+
+    def validate(self) -> None:
+        if not isinstance(self.name, str) or not self.name or not self.name.isascii():
+            raise ValueError("material.name 必须是 1-64 字符 ASCII 名称")
+        if self.name != self.name.strip() or not _NAME_PATTERN.match(self.name):
+            raise ValueError(
+                f"material.name 只允许字母数字开头，后续字母数字/下划线/点/空格/连字符: {self.name!r}"
+            )
+        if self.name.casefold() in _RESERVED_NAMES:
+            raise ValueError(
+                f"material.name 不能使用模板自带的保留名称（避免与模型默认材料冲突）: {self.name!r}"
+            )
+        for label, value in (
+            ("youngs_modulus_Pa", self.youngs_modulus_Pa),
+            ("poisson_ratio", self.poisson_ratio),
+            ("density_kg_m3", self.density_kg_m3),
+        ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"material.{label} 必须是数值，实际 {type(value).__name__}")
+            if not math.isfinite(value):
+                raise ValueError(f"material.{label} 必须是有限数")
+        if self.youngs_modulus_Pa <= 0:
+            raise ValueError("material.youngs_modulus_Pa 必须大于 0")
+        if not (-1 < self.poisson_ratio < 0.5):
+            raise ValueError("material.poisson_ratio 必须在 (-1, 0.5)")
+        if self.density_kg_m3 <= 0:
+            raise ValueError("material.density_kg_m3 必须大于 0")
+
+
+def _num(value: float) -> str:
+    """Round-trippable ASCII float text for XML <Data> elements."""
+    if not math.isfinite(value):
+        raise ValueError(f"非有限数值不能写入 MatML: {value!r}")
+    return format(float(value), ".17g")
+
+
+def linear_elastic_constants(material: LinearElasticMaterial) -> dict[str, float]:
+    """Return isotropic engineering constants derived from (E, nu).
+
+    Bulk modulus K = E / (3 (1 - 2 nu)); shear modulus G = E / (2 (1 + nu)).
+    ANSYS stores K and G alongside E and nu in the MatML Elasticity block; they
+    are derived from the user-supplied E and nu, not independent data.
+    """
+    material.validate()
+    e = float(material.youngs_modulus_Pa)
+    nu = float(material.poisson_ratio)
+    bulk = e / (3.0 * (1.0 - 2.0 * nu))
+    shear = e / (2.0 * (1.0 + nu))
+    if not (math.isfinite(bulk) and math.isfinite(shear) and bulk > 0 and shear > 0):
+        raise ValueError(f"material {material.name!r} 推导的 K/G 非物理: K={bulk!r} G={shear!r}")
+    return {"youngs_modulus_Pa": e, "poisson_ratio": nu, "bulk_modulus_Pa": bulk, "shear_modulus_Pa": shear}
+
+
+_MATML_METADATA = """      <Metadata>
+        <ParameterDetails id="pa0">
+          <Name>Options Variable</Name>
+          <Unitless />
+        </ParameterDetails>
+        <ParameterDetails id="pa1">
+          <Name>Density</Name>
+          <Units name="Density">
+            <Unit>
+              <Name>kg</Name>
+            </Unit>
+            <Unit power="-3">
+              <Name>m</Name>
+            </Unit>
+          </Units>
+        </ParameterDetails>
+        <ParameterDetails id="pa2">
+          <Name>Temperature</Name>
+          <Units name="Temperature">
+            <Unit>
+              <Name>C</Name>
+            </Unit>
+          </Units>
+        </ParameterDetails>
+        <ParameterDetails id="pa3">
+          <Name>Young's Modulus</Name>
+          <Units name="Stress">
+            <Unit>
+              <Name>Pa</Name>
+            </Unit>
+          </Units>
+        </ParameterDetails>
+        <ParameterDetails id="pa4">
+          <Name>Poisson's Ratio</Name>
+          <Unitless />
+        </ParameterDetails>
+        <ParameterDetails id="pa5">
+          <Name>Bulk Modulus</Name>
+          <Units name="Stress">
+            <Unit>
+              <Name>Pa</Name>
+            </Unit>
+          </Units>
+        </ParameterDetails>
+        <ParameterDetails id="pa6">
+          <Name>Shear Modulus</Name>
+          <Units name="Stress">
+            <Unit>
+              <Name>Pa</Name>
+            </Unit>
+          </Units>
+        </ParameterDetails>
+        <PropertyDetails id="pr0">
+          <Unitless />
+          <Name>Density</Name>
+        </PropertyDetails>
+        <PropertyDetails id="pr1">
+          <Unitless />
+          <Name>Elasticity</Name>
+        </PropertyDetails>
+        <PropertyDetails id="pr2">
+          <Unitless />
+          <Name>Material Unique Id</Name>
+        </PropertyDetails>
+      </Metadata>"""
+
+_TEMPERATURE_PARAMETER = """            <ParameterValue parameter="pa2" format="float">
+              <Data>7.88860905221012e-31</Data>
+              <Qualifier name="Variable Type">Independent</Qualifier>
+              <Qualifier name="Field Variable">Temperature</Qualifier>
+              <Qualifier name="Default Data">22</Qualifier>
+              <Qualifier name="Field Units">C</Qualifier>
+              <Qualifier name="Upper Limit">Program Controlled</Qualifier>
+              <Qualifier name="Lower Limit">Program Controlled</Qualifier>
+            </ParameterValue>"""
+
+_INTERPOLATION_PARAMETER = """            <ParameterValue parameter="pa0" format="string">
+              <Data>Interpolation Options</Data>
+              <Qualifier name="AlgorithmType">Linear Multivariate</Qualifier>
+              <Qualifier name="Normalized">True</Qualifier>
+              <Qualifier name="Cached">True</Qualifier>
+            </ParameterValue>"""
+
+
+def _render_material_block(material: LinearElasticMaterial) -> str:
+    c = linear_elastic_constants(material)
+    name = escape(material.name)
+    guid = str(uuid.uuid5(uuid.NAMESPACE_URL, "cae-auto-material/" + material.name))
+    return f"""      <Material>
+        <BulkDetails>
+          <Name>{name}</Name>
+          <Description>CAE-AUTO linear elastic isotropic material (constant properties, SI input)</Description>
+          <Class>
+            <Name>Alloy</Name>
+          </Class>
+          <PropertyData property="pr0">
+            <Data format="string">-</Data>
+            <Qualifier name="Field Variable Compatible">Temperature</Qualifier>
+{_INTERPOLATION_PARAMETER}
+            <ParameterValue parameter="pa1" format="float">
+              <Data>{_num(material.density_kg_m3)}</Data>
+              <Qualifier name="Variable Type">Dependent</Qualifier>
+            </ParameterValue>
+{_TEMPERATURE_PARAMETER}
+          </PropertyData>
+          <PropertyData property="pr1">
+            <Data format="string">-</Data>
+            <Qualifier name="Behavior">Isotropic</Qualifier>
+            <Qualifier name="Derive from">Young's Modulus and Poisson's Ratio</Qualifier>
+            <Qualifier name="Field Variable Compatible">Temperature</Qualifier>
+{_INTERPOLATION_PARAMETER}
+            <ParameterValue parameter="pa3" format="float">
+              <Data>{_num(c["youngs_modulus_Pa"])}</Data>
+              <Qualifier name="Variable Type">Dependent</Qualifier>
+            </ParameterValue>
+            <ParameterValue parameter="pa4" format="float">
+              <Data>{_num(c["poisson_ratio"])}</Data>
+              <Qualifier name="Variable Type">Dependent</Qualifier>
+            </ParameterValue>
+            <ParameterValue parameter="pa5" format="float">
+              <Data>{_num(c["bulk_modulus_Pa"])}</Data>
+              <Qualifier name="Variable Type">Dependent</Qualifier>
+            </ParameterValue>
+            <ParameterValue parameter="pa6" format="float">
+              <Data>{_num(c["shear_modulus_Pa"])}</Data>
+              <Qualifier name="Variable Type">Dependent</Qualifier>
+            </ParameterValue>
+{_TEMPERATURE_PARAMETER}
+          </PropertyData>
+          <PropertyData property="pr2">
+            <Data format="string">-</Data>
+            <Qualifier name="guid">{guid}</Qualifier>
+            <Qualifier name="Display">False</Qualifier>
+          </PropertyData>
+        </BulkDetails>
+      </Material>"""
+
+
+def build_matml_library(materials: Sequence[LinearElasticMaterial]) -> str:
+    """Build an Engineering Data MatML XML document with one or more materials.
+
+    The document mirrors the structure written by ANSYS 2025 R2 for its own
+    project MatML (shared Metadata; one Material block per material).  Material
+    names must be unique (case-insensitive) and must not be ``Structural Steel``.
+    """
+    if not materials:
+        raise ValueError("materials 不能为空")
+    seen: set[str] = set()
+    for material in materials:
+        material.validate()
+        key = material.name.casefold()
+        if key in seen:
+            raise ValueError(f"material.name 重复（不区分大小写）: {material.name!r}")
+        seen.add(key)
+
+    blocks = "\n".join(_render_material_block(m) for m in materials)
+    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<EngineeringData version="25.2.0.233" versiondate="2025/6/12 11:41:00">
+  <Notes>
+  </Notes>
+  <Materials>
+    <MatML_Doc>
+{blocks}
+{_MATML_METADATA}
+    </MatML_Doc>
+  </Materials>
+</EngineeringData>
+"""
+    if not xml.isascii():
+        raise ValueError("生成的 MatML 不是纯 ASCII")
+    return xml
+
+
+@dataclass(frozen=True)
+class MultiMaterialStaticSetup:
+    """Linear static setup with independent per-body linear elastic materials.
+
+    ``materials`` is the imported material library.  ``body_materials`` maps
+    body indices (in ``Model.Geometry.GetChildren(Body, True)`` order) to
+    material names from that library.  Every active body must be assigned a
+    material; suppressed bodies may also be assigned (and are verified too).
+    """
+
+    materials: tuple[LinearElasticMaterial, ...]
+    body_materials: tuple[tuple[int, str], ...]
+    active_body_indices: tuple[int, ...]
+    fixed_face_ids: tuple[int, ...]
+    force_face_ids: tuple[int, ...]
+    force_vector_N: tuple[float, float, float]
+    element_size_mm: float
+    result_prefix: str = "multi_material_static"
+
+    def validate(self) -> None:
+        if not self.materials:
+            raise ValueError("materials 不能为空")
+        names: list[str] = []
+        for material in self.materials:
+            material.validate()
+            names.append(material.name.casefold())
+        if len(set(names)) != len(names):
+            raise ValueError("materials 中材料名称重复")
+        if not self.body_materials:
+            raise ValueError("body_materials 不能为空")
+        assigned_indices: list[int] = []
+        for pair in self.body_materials:
+            if not isinstance(pair, tuple) or len(pair) != 2:
+                raise ValueError(f"body_materials 每项必须是 (body_index, material_name): {pair!r}")
+            index, material_name = pair
+            if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+                raise ValueError(f"body_materials 索引必须是非负整数: {pair!r}")
+            if material_name.casefold() not in names:
+                raise ValueError(f"body {index} 指定的材料 {material_name!r} 不在导入库中")
+            assigned_indices.append(index)
+        if len(set(assigned_indices)) != len(assigned_indices):
+            raise ValueError("body_materials 中 body 索引不能重复")
+        if not self.active_body_indices or any(
+            isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in self.active_body_indices
+        ):
+            raise ValueError("active_body_indices 必须是非空非负整数")
+        if len(set(self.active_body_indices)) != len(self.active_body_indices):
+            raise ValueError("active_body_indices 不能重复")
+        missing = [i for i in self.active_body_indices if i not in assigned_indices]
+        if missing:
+            raise ValueError(f"active bodies 未指定材料: {missing}")
+        if not self.fixed_face_ids or any(
+            isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in self.fixed_face_ids
+        ):
+            raise ValueError("fixed_face_ids 必须非空且为非负整数")
+        if not self.force_face_ids or any(
+            isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in self.force_face_ids
+        ):
+            raise ValueError("force_face_ids 必须非空且为非负整数")
+        if len(self.force_vector_N) != 3 or not all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            for v in self.force_vector_N
+        ):
+            raise ValueError("force_vector_N 必须是 3 个有限数")
+        if all(v == 0 for v in self.force_vector_N):
+            raise ValueError("force_vector_N 不能是零向量")
+        if (
+            isinstance(self.element_size_mm, bool)
+            or not isinstance(self.element_size_mm, (int, float))
+            or not math.isfinite(self.element_size_mm)
+            or self.element_size_mm <= 0
+        ):
+            raise ValueError("element_size_mm 必须是有限正数")
+        if not self.result_prefix.replace("_", "").isalnum():
+            raise ValueError("result_prefix 只能含字母数字下划线")
+
+
+_SETUP_TEMPLATE = r'''"""CAE-AUTO generated multi-material static setup (IronPython 2.7)."""
+import json
+import math
+import os
+import time
+import traceback
+
+RD = os.path.normpath(r"@ROUND_DIR@")
+MATERIALS_XML = @MATERIALS_XML@
+EXPECTED_MATERIALS = @EXPECTED_MATERIALS@
+BODY_MATERIALS = @BODY_MATERIALS@
+ACTIVE_BODY_INDICES = @ACTIVE_BODY_INDICES@
+FIXED_FACE_IDS = @FIXED_FACE_IDS@
+FORCE_FACE_IDS = @FORCE_FACE_IDS@
+FORCE_VECTOR_N = @FORCE_VECTOR_N@
+ELEMENT_SIZE_MM = @ELEMENT_SIZE_MM@
+RESULT_PREFIX = @RESULT_PREFIX@
+
+STATUS_PATH = os.path.join(RD, "mech_status.txt")
+RESULT_PATH = os.path.join(RD, "results.json")
+STATE_PATH = os.path.join(RD, "materials_state.json")
+ERROR_PATH = os.path.join(RD, "mechanical_error.txt")
+XML_PATH = os.path.join(RD, "materials_library.xml")
+
+
+def clean(text):
+    try:
+        return unicode(text).replace(u"\x00", u"").strip()
+    except Exception:
+        return str(text)
+
+
+def write_text(path, text):
+    fh = open(path, "wb")
+    try:
+        fh.write(unicode(text).encode("utf-8"))
+    finally:
+        fh.close()
+
+
+def write_json(path, data):
+    write_text(path, json.dumps(data, ensure_ascii=True, sort_keys=True, indent=1))
+
+
+def close(actual, expected, rel=1e-9, abs_tol=1e-12):
+    return abs(actual - expected) <= max(abs_tol, rel * max(abs(actual), abs(expected)))
+
+
+def key_state(mat):
+    d = mat.GetAsDictionary()
+    state = {"name": clean(mat.Name)}
+    try:
+        state["assigned_bodies"] = str(mat.AssignedBodies)
+    except Exception as exc:
+        state["assigned_bodies_error"] = repr(exc)
+    try:
+        state["density_kg_m3"] = float(d["Density"]["Density"][1][0])
+    except Exception as exc:
+        state["density_error"] = repr(exc)
+    try:
+        iso = d["Isotropic Elasticity"]
+        state["youngs_modulus_Pa"] = float(iso["Young's Modulus"][1][0])
+        state["poisson_ratio"] = float(iso["Poisson's Ratio"][1][0])
+        state["bulk_modulus_Pa"] = float(iso["Bulk Modulus"][1][0])
+        state["shear_modulus_Pa"] = float(iso["Shear Modulus"][1][0])
+    except Exception as exc:
+        state["elasticity_error"] = repr(exc)
+    return state
+
+
+def material_children(model):
+    return list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+
+
+def snapshot_materials(model, include_full=False):
+    rows = []
+    for mat in material_children(model):
+        row = key_state(mat)
+        try:
+            row["type"] = str(mat.GetType().FullName)
+        except Exception:
+            pass
+        if include_full and row["name"] in [e["name"] for e in EXPECTED_MATERIALS]:
+            try:
+                row["as_dictionary"] = mat.GetAsDictionary()
+            except Exception as exc:
+                row["as_dictionary_error"] = repr(exc)
+        rows.append(row)
+    return rows
+
+
+def find_unique(rows, name):
+    hits = [r for r in rows if r["name"] == name]
+    if len(hits) != 1:
+        raise RuntimeError("material %r must resolve uniquely, matches=%d, names=%r" % (
+            name, len(hits), [r["name"] for r in rows]))
+    return hits[0]
+
+
+def body_rows(model):
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    rows = []
+    for index in range(len(bodies)):
+        b = bodies[index]
+        rows.append({
+            "index": index,
+            "name": clean(b.Name),
+            "material": clean(b.Material),
+            "suppressed": bool(b.Suppressed),
+        })
+    return rows
+
+
+def set_field_components(obj, vector):
+    try:
+        obj.DefineBy = LoadDefineBy.Components
+    except Exception:
+        pass
+    names = ("XComponent", "YComponent", "ZComponent")
+    for index in range(3):
+        field = getattr(obj, names[index])
+        variable = field.Output
+        if variable is None:
+            raise RuntimeError("%s has no output variable" % names[index])
+        for expr in ("VariableDefinitionType.Discrete",):
+            try:
+                variable.DefinitionType = eval(expr)
+                break
+            except Exception:
+                pass
+        variable.DiscreteValues = [Quantity(float(vector[index]), "N")]
+
+
+def make_selection(ids, selection_enum):
+    selection = ExtAPI.SelectionManager.CreateSelectionInfo(selection_enum)
+    selection.Ids = [int(item) for item in ids]
+    return selection
+
+
+def select_analysis(model):
+    analyses = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
+    if not analyses:
+        analyses = [model.AddStaticStructuralAnalysis()]
+    if len(analyses) != 1:
+        raise RuntimeError("expected exactly one analysis, got %d" % len(analyses))
+    return analyses[0]
+
+
+def stage_materials(model):
+    """Import the MatML library, assign per-body materials, verify isolation."""
+    state = {"schema_version": "1.0"}
+    state["materials_api_type"] = str(model.Materials.GetType().FullName)
+    try:
+        state["materials_api_members"] = sorted(
+            [str(n) for n in dir(model.Materials) if not str(n).startswith("_")])
+    except Exception as exc:
+        state["materials_api_members_error"] = repr(exc)
+
+    write_text(XML_PATH, MATERIALS_XML)
+    state["xml_path"] = XML_PATH
+    state["xml_sha_note"] = "materials_library.xml is kept next to this state file"
+    state["materials_before"] = snapshot_materials(model, include_full=True)
+    state["bodies_before"] = body_rows(model)
+
+    import_return = model.Materials.Import(XML_PATH)
+    state["import_return"] = clean(import_return)
+    refresh_after_import = None
+    try:
+        model.Materials.RefreshMaterials()
+        refresh_after_import = "OK"
+    except Exception as exc:
+        refresh_after_import = "ERR " + repr(exc)
+    state["refresh_after_import"] = refresh_after_import
+    state["materials_after_import"] = snapshot_materials(model, include_full=True)
+
+    checks = {}
+    for exp in EXPECTED_MATERIALS:
+        row = find_unique(state["materials_after_import"], exp["name"])
+        checks["imported_%s_present_once" % exp["name"]] = True
+        checks["imported_%s_E" % exp["name"]] = close(
+            row.get("youngs_modulus_Pa", float("nan")), exp["youngs_modulus_Pa"], rel=1e-9)
+        checks["imported_%s_nu" % exp["name"]] = close(
+            row.get("poisson_ratio", float("nan")), exp["poisson_ratio"], rel=1e-9, abs_tol=1e-12)
+        checks["imported_%s_density" % exp["name"]] = close(
+            row.get("density_kg_m3", float("nan")), exp["density_kg_m3"], rel=1e-9)
+
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    for pair in BODY_MATERIALS:
+        index = int(pair[0])
+        name = str(pair[1])
+        if index < 0 or index >= len(bodies):
+            raise RuntimeError("material body index out of range: %d (body_count=%d)" % (index, len(bodies)))
+        bodies[index].Material = name
+    refresh_after_assign = None
+    try:
+        model.Materials.RefreshMaterials()
+        refresh_after_assign = "OK"
+    except Exception as exc:
+        refresh_after_assign = "ERR " + repr(exc)
+    state["refresh_after_assign"] = refresh_after_assign
+    state["materials_after_assign"] = snapshot_materials(model, include_full=True)
+    state["bodies_after_assign"] = body_rows(model)
+
+    for pair in BODY_MATERIALS:
+        index = int(pair[0])
+        name = str(pair[1])
+        checks["body_%d_material_%s" % (index, name)] = (
+            state["bodies_after_assign"][index]["material"] == name)
+    for exp in EXPECTED_MATERIALS:
+        row = find_unique(state["materials_after_assign"], exp["name"])
+        checks["assigned_%s_E_still_stable" % exp["name"]] = close(
+            row.get("youngs_modulus_Pa", float("nan")), exp["youngs_modulus_Pa"], rel=1e-9)
+        checks["assigned_%s_nu_still_stable" % exp["name"]] = close(
+            row.get("poisson_ratio", float("nan")), exp["poisson_ratio"], rel=1e-9, abs_tol=1e-12)
+        checks["assigned_%s_density_still_stable" % exp["name"]] = close(
+            row.get("density_kg_m3", float("nan")), exp["density_kg_m3"], rel=1e-9)
+    for exp in EXPECTED_MATERIALS:
+        row = find_unique(state["materials_after_assign"], exp["name"])
+        checks["assigned_%s_has_bodies" % exp["name"]] = int(row.get("assigned_bodies", "0")) >= 1
+
+    # Every pre-existing material (not created by this script) must be unchanged.
+    expected_names = [e["name"] for e in EXPECTED_MATERIALS]
+    for before_row in state["materials_before"]:
+        if before_row["name"] in expected_names:
+            raise RuntimeError("pre-existing material collides with imported name: %s" % before_row["name"])
+        after_row = find_unique(state["materials_after_assign"], before_row["name"])
+        checks["preexisting_%s_E_unchanged" % before_row["name"]] = close(
+            after_row.get("youngs_modulus_Pa", float("nan")), before_row["youngs_modulus_Pa"], rel=1e-12)
+        checks["preexisting_%s_nu_unchanged" % before_row["name"]] = close(
+            after_row.get("poisson_ratio", float("nan")), before_row["poisson_ratio"], rel=1e-12, abs_tol=1e-12)
+        checks["preexisting_%s_density_unchanged" % before_row["name"]] = close(
+            after_row.get("density_kg_m3", float("nan")), before_row["density_kg_m3"], rel=1e-12)
+
+    # Imported materials must differ from each other where the library differs.
+    for i in range(len(EXPECTED_MATERIALS)):
+        for j in range(i + 1, len(EXPECTED_MATERIALS)):
+            a = EXPECTED_MATERIALS[i]
+            b = EXPECTED_MATERIALS[j]
+            if a["youngs_modulus_Pa"] != b["youngs_modulus_Pa"]:
+                ra = find_unique(state["materials_after_assign"], a["name"])
+                rb = find_unique(state["materials_after_assign"], b["name"])
+                checks["imported_%s_vs_%s_E_distinct" % (a["name"], b["name"])] = (
+                    not close(ra["youngs_modulus_Pa"], rb["youngs_modulus_Pa"], rel=1e-12, abs_tol=0.0))
+
+    state["checks"] = checks
+    failed = sorted([k for k in checks.keys() if not checks[k]])
+    state["failed_checks"] = failed
+    write_json(STATE_PATH, state)
+    if failed:
+        raise RuntimeError("material import/assignment verification failed: %r" % (failed,))
+    return state
+
+
+def main():
+    t0 = time.time()
+    model = ExtAPI.DataModel.Project.Model
+    state = stage_materials(model)
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    if not bodies:
+        raise RuntimeError("no bodies in imported model")
+    for index in ACTIVE_BODY_INDICES:
+        if index >= len(bodies):
+            raise RuntimeError("active body index out of range: %d" % index)
+
+    suppressed = []
+    for index in range(len(bodies)):
+        if index not in ACTIVE_BODY_INDICES:
+            bodies[index].Suppressed = True
+            suppressed.append(index)
+    state["suppressed_body_indices"] = suppressed
+    state["active_body_indices"] = list(ACTIVE_BODY_INDICES)
+    write_json(STATE_PATH, state)
+
+    analysis = select_analysis(model)
+    selection_enum = SelectionTypeEnum.GeometryEntities
+
+    fixed = analysis.AddFixedSupport()
+    fixed.Location = make_selection(FIXED_FACE_IDS, selection_enum)
+
+    force = analysis.AddForce()
+    force.Location = make_selection(FORCE_FACE_IDS, selection_enum)
+    set_field_components(force, FORCE_VECTOR_N)
+
+    mesh = model.Mesh
+    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
+    mesh.GenerateMesh()
+
+    solution = analysis.Solution
+    deformation = solution.AddTotalDeformation()
+    stress = solution.AddEquivalentStress()
+    reaction = solution.AddForceReaction()
+    reaction.BoundaryConditionSelection = fixed
+
+    model.Solve(True)
+
+    imported_records = []
+    for exp in EXPECTED_MATERIALS:
+        row = find_unique(state["materials_after_assign"], exp["name"])
+        imported_records.append({
+            "name": exp["name"],
+            "expected": {
+                "youngs_modulus_Pa": exp["youngs_modulus_Pa"],
+                "poisson_ratio": exp["poisson_ratio"],
+                "density_kg_m3": exp["density_kg_m3"],
+            },
+            "verified": {
+                "youngs_modulus_Pa": row["youngs_modulus_Pa"],
+                "poisson_ratio": row["poisson_ratio"],
+                "density_kg_m3": row["density_kg_m3"],
+                "bulk_modulus_Pa": row.get("bulk_modulus_Pa"),
+                "shear_modulus_Pa": row.get("shear_modulus_Pa"),
+                "assigned_bodies": row.get("assigned_bodies"),
+            },
+        })
+    result = {
+        "schema_version": "1.0",
+        "solver": "ANSYS Mechanical via Workbench",
+        "result_prefix": RESULT_PREFIX,
+        "material_mode": "imported_engineering_data_matml_per_body",
+        "imported_materials": imported_records,
+        "preexisting_materials_before": state["materials_before"],
+        "body_materials_after_assign": state["bodies_after_assign"],
+        "all_material_checks_passed": len(state["failed_checks"]) == 0,
+        "material_checks": state["checks"],
+        "active_body_indices": list(ACTIVE_BODY_INDICES),
+        "suppressed_body_indices": suppressed,
+        "fixed_face_ids": list(FIXED_FACE_IDS),
+        "force_face_ids": list(FORCE_FACE_IDS),
+        "force_vector_N": list(FORCE_VECTOR_N),
+        "element_size_mm": ELEMENT_SIZE_MM,
+        "max_total_deformation": str(deformation.Maximum),
+        "max_equivalent_stress": str(stress.Maximum),
+        "reaction_total": str(reaction.Total),
+        "reaction_x": str(reaction.XAxis),
+        "reaction_y": str(reaction.YAxis),
+        "reaction_z": str(reaction.ZAxis),
+        "deformation_min": str(deformation.Minimum),
+        "stress_min": str(stress.Minimum),
+        "setup_seconds": time.time() - t0,
+    }
+    write_text(RESULT_PATH, json.dumps(result, ensure_ascii=True, sort_keys=True))
+
+
+try:
+    main()
+    status = "OK"
+except Exception as exc:
+    write_text(ERROR_PATH, repr(exc) + "\n" + traceback.format_exc())
+    status = "FAIL"
+
+write_text(STATUS_PATH, status)
+'''
+
+
+def render_multi_material_static_setup(config: MultiMaterialStaticSetup) -> str:
+    """Return an ASCII IronPython 2.7 Mechanical script for the setup."""
+    config.validate()
+    expected = [
+        {
+            "name": m.name,
+            "youngs_modulus_Pa": float(m.youngs_modulus_Pa),
+            "poisson_ratio": float(m.poisson_ratio),
+            "density_kg_m3": float(m.density_kg_m3),
+        }
+        for m in config.materials
+    ]
+    xml = build_matml_library(config.materials)
+    canonical_names = {m.name.casefold(): m.name for m in config.materials}
+    body_materials = [
+        [int(index), canonical_names[str(name).casefold()]] for index, name in config.body_materials
+    ]
+    replacements = {
+        "@MATERIALS_XML@": json.dumps(xml),
+        "@EXPECTED_MATERIALS@": json.dumps(expected),
+        "@BODY_MATERIALS@": json.dumps(body_materials),
+        "@ACTIVE_BODY_INDICES@": json.dumps(list(config.active_body_indices)),
+        "@FIXED_FACE_IDS@": json.dumps(list(config.fixed_face_ids)),
+        "@FORCE_FACE_IDS@": json.dumps(list(config.force_face_ids)),
+        "@FORCE_VECTOR_N@": json.dumps(list(config.force_vector_N)),
+        "@ELEMENT_SIZE_MM@": repr(float(config.element_size_mm)),
+        "@RESULT_PREFIX@": json.dumps(config.result_prefix),
+    }
+    script = _SETUP_TEMPLATE
+    for token, value in replacements.items():
+        script = script.replace(token, value)
+    if not script.isascii():
+        raise RuntimeError("generated multi-material Mechanical script is not ASCII")
+    return script
+
+
+_READBACK_TEMPLATE = r'''"""CAE-AUTO multi-material readback after Workbench save/reopen (IronPython 2.7)."""
+import json
+import os
+import traceback
+
+RD = os.path.normpath(r"@ROUND_DIR@")
+OUT = {}
+
+
+def clean(text):
+    try:
+        return unicode(text).replace(u"\x00", u"").strip()
+    except Exception:
+        return str(text)
+
+
+def key_state(mat):
+    d = mat.GetAsDictionary()
+    state = {"name": clean(mat.Name)}
+    try:
+        state["assigned_bodies"] = str(mat.AssignedBodies)
+    except Exception as exc:
+        state["assigned_bodies_error"] = repr(exc)
+    try:
+        state["density_kg_m3"] = float(d["Density"]["Density"][1][0])
+    except Exception as exc:
+        state["density_error"] = repr(exc)
+    try:
+        iso = d["Isotropic Elasticity"]
+        state["youngs_modulus_Pa"] = float(iso["Young's Modulus"][1][0])
+        state["poisson_ratio"] = float(iso["Poisson's Ratio"][1][0])
+    except Exception as exc:
+        state["elasticity_error"] = repr(exc)
+    return state
+
+
+try:
+    model = ExtAPI.DataModel.Project.Model
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    OUT["bodies"] = []
+    for index in range(len(bodies)):
+        b = bodies[index]
+        OUT["bodies"].append({
+            "index": index,
+            "name": clean(b.Name),
+            "material": clean(b.Material),
+            "suppressed": bool(b.Suppressed),
+        })
+    OUT["materials"] = []
+    for mat in list(model.Materials.GetChildren(DataModelObjectCategory.Material, True)):
+        OUT["materials"].append(key_state(mat))
+    anas = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
+    OUT["analysis_count"] = len(anas)
+    an = anas[0]
+    OUT["solution_results"] = []
+    for ch in an.Solution.Children:
+        try:
+            kind = ch.GetType().Name
+        except Exception:
+            kind = "Object"
+        rec = {"kind": clean(kind), "name": clean(ch.Name)}
+        try:
+            rec["maximum"] = clean(ch.Maximum)
+            rec["minimum"] = clean(ch.Minimum)
+        except Exception:
+            rec["maximum"] = None
+            rec["minimum"] = None
+        if kind == "ForceReaction":
+            try:
+                rec["x_axis"] = clean(ch.XAxis)
+                rec["y_axis"] = clean(ch.YAxis)
+                rec["z_axis"] = clean(ch.ZAxis)
+            except Exception as exc:
+                rec["reaction_error"] = repr(exc)
+        OUT["solution_results"].append(rec)
+except Exception as exc:
+    OUT["error"] = repr(exc)
+    OUT["traceback"] = traceback.format_exc()
+
+fh = open(os.path.join(RD, "results_after_update.json"), "wb")
+try:
+    fh.write(json.dumps(OUT, ensure_ascii=True, sort_keys=True, indent=1).encode("utf-8"))
+finally:
+    fh.close()
+'''
+
+
+def render_multi_material_readback() -> str:
+    """Return the Mechanical readback script; runner substitutes @ROUND_DIR@."""
+    return _READBACK_TEMPLATE

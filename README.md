@@ -1,41 +1,49 @@
 # ANSYS-SKILL
 
-ANSYS 自动仿真技能的独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的 Git 子模块使用。仓库当前是 **阶段 B 基线**：已沉淀环境/许可探测、PyAnsys 冒烟、CAD 体检、单位换算和求解互斥锁；完整热/结构/振动自动化流程按 `G:\杂活儿\CAE-AUTO\docs\ANSYS_AUTO_SIMULATION_PLAN.md` 继续建设。
+ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块维护。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。
 
 ## 内容
 
 ```text
-SKILL.md                              # DSH 技能入口（当前真实能力与边界）
-requirements.txt                      # 本机实测的 Python 直接依赖
-configs/                              # 各模块 YAML 参数模板
-docs/阶段A_方案设计.md                # 架构、单位制、验收门禁
-docs/阶段B_环境实测报告.md            # 环境实测与许可阻塞（已脱敏）
-scripts/core/                         # 探测、配置、单位、体检、锁、日志
-scripts/mapdl/smoke_mapdl.py          # MAPDL 冒烟
-scripts/icepak/probe_aedt.py          # AEDT/Icepak 探测（当前不可用）
-subskills/ansys-fluent-visualization/ # Fluent 打开、恢复与可视化子技能
+SKILL.md                              # 当前技能入口、能力范围与失败边界
+pyproject.toml                        # cae_auto 包与依赖
+requirements.txt                      # 本机已实测直接依赖
+src/cae_auto/                         # 契约、规划、ANSYS 适配器、pipeline、CLI、RunManifest、RST 读取
+config/defaults.yaml                  # 版本化默认假设/求解资源策略
+templates/user_case_full_template.yaml# 用户完整案件输入模板
+docs/ANSYS_AUTO_SIMULATION_PLAN.md    # 批准方案与逐轮变更
+docs/USER_INPUT_GUIDE.md              # 当前路由边界、输入要求、操作步骤
+docs/阶段A_方案设计.md / 阶段B_环境实测报告.md # 历史基线（保留）
+cases/_benchmarks/                    # 真实夹具与契约样例
+tests/unit/, tests/integration/       # 离线单测（711 passed）与真实求解驱动
+reports/*.md                          # 验证报告/复核记录（Markdown 摘要）
+scripts/, configs/, subskills/        # 旧阶段 B 入口与 Fluent 可视化子技能
 ```
 
-## 安装与使用
+## 快速使用
 
-推荐 Windows + Python 3.12；在本仓库根目录创建独立虚拟环境：
+推荐 Windows + Python 3.12；本机已有隔离 `.venv`：
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r .\requirements.txt
-.\.venv\Scripts\python.exe .\scripts\core\units.py
+$env:PYTHONUTF8='1'
+$env:PYTHONPATH="$PWD\src"
+$py = "$PWD\.venv\Scripts\python.exe"
+& $py -m pytest -q tests\unit        # 离线单测；部分测试依赖本机真实运行目录
+& $py -X utf8 -m cae_auto.cli plan <case.yaml>
+& $py -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
+& $py -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
 ```
 
-随后按 `SKILL.md` 的入口调用。`.venv/`、`logs/`、缓存与本地锁文件被 `.gitignore` 排除，不进入云端仓库。
+每次 `run-case` 写出 `pipeline_result.json`、`run_manifest.json`（证据/SHA-256）、解析审计和原生 Workbench 运行证据到 ASCII 外部运行目录（默认 `G:\ansys_work\cae_auto\cases\<case_id>\<run_id>`）。本地 `.venv/`、`logs/`、缓存和原始许可明细不入库。
 
-## 状态与安全边界
+## 当前能力边界
 
-- Mechanical gRPC/ACT 冒烟已通过；MAPDL 求解许可在本机存在 node-lock 阻塞，可能静默降级为 `VERIFICATION RUN ONLY`。
-- 迁移审计修复：MAPDL 守卫改为扫描完整 `.out/.err`（历史误报已记录在阶段 B 报告）、Mechanical 要求 ACT 返回哨兵、几何体检修复一处 f-string 语法错误；迁移时只跑离线校验，未重新占用 ANSYS 许可做求解冒烟。
-- AEDT/Icepak 当前未安装且不可用；P0 稳态/瞬态生产脚本尚未实现。
-- 所有求解必须串行并经过互斥锁；验证模式输出、假零结果与过期结果不得作为交付。
-- 本仓库为私有仓库；本机原始日志、虚拟环境、许可证明细不提交、不推送。
+- **已真实验证**：几何盘点；静力多载荷/多材料；稳态热（模型默认或显式 k/cp）；单材料基础随机振动 PSD；单材料 SRS 响应谱；无机械载荷的单向热→结构耦合；RunManifest。
+- **尚不支持自动调度**：带机械载荷/重力的热-结构组合、静力预应力→随机/冲击、热+PSD、多材料热/动态、螺栓位置→孔/面自动映射、时程冲击、疲劳/塑性等。`plan`/resolver 会显式拒绝，`templates` 注释了字段状态。
+- **默认假设**必须透明：随机振动当前 1% 阻尼/6 阶；SRS 2% 阻尼/CQC；热-结构原型默认材料；显式材料属性在未实现路由会被拒绝而不是忽略。
+- ANSYS 2025 R2（v252）为第三方整合安装，Mechanical 当前可用；直接 MAPDL solver 许可 node-lock 阻塞，伪验证模式必须失败。
+- `SKILL.md` 是能力与安全边界的主入口，报告 `reports/*.md` 记录真实数值与限制。
 
-## 归属
+## 同步
 
-由 `G:\GITHUB\MAVIS` 作为 git submodule 引用；源代码唯一维护位置为本仓库工作树（父仓库中的 `ANSYS-SKILL/`）。本地 DSH 可通过目录联接发现 `ansys-automation` 与 `ansys-fluent-visualization`。
+本仓库为私有 `wsh1005266193-png/ANSYS-SKILL`；`G:\GITHUB\MAVIS` 通过子模块 `ANSYS-SKILL` 引用。更新时先推送本仓库 main，再在 MAVIS 提交并推送新子模块指针。本机 DSH `~\.dsh\skills\ansys-automation` 通过目录联接发现本仓库。详见仓库根 `SKILL.md`。

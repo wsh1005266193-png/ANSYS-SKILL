@@ -1,0 +1,34 @@
+schema_version: "1.0"
+case_id: thermal_case_convection
+title: "Steady-state thermal: 100x12x12 mm default steel bar, 10 W body heat, x=0 face at 25 C, four sides convecting (h=10 W/m2K, Tinf=25 C), end insulated"
+model:
+  file: input/beam_100x12x12.step
+  units: mm
+materials:
+  - target: "body:beam"
+    grade: "MODEL_DEFAULT_UNMODIFIED"
+supports:
+  - type: fixed
+    target: "face:F_sink"
+thermal:
+  sources:
+    - target: "body:beam"
+      power_W: 10.0
+  ambient_C: 25.0
+  convection_W_m2K: 10.0
+  convection_targets:
+    - "face:F_sides"
+selection_rules:
+  "body:beam":
+    mode: body_ids
+    ids: [0]
+  "face:F_sink":
+    mode: body_extreme_centroid
+    bodies: [0]
+    axis: X
+    side: min
+    tolerance_raw: 1.0e-6
+    min_area_raw: 100.0
+  "face:F_sides":
+    mode: face_ids
+    ids: [26, 27, 28, 29]

@@ -1,0 +1,29 @@
+schema_version: "1.0"
+case_id: cantilever_shock_srs_case
+title: "Controlled cantilever SRS benchmark: +Y constant 1g spectrum, 20-20000 Hz, default 2% damping"
+model:
+  file: input/Cantilever.stp
+  units: mm
+materials:
+  - target: "body:beam"
+    grade: "MODEL_DEFAULT_UNMODIFIED"
+supports:
+  - type: fixed
+    target: "face:F_fixed"
+shock:
+  kind: srs
+  direction: Y
+  spectrum:
+    - {frequency_Hz: 20.0, acceleration_g: 1.0}
+    - {frequency_Hz: 20000.0, acceleration_g: 1.0}
+selection_rules:
+  "body:beam":
+    mode: body_name
+    names: ["Base|Cantilever"]
+  "face:F_fixed":
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: X
+    side: min
+    tolerance_raw: 1.0e-6
+    min_area_raw: 100.0

@@ -1,0 +1,44 @@
+# 用户输入与统一流水线交接说明（Round 9）
+
+## 当前可以一键运行的范围
+
+`python -m cae_auto.cli run-case` 目前接受“单一分析族”输入：
+
+| 输入组合 | 路由 | 依赖/边界 |
+|---|---|---|
+| 单材料 + force/gravity/pressure | `static_loads` | 单 fixed；无 thermal/bolt/PSD/shock |
+| 多材料 + 单个 force + 单 fixed | `static_multimaterial` | MatML 导入；无 gravity/pressure |
+| thermal 一个热源 + 单 fixed 温度端 | `steady_thermal` | 默认材料需 `--allow-model-default-material`，或显式 k/cp 覆盖 |
+| random_vibration + 单材料 + 单 fixed | `random_vibration` | 正 X/Y/Z PSD；默认 1% 阻尼、6 阶；`damping_ratio` 非空拒绝 |
+| shock.kind=srs + 单 fixed | `response_spectrum_srs` | 正 X/Y/Z、单活动体、默认材料；显式材料属性拒绝 |
+| thermal（单面总热流）+ `coupling: thermal_structural_one_way` | `thermal_structural_one_way` | 单活动体、无机械载荷/重力/对流、默认材料需显式允许；输出热膨胀应力/位移 |
+
+**不能自动一次运行**：带机械载荷/重力的热-静力组合、热+PSD、静力+PSD、随机+冲击、螺栓孔位映射等；`classify_case` 会显式拒绝，`plan` 会列出 blockers。无机械载荷的 `thermal_structural_one_way` 已可统一调度；更一般组合仍需 DAG。
+
+## 建议用户交付的最小输入包
+
+1. `CAD`：STEP（`.step/.stp`）或可在 Workbench 导入的格式，单位声明（通常 mm）。
+2. 材料：每个体/体的物理名和目标牌号；若进入求解，当前静态至少需要 `E/Pa, ν, ρ`，稳态热需 `k` 或显式允许默认材料。
+3. 坐标系：清楚说明重力方向、载荷方向、固定面、发热体/面和功率 W、PSD/SRS 数据。
+4. 如果只有几何位置/面描述：先 `inventory` 导出 body/face ID，再通过 `selection_rules` 指定；当前生产脚本不按“底面/安装孔”猜面。
+5. 验收：材料强度/许用值、变形/应力/温度限值、网格收敛/允许偏差；没有这些则只报告数值与假设，不签发合格结论。
+
+## 建议工作流
+
+```powershell
+$env:PYTHONUTF8='1'; $env:PYTHONPATH='G:\杂活儿\CAE-AUTO\src'
+$py='G:\GITHUB\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe'
+
+& $py -X utf8 -m cae_auto.cli plan G:\<case>\case.yaml
+& $py -X utf8 -m cae_auto.cli inventory G:\<case>\case.yaml --run-id inv01 --run-root G:\ansys_work\cae_auto\cases
+# 用 inventory.json 的真实实体/面 ID 填写或修正 case.yaml 的 selection_rules
+& $py -X utf8 -m cae_auto.cli run-case G:\<case>\case.yaml --run-id r01 --run-root G:\ansys_work\cae_auto\cases
+```
+
+模板：`templates/user_case_full_template.yaml`（含全部字段注释，不代表已支持全部组合）。
+
+## 已核实的用户模型阻断
+
+- 当前工程目录里没有用户提供的 `STEP`/CAD 和实际边界/材料/热源/谱数据；所有真实结果来自受控夹具/基准，不等于用户模型最终结果。
+- 完整产品通常同时包含重力/静力+热+模态/PSD/冲击+螺钉，必须等统一多阶段 DAG 和真实模型数据后再执行，不应拆分后把孤立分析冒充耦合结果。
+- 第三方整合 v252 的 Mechanical 当前可用，但许可/组件不稳定；以每次真实求解及 manifest 为证据。

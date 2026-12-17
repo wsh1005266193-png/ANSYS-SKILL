@@ -1,0 +1,33 @@
+schema_version: "1.0"
+case_id: cantilever_modal_rv_case
+title: "Contract benchmark: single AL-LIKE-E70 cantilever, fixed face selector, +Y base PSD"
+model:
+  file: input/Cantilever.stp
+  units: mm
+materials:
+  - target: "body:beam"
+    grade: "AL-LIKE-E70"
+    properties:
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+supports:
+  - type: fixed
+    target: "face:F_fixed"
+random_vibration:
+  direction: Y
+  reference: base
+  psd:
+    - {frequency_Hz: 20.0, psd_g2_Hz: 0.01}
+    - {frequency_Hz: 20000.0, psd_g2_Hz: 0.01}
+selection_rules:
+  "body:beam":
+    mode: body_name
+    names: ["Base|Cantilever"]
+  "face:F_fixed":
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: X
+    side: min
+    tolerance_raw: 1.0e-6
+    min_area_raw: 100.0

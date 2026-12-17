@@ -1,0 +1,36 @@
+schema_version: "1.0"
+case_id: coupled_thermal_case
+title: "One-way steady thermal (10W face heat flow) -> static thermal expansion, clamped-root bar"
+model:
+  file: input/beam_100x12x12.step
+  units: mm
+materials:
+  - target: "body:beam"
+    grade: "MODEL_DEFAULT_UNMODIFIED"
+supports:
+  - type: fixed
+    target: "face:F_sink"
+thermal:
+  sources:
+    - target: "face:F_hot"
+      power_W: 10.0
+  ambient_C: 25.0
+coupling: thermal_structural_one_way
+selection_rules:
+  "body:beam":
+    mode: body_ids
+    ids: [0]
+  "face:F_sink":
+    mode: body_extreme_centroid
+    bodies: [0]
+    axis: X
+    side: min
+    tolerance_raw: 1.0e-6
+    min_area_raw: 100.0
+  "face:F_hot":
+    mode: body_extreme_centroid
+    bodies: [0]
+    axis: X
+    side: max
+    tolerance_raw: 1.0e-6
+    min_area_raw: 100.0
