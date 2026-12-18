@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from cae_auto.ansys.modal_shock import ModalShockSetup, SRSPoint
+from cae_auto.ansys.mechanical_static import SingleMaterialOverride
 from cae_auto.contract.models import CaseSpec, ShockSrsSpec
 from cae_auto.planning.static_resolver import (
     MissingSelectionRule,
@@ -88,11 +89,35 @@ def build_modal_shock_setup_from_case(
     if len(case.materials) != 1:
         raise UnsupportedModalShockScope("当前 SRS 原型只支持一个 materials 条目")
     material = case.materials[0]
+    material_override: SingleMaterialOverride | None = None
     if material.properties is not None:
-        raise UnsupportedModalShockScope(
-            "当前 SRS 原型尚未接入材料属性覆盖；请仅给牌号占位并使用导入模型默认材料，"
-            "不能把给定 E/nu/rho 静默忽略"
+        props = material.properties
+        unapplied = [
+            name
+            for name in (
+                "thermal_conductivity_W_mK",
+                "specific_heat_J_kgK",
+                "yield_strength_Pa",
+                "ultimate_strength_Pa",
+            )
+            if getattr(props, name) is not None
+        ]
+        if unapplied:
+            raise UnsupportedModalShockScope(
+                "SRS 只应用 E/nu/rho，不能静默忽略已给材料字段: " + ", ".join(unapplied)
+            )
+        label = (
+            material.grade
+            if material.grade and material.grade.isascii() and 0 < len(material.grade) <= 64
+            else f"{case.case_id[:59]}_mat1"
         )
+        material_override = SingleMaterialOverride(
+            label=label,
+            youngs_modulus_Pa=float(props.youngs_modulus_Pa),
+            poisson_ratio=float(props.poisson_ratio),
+            density_kg_m3=float(props.density_kg_m3),
+        )
+        material_override.validate()
     if len(case.supports) != 1 or case.supports[0].type != "fixed":
         raise UnsupportedModalShockScope("当前 SRS 映射只支持单个 fixed support")
     if shock.direction not in ("X", "Y", "Z"):
@@ -137,12 +162,26 @@ def build_modal_shock_setup_from_case(
             mode_combination=mode_combination,
             maximum_modes=maximum_modes,
             result_prefix=result_prefix,
+            material=material_override,
         )
         setup.validate()
     except ValueError as exc:
         raise ModalShockMappingError(f"SRS setup 非法: {exc}") from exc
+    material_note = (
+        "材料：保持导入模型默认材料不变；SRS 原型的 grade 仅作标识（未提供显式 E/nu/rho）"
+        if material_override is None
+        else (
+            "材料：单材料原地覆盖 E=%.12g Pa, nu=%.12g, rho=%.12g kg/m^3 (label=%s)"
+            % (
+                material_override.youngs_modulus_Pa,
+                material_override.poisson_ratio,
+                material_override.density_kg_m3,
+                material_override.label,
+            )
+        )
+    )
     assumptions = (
-        "材料：保持导入模型默认材料不变；SRS 原型的 grade 仅作标识（显式 E/nu/rho 被拒绝）",
+        material_note,
         (
             f"阻尼：case.shock.damping_ratio={'默认 0.02' if shock.damping_ratio is None else damping}"
             f" -> Response Spectrum constant modal damping {damping}"

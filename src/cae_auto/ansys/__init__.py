@@ -63,6 +63,37 @@ from .prestressed_modal_random import (
     render_prestressed_modal_random_readback,
     render_prestressed_modal_random_setup,
 )
+from .prestressed_modal import (
+    PrestressedModalSetup,
+    render_prestressed_modal_setup,
+)
+from .thermal_static_chain import (
+    ThermalStaticChainSetup,
+    render_thermal_static_chain_journal,
+    render_thermal_static_chain_readback,
+    render_thermal_static_chain_setup,
+    run_thermal_static_chain,
+)
+from .fatigue_static import (
+    StaticFatigueSetup,
+    render_mechanical_static_fatigue_readback,
+    render_mechanical_static_fatigue_setup,
+)
+from .harmonic_response import (
+    HarmonicResponseSetup,
+    render_harmonic_response_readback,
+    render_harmonic_response_setup,
+)
+from .transient_structural import (
+    TransientStructuralSetup,
+    render_transient_structural_readback,
+    render_transient_structural_setup,
+)
+from .topology_static import (
+    TopologyOptimizationSetup,
+    render_topology_static_readback,
+    render_topology_static_setup,
+)
 from .thermal_structural import (
     ThermalStructuralSetup,
     bar_free_expansion_1d,
@@ -124,6 +155,25 @@ __all__ = [
     "PrestressedModalRandomSetup",
     "render_prestressed_modal_random_readback",
     "render_prestressed_modal_random_setup",
+    "PrestressedModalSetup",
+    "render_prestressed_modal_setup",
+    "ThermalStaticChainSetup",
+    "render_thermal_static_chain_journal",
+    "render_thermal_static_chain_readback",
+    "render_thermal_static_chain_setup",
+    "run_thermal_static_chain",
+    "StaticFatigueSetup",
+    "render_mechanical_static_fatigue_readback",
+    "render_mechanical_static_fatigue_setup",
+    "HarmonicResponseSetup",
+    "render_harmonic_response_readback",
+    "render_harmonic_response_setup",
+    "TransientStructuralSetup",
+    "render_transient_structural_readback",
+    "render_transient_structural_setup",
+    "TopologyOptimizationSetup",
+    "render_topology_static_readback",
+    "render_topology_static_setup",
     "ThermalStructuralSetup",
     "bar_free_expansion_1d",
     "relative_error",

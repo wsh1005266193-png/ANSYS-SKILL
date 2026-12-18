@@ -5,7 +5,7 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 
 # ANSYS Automation（2026-12-18 更新）
 
-当前发布版本：`0.6.1`（见 `VERSION` / `CHANGELOG.md`）。
+当前发布版本：`0.7.0`（见 `VERSION` / `CHANGELOG.md`）。
 
 ## 当前定位与真实边界
 
@@ -97,6 +97,26 @@ workflow:
 - 真机夹具：`cases/_benchmarks/prestressed_rv_case/case.yaml`（用户测试副本与证据在 `G:\测试文件\`）；v0.6.1 正式证据在 `G:\ansys_work\cae_auto\cases\prestressed_rv_case\chain05`；报告 `reports/G6_prestressed_modal_random.md`。
 - 设计、物理语义、假设与扩展点：`docs/WORKFLOW_CHAINS.md`；模板 `templates/prestressed_modal_rv_case.yaml`。
 
+## v0.7.0 新增单组与组合链（均已真机验证）
+
+新单组：
+- `harmonic_response`（MSUP，单谐波 force/pressure + 线性扫频 + 显式 damping；pressure 仅 phase=0，force 默认沿 +Y）
+- `transient_structural`（v1 仅 `method=msup`；`direct` 因 v252 `SolutionMethod` 只读被显式拒绝；时程 force/pressure + TimeStep/EndTime/ConstantDampingRatio）
+- `static_fatigue`（StressLife；须用户给 S-N 曲线；静态解 + `Solution.AddFatigueTool()` + Life/Damage/SafetyFactor）
+- `static_topology_optimization`（TopologyDensity + minimize_compliance + volume_fraction；排除区；member_size；smoothing/export_stl 当前 WARN-only）
+- `thermal_static_chain`（`steady_thermal → static_structural`：统一材料卡 E/ν/ρ/k/cp，两系统共享 Model，Workbench Imported Body Temperature 传递；supports 同面定温+结构固定）
+
+已接入 workflow 链（详见 `CHANGELOG.md` `[0.7.0]`）：
+- `static_structural → modal` → `static_prestressed_modal`
+- `static_structural → modal → random_vibration`（既有）
+- `modal → random_vibration`、`modal → response_spectrum_srs`（包装现有单路由；SRS 已支持显式单材料 override）
+- `modal → harmonic_response`、`modal → transient_structural`（包装单路由的 MSUP 内部 Modal 路径）
+- `steady_thermal → static_structural` → `thermal_static_chain`
+- `static_structural → fatigue` → `static_fatigue`
+- `static_structural → topology_optimization` → `static_topology_optimization`
+
+仍不支持/未接入（`plan` 显式拒绝）：`static→modal→SRS`、预应力 harmonic/transient、热-结构下游动力学链、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、transient direct、harmonic full、多材料动态、接触/非线性等。所有真机证据与限制见 `CHANGELOG.md` `[0.7.0]` 与 `G:\测试文件\phase*`。
+
 ## 独立网格能力（mesh-structural / mesh-thermal，v0.5.0）
 
 ```powershell
@@ -156,7 +176,7 @@ workflow:
 | `src/cae_auto/geometry_optimization.py` | 可选几何前处理桥接：定位子技能 subskills/sim-geom-opt 与独立 venv，子进程调用并解析 JSON；不导入 OCP |
 | `src/cae_auto/meshing/` | 独立网格能力：`common`（尺寸/质量门槛/报告/Manifest 底座）、`backends/mechanical_mesh.py`（单档脚本与回读）、`backends/mechanical_study.py`（单会话多档）、`structural`（结构）、`thermal`（仅 solid；fluid 显式拒绝） |
 | `src/cae_auto/run_manifest.py` | 版本化运行清单、阶段状态机、证据/SHA-256 校验 |
-| `tests/unit/` | 离线单测（v0.6.1 当前 2457 passed，2 PyVista warnings）；部分测试引用本机真实运行目录 |
+| `tests/unit/` | 离线单测（v0.7.0 当前 2749 passed，2 PyVista warnings）；部分测试引用本机真实运行目录 |
 | `cases/_benchmarks/` | 受控夹具：解析悬臂、载荷、多材料两段杆、热、随机振动、SRS、热-结构耦合 |
 | `scripts/core/` 等 | 保留的阶段 B 旧入口：环境/许可探测、gRPC/ACT 冒烟、单位换算、基础几何体检、MAPDL 验证模式守卫 |
 

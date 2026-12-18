@@ -107,8 +107,20 @@ def test_plan_rejects_uncovered_inputs_and_non_linear_dependencies() -> None:
             ]
         }
     )
-    with pytest.raises(UnsupportedWorkflow, match="仅支持单链"):
+    with pytest.raises(UnsupportedWorkflow, match="未编排 random_vibration"):
         plan_workflow(uncovered)
+    invalid_chain = case.model_copy(
+        update={
+            "random_vibration": None,
+            "workflow": [
+                WorkflowStep(id="prestress", kind="static_structural"),
+                WorkflowStep(id="modal_a", kind="modal", depends_on=["prestress"]),
+                WorkflowStep(id="modal_b", kind="modal", depends_on=["modal_a"]),
+            ],
+        }
+    )
+    with pytest.raises(UnsupportedWorkflow, match="不支持该组合链|仅支持单链"):
+        plan_workflow(invalid_chain)
     shortcut = case.model_copy(
         update={
             "workflow": [
@@ -125,7 +137,7 @@ def test_plan_rejects_uncovered_inputs_and_non_linear_dependencies() -> None:
     with pytest.raises(UnsupportedWorkflow, match="bolts"):
         plan_workflow(case.model_copy(update={"bolts": [BoltSpec(id="B1", position_mm=(1, 2, 3))]}))
     with pytest.raises(ValidationError):
-        case.model_copy(update={"workflow": [WorkflowStep(id="prestress", kind="steady_thermal")]})
+        WorkflowStep(id="x", kind="not_a_kind")
 
 
 def test_resolver_builds_static_and_rv_stages_consistently() -> None:

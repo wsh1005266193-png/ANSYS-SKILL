@@ -27,7 +27,45 @@ from .prestressed_modal_random_resolver import (
     UnsupportedPrestressedChainScope,
     build_prestressed_modal_random_setup_from_case,
 )
+from .prestressed_modal_resolver import (
+    PrestressedModalMappingError,
+    ResolvedPrestressedModalCase,
+    UnsupportedPrestressedModalScope,
+    build_prestressed_modal_setup_from_case,
+)
+from .thermal_chain_resolver import (
+    ResolvedThermalStaticChainCase,
+    ThermalChainMappingError,
+    UnsupportedThermalChainScope,
+    build_thermal_static_chain_setup_from_case,
+)
+from .fatigue_resolver import (
+    FatigueMappingError,
+    ResolvedFatigueStaticCase,
+    UnsupportedFatigueScope,
+    build_fatigue_static_setup_from_case,
+)
+from .harmonic_resolver import (
+    HarmonicMappingError,
+    MissingHarmonicResponseSpec,
+    ResolvedHarmonicCase,
+    UnsupportedHarmonicScope,
+    build_harmonic_response_setup_from_case,
+)
+from .transient_resolver import (
+    ResolvedTransientStructuralCase,
+    TransientMappingError,
+    UnsupportedTransientScope,
+    build_transient_structural_setup_from_case,
+)
+from .topology_resolver import (
+    ResolvedTopologyStaticCase,
+    TopologyMappingError,
+    UnsupportedTopologyScope,
+    build_topology_static_setup_from_case,
+)
 from .workflow import (
+    ROUTE_PRESTRESSED_MODAL,
     ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION,
     SUPPORTED_ROUTES,
     UnsupportedWorkflow,
@@ -112,6 +150,32 @@ __all__ = [
     "ResolvedPrestressedModalRandomCase",
     "UnsupportedPrestressedChainScope",
     "build_prestressed_modal_random_setup_from_case",
+    "PrestressedModalMappingError",
+    "ResolvedPrestressedModalCase",
+    "UnsupportedPrestressedModalScope",
+    "build_prestressed_modal_setup_from_case",
+    "ResolvedThermalStaticChainCase",
+    "ThermalChainMappingError",
+    "UnsupportedThermalChainScope",
+    "build_thermal_static_chain_setup_from_case",
+    "FatigueMappingError",
+    "ResolvedFatigueStaticCase",
+    "UnsupportedFatigueScope",
+    "build_fatigue_static_setup_from_case",
+    "HarmonicMappingError",
+    "MissingHarmonicResponseSpec",
+    "ResolvedHarmonicCase",
+    "UnsupportedHarmonicScope",
+    "build_harmonic_response_setup_from_case",
+    "ResolvedTransientStructuralCase",
+    "TransientMappingError",
+    "UnsupportedTransientScope",
+    "build_transient_structural_setup_from_case",
+    "ResolvedTopologyStaticCase",
+    "TopologyMappingError",
+    "UnsupportedTopologyScope",
+    "build_topology_static_setup_from_case",
+    "ROUTE_PRESTRESSED_MODAL",
     "ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION",
     "SUPPORTED_ROUTES",
     "UnsupportedWorkflow",

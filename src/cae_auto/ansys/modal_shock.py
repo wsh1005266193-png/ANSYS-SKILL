@@ -29,6 +29,7 @@ from .modal_random import (
     OUTPUT_EQUIVALENT_STRESS,
     parse_quantity_string,
 )
+from .mechanical_static import SingleMaterialOverride
 from .runtime import SolverLease, workbench_executable
 from .workbench_batch import WorkbenchBatchResult
 
@@ -93,6 +94,7 @@ class ModalShockSetup:
     )
     maximum_modes: int = 6
     result_prefix: str = "modal_shock"
+    material: SingleMaterialOverride | None = None
 
     def __post_init__(self) -> None:
         self.validate()
@@ -159,6 +161,10 @@ class ModalShockSetup:
             raise ValueError("result_prefix 必须为 1-64 个 ASCII 字母/数字/下划线")
         if not self.result_prefix.isascii():
             raise ValueError("result_prefix 必须为 ASCII")
+        if self.material is not None:
+            if not isinstance(self.material, SingleMaterialOverride):
+                raise ValueError("material 必须是 SingleMaterialOverride 或 None")
+            self.material.validate()
 
 
 _SETUP_TEMPLATE = r'''"""CAE-AUTO generated Modal -> Response Spectrum setup (IronPython 2.7)."""
@@ -182,6 +188,11 @@ MODE_COMBINATION = @MODE_COMBINATION@
 INCLUDE_DIRECTIONAL_DEFORMATION = @INCLUDE_DIRECTIONAL_DEFORMATION@
 INCLUDE_EQUIVALENT_STRESS = @INCLUDE_EQUIVALENT_STRESS@
 RESULT_PREFIX = @RESULT_PREFIX@
+MATERIAL_ENABLED = @MATERIAL_ENABLED@
+MATERIAL_LABEL = @MATERIAL_LABEL@
+MATERIAL_E_PA = @MATERIAL_E_PA@
+MATERIAL_NU = @MATERIAL_NU@
+MATERIAL_DENSITY = @MATERIAL_DENSITY@
 
 STATUS_PATH = os.path.join(RD, "mech_status.txt")
 RESULT_PATH = os.path.join(RD, "results.json")
@@ -271,6 +282,67 @@ def require_solved(obj, label):
     state = state_of(obj)
     if state != "Solved":
         raise Exception("%s is not Solved: %s" % (label, state))
+
+
+def material_state(material):
+    data = material.GetAsDictionary()
+    iso = data["Isotropic Elasticity"]
+    return {
+        "workbench_material": clean(material.Name),
+        "youngs_modulus_Pa": float(iso["Young's Modulus"][1][0]),
+        "poisson_ratio": float(iso["Poisson's Ratio"][1][0]),
+        "density_kg_m3": float(data["Density"]["Density"][1][0]),
+    }
+
+
+def configure_material(model):
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    active_bodies = []
+    for index in ACTIVE_BODY_INDICES:
+        if index < 0 or index >= len(bodies):
+            raise Exception("active body index %d out of range (body count %d)" % (index, len(bodies)))
+        active_bodies.append(bodies[index])
+    material_names = sorted(set([clean(body.Material) for body in active_bodies]))
+    if len(material_names) != 1:
+        raise Exception("material scope requires one pre-existing material on active bodies, got %r" % material_names)
+    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+    matches = [m for m in materials if clean(m.Name) == material_names[0]]
+    if len(matches) != 1:
+        raise Exception("cannot uniquely resolve material %r (matches=%d)" % (material_names[0], len(matches)))
+    material = matches[0]
+    before = material_state(material)
+    RES["material_before_override"] = json.dumps(before, ensure_ascii=True, sort_keys=True)
+    if not MATERIAL_ENABLED:
+        RES["material_mode"] = "model_default_unmodified"
+        RES["material_applied"] = json.dumps(before, ensure_ascii=True, sort_keys=True)
+        return
+    eda = material.GetEngineeringDataMaterial()
+    mp = eda.MaterialProperties
+    hit_density = False
+    hit_elasticity = False
+    for index in range(int(mp.Count)):
+        prop = mp.Item[index]
+        pname = clean(prop.Name)
+        if pname == "Density":
+            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_DENSITY))
+            hit_density = True
+        elif pname == "Elasticity":
+            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_E_PA))
+            prop.MaterialPropertyDatas.Item[0].Variables.Item[1].SetDoubleData(0, float(MATERIAL_NU))
+            hit_elasticity = True
+    if not hit_density or not hit_elasticity:
+        raise Exception("material property objects missing: density=%s elasticity=%s" % (hit_density, hit_elasticity))
+    model.Materials.RefreshMaterials()
+    after = material_state(material)
+    if abs(after["density_kg_m3"] - float(MATERIAL_DENSITY)) > 1e-9 * max(1.0, abs(float(MATERIAL_DENSITY))):
+        raise Exception("density verification failed: %r vs %r" % (after["density_kg_m3"], MATERIAL_DENSITY))
+    if abs(after["youngs_modulus_Pa"] - float(MATERIAL_E_PA)) > 1e-9 * max(1.0, abs(float(MATERIAL_E_PA))):
+        raise Exception("Young modulus verification failed: %r vs %r" % (after["youngs_modulus_Pa"], MATERIAL_E_PA))
+    if abs(after["poisson_ratio"] - float(MATERIAL_NU)) > 1e-9:
+        raise Exception("Poisson ratio verification failed: %r vs %r" % (after["poisson_ratio"], MATERIAL_NU))
+    RES["material_mode"] = "modified_single_material_in_place"
+    RES["material_requested_label"] = MATERIAL_LABEL
+    RES["material_applied"] = json.dumps(after, ensure_ascii=True, sort_keys=True)
 
 
 def all_analyses():
@@ -860,6 +932,7 @@ def main():
     modal, rs = select_analyses()
     link_modal_to_rs(modal, rs)
     configure_geometry(modal)
+    configure_material(model)
     configure_modal_settings(modal)
     configure_rs_settings(rs)
     configure_mesh()
@@ -1098,6 +1171,11 @@ def render_modal_shock_setup(config: ModalShockSetup) -> str:
             "True" if OUTPUT_EQUIVALENT_STRESS in config.outputs else "False"
         ),
         "@RESULT_PREFIX@": json.dumps(config.result_prefix),
+        "@MATERIAL_ENABLED@": "True" if config.material is not None else "False",
+        "@MATERIAL_LABEL@": json.dumps(config.material.label if config.material is not None else ""),
+        "@MATERIAL_E_PA@": repr(float(config.material.youngs_modulus_Pa)) if config.material is not None else "0.0",
+        "@MATERIAL_NU@": repr(float(config.material.poisson_ratio)) if config.material is not None else "0.0",
+        "@MATERIAL_DENSITY@": repr(float(config.material.density_kg_m3)) if config.material is not None else "0.0",
     }
     script = _SETUP_TEMPLATE
     for token, value in replacements.items():

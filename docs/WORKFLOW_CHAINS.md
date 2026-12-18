@@ -71,11 +71,28 @@ workflow:
 4. **校验**：`plan` 通过 → `inventory` 得到真实 face/body ID（inventory 自动写入 `model_sha256`；旧盘点缺哈希需重新盘点或显式 `--allow-unverified-inventory`，不匹配始终拒绝）→ 把 `selection_rules` 换成真实 ID → `run-case`。
 5. **交付解读**：静态段给位移/应力/支反力；RV 段给 1σ 位移/等效应力与 4× 标定值；结果只在该模型/边界/假设下有效。
 
-## 6. 后续扩展点
+## 6. v0.7.0 已接通单组与 workflow 链（真机已验证）
+
+- **新单组**：`harmonic_response`（MSUP）、`transient_structural`（v1 仅 MSUP；direct 被 v252 只读接口阻塞）、`static_fatigue`（StressLife+S-N）、`static_topology_optimization`（TopologyDensity/minimize_compliance/volume_fraction；smoothing/export_stl WARN-only）、`thermal_static_chain`（steady_thermal→static_structural，统一材料 E/ν/ρ/k/cp）。
+- **workflow 链**：
+  - `static_structural → modal`（route `static_prestressed_modal`）
+  - `static_structural → modal → random_vibration`（既有）
+  - `modal → random_vibration`、`modal → response_spectrum_srs`（包装单路由；SRS 支持显式单材料）
+  - `modal → harmonic_response`、`modal → transient_structural`（包装单路由的 MSUP 内部 Modal）
+  - `steady_thermal → static_structural`（route `thermal_static_chain`）
+  - `static_structural → fatigue`（route `static_fatigue`）
+  - `static_structural → topology_optimization`（route `static_topology_optimization`）
+- 输入契约：顶层新增 `harmonic_response`、`transient_structural`、`fatigue`、`topology_optimization` 严格模型；`workflow` 顶层输入覆盖校验对未编排字段报错。
+- **限制**：未接入 `static→modal→SRS`、预应力 harmonic/transient、热-结构下游动力学链、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则链与 Design Validation 下游链；transient direct/harmonic full、多材料动态、接触/非线性等不在本轮。详见 `CHANGELOG.md` `[0.7.0]`。
+
+## 7. 后续扩展点
 
 `planning/workflow.py` 负责图校验与 route 分派；新链只需增加子图规则、`ansys/` 下对应 Mechanical 脚本生成器、resolver 与真实基准。后续可加：
 
-- `static → modal → response_spectrum_srs` / 静态→SRS；
-- 热 → 静力 → 模态/随机振动；
-- 多材料/多活动体/接触、螺栓预紧、时程冲击；
-- 参数化阻尼、更多模态、输出指标选择。
+- `static → modal → response_spectrum_srs`（预应力 SRS）；
+- 预应力 harmonic/transient 组合；
+- 热 → 静力 → 模态/随机振动/谐响应/瞬态；
+- 疲劳的 harmonic/transient/random_vibration 上游；
+- 拓扑优化的 modal/harmonic/thermal 准则链与 Design Validation 几何/模型下游验证链；
+- 多材料/多活动体/接触、螺栓预紧、参数化阻尼、更多模态、输出指标选择；
+- 独立网格交接（`mesh-structural/thermal → run-case`）与统一 study 编排，另行处理。

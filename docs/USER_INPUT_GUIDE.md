@@ -53,3 +53,9 @@ $py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 READM
 - 当前工程目录里没有用户提供的 `STEP`/CAD 和实际边界/材料/热源/谱数据；所有真实结果来自受控夹具/基准，不等于用户模型最终结果。
 - 完整产品通常同时包含重力/静力+热+模态/PSD/冲击+螺钉，必须等统一多阶段 DAG 和真实模型数据后再执行，不应拆分后把孤立分析冒充耦合结果。
 - 第三方整合 v252 的 Mechanical 当前可用，但许可/组件不稳定；以每次真实求解及 manifest 为证据。
+
+## v0.7.0 新增单组与组合链输入
+
+- 单组顶层字段：`harmonic_response`（method=msup；单个 force/pressure 激励；线性频率区间 + damping_ratio）、`transient_structural`（method=msup、damping_ratio、end_time_s/time_step_s、force/pressure 时间历程）、`fatigue`（StressLife、S-N 曲线 ≥2 点、loading_type/stress_component/scale_factor）、`topology_optimization`（TopologyDensity、design_region、exclude_regions、volume_fraction_percent 或 mass_fraction_percent 二选一、member_size_min/max_mm、max_iterations）。
+- workflow 链（plan 白名单）：`static_structural→modal`、`static_structural→modal→random_vibration`、`modal→random_vibration`、`modal→response_spectrum_srs`、`modal→harmonic_response`、`modal→transient_structural`、`steady_thermal→static_structural`、`static_structural→fatigue`、`static_structural→topology_optimization`。
+- 范围限制：transient 仅 MSUP（direct 被 v252 只读 SolutionMethod 阻塞）；harmonic pressure 仅 phase=0、force 默认 +Y；fatigue 当前只接 static 上游；topology 仅 static 上游 + minimize_compliance/volume_fraction 已真机验证，smoothing/export_stl WARN-only；thermal 链仅 `steady_thermal→static_structural`。未列出的组合被 `plan` 显式拒绝。详见 `CHANGELOG.md` `[0.7.0]`。

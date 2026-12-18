@@ -335,9 +335,14 @@ class WorkflowStep(StrictModel):
     id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_\-]{0,31}$")
     kind: Literal[
         "static_structural",
+        "steady_thermal",
         "modal",
         "random_vibration",
         "response_spectrum_srs",
+        "harmonic_response",
+        "transient_structural",
+        "fatigue",
+        "topology_optimization",
     ]
     depends_on: list[str] = Field(default_factory=list)
 
@@ -349,6 +354,155 @@ class WorkflowStep(StrictModel):
         if any(len(item) == 0 for item in value):
             raise ValueError("workflow.depends_on 不能包含空字符串")
         return value
+
+
+class HarmonicExcitation(StrictModel):
+    """One harmonic excitation on a face selection (v1: force or pressure)."""
+
+    type: Literal["force", "pressure"]
+    target: Selector
+    amplitude: PositiveFinite
+    phase_deg: float = Field(default=0.0, allow_inf_nan=False)
+
+
+class HarmonicFrequencyRange(StrictModel):
+    start_Hz: PositiveFinite
+    end_Hz: PositiveFinite
+    points: int = Field(ge=2, le=1000)
+
+    @model_validator(mode="after")
+    def validate_range(self) -> "HarmonicFrequencyRange":
+        if self.end_Hz < self.start_Hz:
+            raise ValueError("harmonic_response.frequency_range.end_Hz 不能小于 start_Hz")
+        return self
+
+
+class HarmonicResponseSpec(StrictModel):
+    """Harmonic response (v1: mode-superposition linked to a Modal analysis)."""
+
+    method: Literal["msup"] = "msup"
+    excitation: HarmonicExcitation
+    frequency_range: HarmonicFrequencyRange
+    damping_ratio: float = Field(gt=0, lt=1, allow_inf_nan=False)
+
+
+class TransientHistoryPoint(StrictModel):
+    time_s: NonNegativeFinite
+    value: float = Field(allow_inf_nan=False)
+
+
+class TransientExcitation(StrictModel):
+    """One time-history force/pressure excitation for a transient analysis."""
+
+    type: Literal["force", "pressure"]
+    target: Selector
+    history: list[TransientHistoryPoint] = Field(min_length=2)
+
+    @model_validator(mode="after")
+    def validate_history(self) -> "TransientExcitation":
+        times = [point.time_s for point in self.history]
+        if times[0] != 0:
+            raise ValueError("transient.excitation.history 必须从 time_s=0 开始")
+        _require_increasing(times, "transient.excitation.history.time_s")
+        if self.type == "pressure" and any(point.value < 0 for point in self.history):
+            raise ValueError("transient 压力时间历程的 value 不能为负")
+        return self
+
+
+class TransientStructuralSpec(StrictModel):
+    """Linear elastic transient analysis (direct implicit or MSUP linked to Modal)."""
+
+    method: Literal["direct", "msup"] = "direct"
+    end_time_s: PositiveFinite
+    time_step_s: PositiveFinite
+    excitation: TransientExcitation
+    damping_ratio: float | None = Field(default=None, gt=0, lt=1, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_transient(self) -> "TransientStructuralSpec":
+        if self.time_step_s > self.end_time_s:
+            raise ValueError("transient.time_step_s 不能大于 end_time_s")
+        if self.method == "msup" and self.damping_ratio is None:
+            raise ValueError("transient.method=msup 需要显式 damping_ratio")
+        return self
+
+
+class SnPoint(StrictModel):
+    stress_amplitude_Pa: PositiveFinite
+    cycles: PositiveFinite
+
+
+class FatigueSpec(StrictModel):
+    """Stress-life fatigue post-processing attached to an upstream stress solution."""
+
+    method: Literal["stress_life"] = "stress_life"
+    sn_curve: list[SnPoint] = Field(min_length=2)
+    loading_type: Literal["fully_reversed", "zero_based", "ratio", "history"] = (
+        "fully_reversed"
+    )
+    loading_ratio: float | None = Field(default=None, allow_inf_nan=False)
+    stress_component: Literal[
+        "signed_von_mises",
+        "von_mises",
+        "max_principal",
+        "abs_max_principal",
+        "max_shear",
+    ] = "signed_von_mises"
+    scale_factor: PositiveFinite = 1.0
+    infinite_life_cycles: PositiveFinite | None = None
+    exposure_duration_s: PositiveFinite | None = None
+    frequency_selection: Literal["single", "multiple", "sine_sweep"] | None = None
+    spectral_method: Literal["narrow_band", "steinberg", "wirsching"] | None = None
+
+    @model_validator(mode="after")
+    def validate_fatigue(self) -> "FatigueSpec":
+        cycles = [point.cycles for point in self.sn_curve]
+        _require_increasing(cycles, "fatigue.sn_curve.cycles")
+        if self.loading_type == "ratio":
+            if self.loading_ratio is None:
+                raise ValueError("fatigue.loading_type=ratio 需要 loading_ratio")
+            if not (-1.0 < self.loading_ratio < 1.0):
+                raise ValueError("fatigue.loading_ratio 必须在 (-1, 1) 内")
+        elif self.loading_ratio is not None:
+            raise ValueError("fatigue.loading_ratio 只允许用于 loading_type=ratio")
+        return self
+
+
+class TopologyOptimizationSpec(StrictModel):
+    """Density-based structural topology optimization (v1 scope)."""
+
+    optimization_type: Literal["topology_density"] = "topology_density"
+    design_region: Selector
+    exclude_regions: list[Selector] = Field(default_factory=list)
+    objective: Literal[
+        "minimize_compliance", "minimize_mass", "minimize_volume"
+    ] = "minimize_compliance"
+    volume_fraction_percent: float | None = Field(
+        default=None, gt=0, lt=100, allow_inf_nan=False
+    )
+    mass_fraction_percent: float | None = Field(
+        default=None, gt=0, lt=100, allow_inf_nan=False
+    )
+    member_size_min_mm: PositiveFinite | None = None
+    member_size_max_mm: PositiveFinite | None = None
+    smoothing: bool = True
+    export_stl: bool = True
+    max_iterations: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_topology(self) -> "TopologyOptimizationSpec":
+        if (self.volume_fraction_percent is None) == (self.mass_fraction_percent is None):
+            raise ValueError(
+                "topology_optimization 必须且只能给 volume_fraction_percent 或 "
+                "mass_fraction_percent 之一"
+            )
+        if (
+            self.member_size_min_mm is not None
+            and self.member_size_max_mm is not None
+            and self.member_size_max_mm < self.member_size_min_mm
+        ):
+            raise ValueError("member_size_max_mm 不能小于 member_size_min_mm")
+        return self
 
 
 class CaseSpec(StrictModel):
@@ -365,6 +519,10 @@ class CaseSpec(StrictModel):
     random_vibration: RandomVibrationSpec | None = None
     shock: ShockSpec | None = None
     coupling: Literal["thermal_structural_one_way"] | None = None
+    harmonic_response: HarmonicResponseSpec | None = None
+    transient_structural: TransientStructuralSpec | None = None
+    fatigue: FatigueSpec | None = None
+    topology_optimization: TopologyOptimizationSpec | None = None
     workflow: list[WorkflowStep] | None = None
     requested_metrics: list[str] = Field(default_factory=list)
     selection_rules: dict[Selector, SelectionRule] = Field(default_factory=dict)

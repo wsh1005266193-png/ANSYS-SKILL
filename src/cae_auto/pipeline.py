@@ -11,10 +11,13 @@ from typing import Any
 
 from cae_auto import __version__
 from cae_auto.ansys import (
+    extract_modal_frequencies,
     mechanical_inventory_script,
     read_inventory,
     render_mechanical_bolts_readback,
     render_mechanical_static_readback,
+    render_mechanical_static_fatigue_readback,
+    render_mechanical_static_fatigue_setup,
     render_mechanical_static_loads_setup,
     render_mechanical_thermal_readback,
     render_mechanical_thermal_setup,
@@ -24,6 +27,15 @@ from cae_auto.ansys import (
     render_thermal_setup_with_override,
     render_prestressed_modal_random_readback,
     render_prestressed_modal_random_setup,
+    render_prestressed_modal_setup,
+    render_thermal_static_chain_readback,
+    render_thermal_static_chain_setup,
+    render_harmonic_response_readback,
+    render_harmonic_response_setup,
+    render_transient_structural_readback,
+    render_transient_structural_setup,
+    render_topology_static_readback,
+    render_topology_static_setup,
     render_modal_random_readback,
     render_modal_random_setup,
     render_modal_shock_readback,
@@ -32,18 +44,26 @@ from cae_auto.ansys import (
     render_multi_material_static_setup,
     run_workbench_mechanical_batch,
     run_modal_shock_linked,
+    run_thermal_static_chain,
     run_thermal_structural_coupled,
 )
 from cae_auto.contract import load_case_file
 from cae_auto.contract.models import CaseSpec
 from cae_auto.planning import (
+    ROUTE_PRESTRESSED_MODAL,
     ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION,
     build_modal_random_setup_from_case,
     build_modal_shock_setup_from_case,
     build_coupled_thermal_structural_from_case,
+    build_fatigue_static_setup_from_case,
+    build_harmonic_response_setup_from_case,
+    build_transient_structural_setup_from_case,
+    build_topology_static_setup_from_case,
     build_multimaterial_static_setup_from_case,
     build_prestressed_modal_random_setup_from_case,
+    build_prestressed_modal_setup_from_case,
     build_static_loads_setup_from_case,
+    build_thermal_static_chain_setup_from_case,
     build_thermal_setup_from_case,
     plan_workflow,
 )
@@ -81,11 +101,13 @@ def preview_case(
     blockers: list[str] = []
     workflow_dict: dict[str, Any] | None = None
     workflow_error: str | None = None
+    workflow_route: str | None = None
     if case.workflow is not None:
         try:
             workflow_plan = plan_workflow(case)
             families = [step.kind for step in workflow_plan.steps]
             workflow_dict = workflow_plan.to_dict()
+            workflow_route = workflow_plan.route
         except Exception as exc:
             workflow_error = str(exc)
             families = [step.kind for step in case.workflow]
@@ -98,6 +120,14 @@ def preview_case(
             families.append("random_vibration")
         if case.shock is not None:
             families.append(f"shock_{getattr(case.shock, 'kind', 'unknown')}")
+        if case.harmonic_response is not None:
+            families.append("harmonic_response")
+        if case.transient_structural is not None:
+            families.append("transient_structural")
+        if case.fatigue is not None:
+            families.append("fatigue")
+        if case.topology_optimization is not None:
+            families.append("topology_optimization")
     if case.bolts:
         families.append("bolt_connections")
     if not bundle.model_path.is_file():
@@ -148,13 +178,12 @@ def preview_case(
     if (
         case.workflow is not None
         and workflow_error is None
+        and workflow_route is not None
         and inventory_data is not None
         and bundle.model_path.is_file()
     ):
         try:
-            build_prestressed_modal_random_setup_from_case(
-                case, inventory_data, element_size_mm=2.0
-            )
+            _build_workflow_resolved(case, inventory_data, workflow_route, 2.0)
         except Exception as exc:
             blockers.append(f"workflow resolver scope: {exc}")
     if case.requested_metrics:
@@ -167,6 +196,13 @@ def preview_case(
     if case.thermal:
         required += [s.target for s in case.thermal.sources]
         required += list(case.thermal.convection_targets)
+    if case.harmonic_response is not None:
+        required.append(case.harmonic_response.excitation.target)
+    if case.transient_structural is not None:
+        required.append(case.transient_structural.excitation.target)
+    if case.topology_optimization is not None:
+        required.append(case.topology_optimization.design_region)
+        required += list(case.topology_optimization.exclude_regions)
     missing_rules = sorted(set(required) - rules)
     if missing_rules:
         blockers.append("missing selection_rules: " + ", ".join(missing_rules))
@@ -230,6 +266,46 @@ def classify_case(case: CaseSpec) -> str:
             return plan_workflow(case).route
         except ValueError as exc:
             raise UnsupportedPipelineCase(f"workflow 不受支持: {exc}") from exc
+    if case.harmonic_response is not None:
+        extra = [
+            name
+            for name, present in (
+                ("thermal", case.thermal is not None),
+                ("random_vibration", case.random_vibration is not None),
+                ("loads/gravity", bool(case.loads) or case.gravity is not None),
+                ("shock", case.shock is not None),
+                ("coupling", case.coupling is not None),
+                ("transient_structural", case.transient_structural is not None),
+                ("fatigue", case.fatigue is not None),
+                ("topology_optimization", case.topology_optimization is not None),
+            )
+            if present
+        ]
+        if extra:
+            raise UnsupportedPipelineCase(
+                "harmonic_response 单路由不能与其它分析族叠加；收到: " + ", ".join(extra)
+            )
+        return "harmonic_response"
+    if case.transient_structural is not None:
+        extra = [
+            name
+            for name, present in (
+                ("thermal", case.thermal is not None),
+                ("random_vibration", case.random_vibration is not None),
+                ("loads/gravity", bool(case.loads) or case.gravity is not None),
+                ("shock", case.shock is not None),
+                ("coupling", case.coupling is not None),
+                ("harmonic_response", case.harmonic_response is not None),
+                ("fatigue", case.fatigue is not None),
+                ("topology_optimization", case.topology_optimization is not None),
+            )
+            if present
+        ]
+        if extra:
+            raise UnsupportedPipelineCase(
+                "transient_structural 单路由不能与其它分析族叠加；收到: " + ", ".join(extra)
+            )
+        return "transient_structural"
     if case.bolts:
         raise UnsupportedPipelineCase(
             "螺栓连接已有显式面 ID 的原型，但 bolts 位置→孔面映射尚未接入统一流水线"
@@ -324,6 +400,27 @@ _UNIT_FACTORS: dict[str, dict[str, tuple[float, float]]] = {
         "degc": (1.0, 0.0),
         "k": (1.0, -273.15),
     },
+    "frequency_hz": {
+        "hz": (1.0, 0.0),
+        "khz": (1e3, 0.0),
+    },
+    "volume_m3": {
+        "mmm": (1.0, 0.0),
+        "m^3": (1.0, 0.0),
+        "mm^3": (1e-9, 0.0),
+        "mm3": (1e-9, 0.0),
+        "cm^3": (1e-6, 0.0),
+        "cm3": (1e-6, 0.0),
+    },
+    "mass_kg": {
+        "kg": (1.0, 0.0),
+        "g": (1e-3, 0.0),
+        "mg": (1e-6, 0.0),
+    },
+    "percent": {
+        "%": (1.0, 0.0),
+        "percent": (1.0, 0.0),
+    },
 }
 
 
@@ -406,7 +503,23 @@ def _validate_metrics(metrics: dict[str, Any]) -> str | None:
         return "指标摘要为空"
     numeric_count = 0
     for key, value in metrics.items():
-        if key.endswith(("_m", "_Pa", "_C", "_N")):
+        if key.endswith(("_m", "_Pa", "_C", "_N", "_Hz", "_m3", "_kg", "_pct")):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return f"指标 {key} 缺失或不是数值: {value!r}"
+            if not math.isfinite(float(value)):
+                return f"指标 {key} 不是有限数: {value!r}"
+            numeric_count += 1
+        elif key in (
+            "fatigue_life_max_cycles",
+            "fatigue_life_min_cycles",
+            "fatigue_damage_max",
+            "fatigue_damage_min",
+            "fatigue_safety_factor_max",
+            "fatigue_safety_factor_min",
+            "topology_iteration_number",
+            "topology_density_min",
+            "topology_density_max",
+        ):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 return f"指标 {key} 缺失或不是数值: {value!r}"
             if not math.isfinite(float(value)):
@@ -432,15 +545,81 @@ def _validate_route_evidence(route: str, raw: dict[str, Any]) -> str | None:
         return "results.json 为空或不是 JSON 对象"
     if "setup_complete" in raw and str(raw.get("setup_complete")) != "1":
         return f"setup_complete={raw.get('setup_complete')!r} 不是 '1'"
-    if route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION:
+    if route in (ROUTE_PRESTRESSED_MODAL, ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION):
         if str(raw.get("setup_complete")) != "1":
             return f"setup_complete={raw.get('setup_complete')!r} 不是 '1'"
-        for prefix in ("static", "modal", "rv"):
+        prefixes = ("static", "modal")
+        if route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION:
+            prefixes = ("static", "modal", "rv")
+        for prefix in prefixes:
             for suffix in ("state", "solution_state"):
                 key = f"final_{prefix}_{suffix}"
                 if raw.get(key) != "Solved":
                     return f"{key}={raw.get(key)!r} 不是 Solved"
+    if route in (
+        "thermal_static_chain",
+        "harmonic_response",
+        "transient_structural",
+        "static_topology_optimization",
+    ) and str(raw.get("setup_complete")) != "1":
+        return f"setup_complete={raw.get('setup_complete')!r} 不是 '1'"
     return None
+
+
+def _build_workflow_resolved(
+    case: CaseSpec, inventory: dict[str, Any], route: str, element_size_mm: float
+) -> Any:
+    if route == ROUTE_PRESTRESSED_MODAL:
+        return build_prestressed_modal_setup_from_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
+    if route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION:
+        return build_prestressed_modal_random_setup_from_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
+    if route == "random_vibration":
+        return build_modal_random_setup_from_case(
+            case.model_copy(update={"workflow": None}),
+            inventory,
+            element_size_mm=element_size_mm,
+        )
+    if route == "response_spectrum_srs":
+        return build_modal_shock_setup_from_case(
+            case.model_copy(update={"workflow": None}),
+            inventory,
+            element_size_mm=element_size_mm,
+        )
+    if route == "thermal_static_chain":
+        return build_thermal_static_chain_setup_from_case(
+            case.model_copy(update={"workflow": None}),
+            inventory,
+            element_size_mm=element_size_mm,
+        )
+    if route == "static_fatigue":
+        return build_fatigue_static_setup_from_case(
+            case.model_copy(update={"workflow": None}),
+            inventory,
+            element_size_mm=element_size_mm,
+        )
+    if route == "harmonic_response":
+        return build_harmonic_response_setup_from_case(
+            case.model_copy(update={"workflow": None}),
+            inventory,
+            element_size_mm=element_size_mm,
+        )
+    if route == "transient_structural":
+        return build_transient_structural_setup_from_case(
+            case.model_copy(update={"workflow": None}),
+            inventory,
+            element_size_mm=element_size_mm,
+        )
+    if route == "static_topology_optimization":
+        return build_topology_static_setup_from_case(
+            case.model_copy(update={"workflow": None}),
+            inventory,
+            element_size_mm=element_size_mm,
+        )
+    raise UnsupportedPipelineCase(f"workflow route 尚未接入 resolver: {route!r}")
 
 
 def _source_file_changed(path: Path, frozen: bytes) -> bool:
@@ -541,6 +720,149 @@ def _summarize_metrics(route: str, raw: dict[str, Any], after: dict[str, Any] | 
             "modal_state": raw.get("final_modal_state"),
             "random_vibration_state": raw.get("final_rv_state"),
         }
+    if route == ROUTE_PRESTRESSED_MODAL:
+        return {
+            "static_total_deformation_max_m": _parse_quantity(
+                raw.get("static_total_deformation_maximum"), "length_m"
+            ),
+            "static_equivalent_stress_max_Pa": _parse_quantity(
+                raw.get("static_equivalent_stress_maximum"), "stress_pa"
+            ),
+            "static_reaction_total_N": _parse_quantity(
+                raw.get("static_reaction_total"), "force_n"
+            ),
+            "material_mode": raw.get("material_mode"),
+            "static_state": raw.get("final_static_state"),
+            "modal_state": raw.get("final_modal_state"),
+        }
+    if route == "thermal_static_chain":
+        material = raw.get("material") if isinstance(raw.get("material"), dict) else {}
+        return {
+            "temperature_max_C": _parse_quantity(
+                after.get("thermal_result_TemperatureResult_maximum") if after else None,
+                "temperature_c",
+            ),
+            "temperature_min_C": _parse_quantity(
+                after.get("thermal_result_TemperatureResult_minimum") if after else None,
+                "temperature_c",
+            ),
+            "temperature_avg_C": _parse_quantity(
+                after.get("thermal_result_TemperatureResult_average") if after else None,
+                "temperature_c",
+            ),
+            "structural_total_deformation_max_m": _parse_quantity(
+                after.get("structural_result_TotalDeformation_maximum") if after else None,
+                "length_m",
+            ),
+            "structural_equivalent_stress_max_Pa": _parse_quantity(
+                after.get("structural_result_EquivalentStress_maximum") if after else None,
+                "stress_pa",
+            ),
+            "structural_reaction_total_N": _parse_quantity(
+                after.get("structural_result_ForceReaction_total") if after else None,
+                "force_n",
+            ),
+            "material_mode": material.get("mode"),
+            "thermal_state": after.get("thermal_analysis_state") if after else None,
+            "structural_state": after.get("structural_analysis_state") if after else None,
+            "imported_temperature_state": (
+                after.get("structural_imported_body_temperature_state") if after else None
+            ),
+        }
+    if route == "static_fatigue":
+        return {
+            "max_total_deformation_m": _parse_quantity(raw.get("max_total_deformation"), "length_m"),
+            "max_equivalent_stress_Pa": _parse_quantity(raw.get("max_equivalent_stress"), "stress_pa"),
+            "reaction_total_N": _parse_quantity(raw.get("reaction_total"), "force_n"),
+            "fatigue_life_max_cycles": raw.get("fatigue_life_maximum_cycles"),
+            "fatigue_life_min_cycles": raw.get("fatigue_life_minimum_cycles"),
+            "fatigue_damage_max": raw.get("fatigue_damage_maximum"),
+            "fatigue_damage_min": raw.get("fatigue_damage_minimum"),
+            "fatigue_safety_factor_max": raw.get("fatigue_safety_factor_maximum"),
+            "fatigue_safety_factor_min": raw.get("fatigue_safety_factor_minimum"),
+            "material_mode": raw.get("material_mode"),
+            "analysis_state": raw.get("fatigue_analysis_state_after_solve"),
+            "solution_state": raw.get("fatigue_solution_state_after_solve"),
+            "fatigue_state": raw.get("fatigue_tool_state_after_solve"),
+        }
+    if route == "harmonic_response":
+        return {
+            "harmonic_total_deformation_max_m": _parse_quantity(
+                raw.get("harmonic_total_deformation_maximum"), "length_m"
+            ),
+            "harmonic_equivalent_stress_max_Pa": _parse_quantity(
+                raw.get("harmonic_equivalent_stress_maximum"), "stress_pa"
+            ),
+            "harmonic_peak_frequency_Hz": _parse_quantity(
+                raw.get("harmonic_total_deformation_reported_frequency"), "frequency_hz"
+            ),
+            "harmonic_peak_stress_frequency_Hz": _parse_quantity(
+                raw.get("harmonic_equivalent_stress_reported_frequency"), "frequency_hz"
+            ),
+            "material_mode": raw.get("material_mode"),
+            "modal_state": raw.get("final_modal_state"),
+            "harmonic_state": raw.get("final_harmonic_state"),
+        }
+    if route == "transient_structural":
+        return {
+            "transient_max_total_deformation_m": _parse_quantity(
+                raw.get("max_total_deformation_over_time"), "length_m"
+            ),
+            "transient_max_equivalent_stress_Pa": _parse_quantity(
+                raw.get("max_equivalent_stress_over_time"), "stress_pa"
+            ),
+            "material_mode": raw.get("material_mode"),
+            "modal_state": raw.get("final_modal_state"),
+            "transient_state": raw.get("final_transient_state"),
+        }
+    if route == "static_topology_optimization":
+        readback = after or {}
+        return {
+            "static_total_deformation_max_m": _parse_quantity(
+                raw.get("max_total_deformation"), "length_m"
+            ),
+            "static_equivalent_stress_max_Pa": _parse_quantity(
+                raw.get("max_equivalent_stress"), "stress_pa"
+            ),
+            "static_reaction_total_N": _parse_quantity(
+                raw.get("reaction_total"), "force_n"
+            ),
+            "topology_original_volume_m3": _parse_quantity(
+                raw.get("topology_original_volume"), "volume_m3"
+            ),
+            "topology_final_volume_m3": _parse_quantity(
+                raw.get("topology_final_volume"), "volume_m3"
+            ),
+            "topology_original_mass_kg": _parse_quantity(
+                raw.get("topology_original_mass"), "mass_kg"
+            ),
+            "topology_final_mass_kg": _parse_quantity(
+                raw.get("topology_final_mass"), "mass_kg"
+            ),
+            "topology_percent_volume_of_original_pct": _parse_quantity(
+                raw.get("topology_percent_volume_of_original"), "percent"
+            ),
+            "topology_percent_mass_of_original_pct": _parse_quantity(
+                raw.get("topology_percent_mass_of_original"), "percent"
+            ),
+            "topology_iteration_number": _parse_quantity(
+                raw.get("topology_iteration_number"), "percent"
+            ),
+            "topology_density_min": _parse_quantity(
+                raw.get("topology_density_minimum"), "percent"
+            ),
+            "topology_density_max": _parse_quantity(
+                raw.get("topology_density_maximum"), "percent"
+            ),
+            "material_mode": raw.get("material_mode"),
+            "static_state": raw.get("static_state"),
+            "static_solution_state": raw.get("static_solution_state"),
+            "topology_state": raw.get("topology_state"),
+            "topology_solution_state": raw.get("topology_solution_state"),
+            "topology_density_state": raw.get("topology_density_state")
+            or readback.get("topology_density_state"),
+            "topology_warnings": raw.get("warnings") or [],
+        }
     raise UnsupportedPipelineCase(f"no metric summary for route {route!r}")
 
 
@@ -609,13 +931,23 @@ def _prepare_route(
         assumptions = tuple(resolved.assumptions)
         resolution = {"active_body_ids": list(resolved.active_body_ids), "audits": [a.to_dict() for a in resolved.audits]}
     elif route == "random_vibration":
-        resolved = build_modal_random_setup_from_case(case, inventory, element_size_mm=element_size_mm)
+        resolve_case = (
+            case.model_copy(update={"workflow": None})
+            if case.workflow is not None
+            else case
+        )
+        resolved = build_modal_random_setup_from_case(resolve_case, inventory, element_size_mm=element_size_mm)
         setup, readback = render_modal_random_setup(resolved.setup), render_modal_random_readback()
         template = "Random Vibration"
         assumptions = tuple(resolved.assumptions)
         resolution = {"active_body_ids": list(resolved.active_body_ids), "audits": [a.to_dict() for a in resolved.audits]}
     elif route == "response_spectrum_srs":
-        resolved = build_modal_shock_setup_from_case(case, inventory, element_size_mm=element_size_mm)
+        resolve_case = (
+            case.model_copy(update={"workflow": None})
+            if case.workflow is not None
+            else case
+        )
+        resolved = build_modal_shock_setup_from_case(resolve_case, inventory, element_size_mm=element_size_mm)
         setup, readback = render_modal_shock_setup(resolved.setup), render_modal_shock_readback()
         template = "Modal+ResponseSpectrum"
         assumptions = tuple(resolved.assumptions)
@@ -631,6 +963,95 @@ def _prepare_route(
         template = "Random Vibration"
         assumptions = tuple(resolved.assumptions)
         resolution = resolved.to_dict()
+    elif route == ROUTE_PRESTRESSED_MODAL:
+        resolved = build_prestressed_modal_setup_from_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
+        setup, readback = (
+            render_prestressed_modal_setup(resolved.setup),
+            render_prestressed_modal_random_readback(),
+        )
+        template = "Static Structural"
+        assumptions = tuple(resolved.assumptions)
+        resolution = resolved.to_dict()
+    elif route == "thermal_static_chain":
+        resolved = build_thermal_static_chain_setup_from_case(
+            case.model_copy(update={"workflow": None}),
+            inventory,
+            element_size_mm=element_size_mm,
+            allow_model_default_material=allow_model_default_material,
+        )
+        setup, readback = (
+            render_thermal_static_chain_setup(resolved.setup),
+            render_thermal_static_chain_readback(resolved.setup),
+        )
+        template = "Steady-State Thermal -> Static Structural"
+        assumptions = tuple(resolved.assumptions)
+        resolution = resolved.to_dict()
+        resolved_obj = resolved
+    elif route == "static_fatigue":
+        resolved = build_fatigue_static_setup_from_case(
+            case.model_copy(update={"workflow": None}),
+            inventory,
+            element_size_mm=element_size_mm,
+        )
+        setup, readback = (
+            render_mechanical_static_fatigue_setup(resolved.setup),
+            render_mechanical_static_fatigue_readback(resolved.setup),
+        )
+        template = "Static Structural"
+        assumptions = tuple(resolved.assumptions)
+        resolution = resolved.to_dict()
+    elif route == "harmonic_response":
+        resolve_case = (
+            case.model_copy(update={"workflow": None})
+            if case.workflow is not None
+            else case
+        )
+        resolved = build_harmonic_response_setup_from_case(
+            resolve_case, inventory, element_size_mm=element_size_mm
+        )
+        setup, readback = (
+            render_harmonic_response_setup(resolved.setup),
+            render_harmonic_response_readback(),
+        )
+        template = "Harmonic Response"
+        assumptions = tuple(resolved.assumptions)
+        resolution = resolved.to_dict()
+    elif route == "transient_structural":
+        resolve_case = (
+            case.model_copy(update={"workflow": None})
+            if case.workflow is not None
+            else case
+        )
+        resolved = build_transient_structural_setup_from_case(
+            resolve_case, inventory, element_size_mm=element_size_mm
+        )
+        setup, readback = (
+            render_transient_structural_setup(resolved.setup),
+            render_transient_structural_readback(),
+        )
+        template = "Transient Structural"
+        assumptions = tuple(resolved.assumptions)
+        resolution = resolved.to_dict()
+    elif route == "static_topology_optimization":
+        resolved = build_topology_static_setup_from_case(
+            case.model_copy(update={"workflow": None}),
+            inventory,
+            element_size_mm=element_size_mm,
+        )
+        setup, readback = (
+            render_topology_static_setup(resolved.setup),
+            render_topology_static_readback(),
+        )
+        template = "Static Structural"
+        assumptions = tuple(resolved.assumptions)
+        resolution = {
+            "active_body_ids": list(resolved.active_body_ids),
+            "audits": [audit.to_dict() for audit in resolved.audits],
+            "assumptions": list(resolved.assumptions),
+            "setup": asdict(resolved.setup),
+        }
     else:  # pragma: no cover
         raise UnsupportedPipelineCase(route)
     return route, template, setup, readback, assumptions, resolution, resolved
@@ -712,6 +1133,14 @@ def run_case(
             timeout_s=timeout_s,
             setup_timeout_s=setup_timeout_s,
         )
+    elif route == "thermal_static_chain":
+        batch = run_thermal_static_chain(
+            run_dir,
+            geometry_file=bundle.model_path,
+            config=resolved_obj.setup,
+            timeout_s=timeout_s,
+            setup_timeout_s=setup_timeout_s,
+        )
     else:
         batch = run_workbench_mechanical_batch(
             run_dir,
@@ -754,6 +1183,27 @@ def run_case(
         else:
             transport_ok = False
             error = "results.json or results_after_update.json missing after reported success"
+    if transport_ok and route in (ROUTE_PRESTRESSED_MODAL, ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION):
+        modal_log = run_dir / "solve_out_modal.txt"
+        try:
+            frequencies = extract_modal_frequencies(
+                modal_log.read_text(encoding="utf-8", errors="replace")
+            )
+        except Exception as exc:
+            if route == ROUTE_PRESTRESSED_MODAL:
+                transport_ok = False
+                error = f"结果验证失败: 无法解析模态频率: {exc}"
+                metrics = {}
+        else:
+            if route == ROUTE_PRESTRESSED_MODAL and (
+                not frequencies
+                or any(not math.isfinite(float(f)) or float(f) <= 0.0 for f in frequencies)
+            ):
+                transport_ok = False
+                error = f"结果验证失败: 模态频率非法: {frequencies!r}"
+                metrics = {}
+            else:
+                metrics["modal_frequencies_hz"] = [float(f) for f in frequencies]
     if not transport_ok and error is None:
         details = []
         for name in ("mechanical_error.txt", "mechanical_readback_error.txt", "mech_status.txt", "FAILED"):

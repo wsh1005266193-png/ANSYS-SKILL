@@ -36,14 +36,18 @@ def test_srs_contract_maps_to_verified_shock_config() -> None:
     assert any("默认 0.02" in a for a in resolved.assumptions)
 
 
-def test_srs_rejects_material_override_and_requested_metrics() -> None:
+def test_srs_accepts_explicit_material_and_rejects_requested_metrics() -> None:
     case, inv = _fixture()
     props = StructuralProperties(
         youngs_modulus_Pa=70e9, poisson_ratio=0.33, density_kg_m3=2700.0
     )
     material = MaterialSpec(target="body:beam", grade="AL", properties=props)
-    with pytest.raises(UnsupportedModalShockScope, match="材料属性覆盖"):
-        build_modal_shock_setup_from_case(case.model_copy(update={"materials": [material]}), inv, element_size_mm=2.0)
+    resolved = build_modal_shock_setup_from_case(
+        case.model_copy(update={"materials": [material]}), inv, element_size_mm=2.0
+    )
+    assert resolved.setup.material is not None
+    assert resolved.setup.material.label == "AL"
+    assert resolved.setup.material.youngs_modulus_Pa == pytest.approx(70e9)
     with pytest.raises(UnsupportedModalShockScope, match="requested_metrics"):
         build_modal_shock_setup_from_case(
             case.model_copy(update={"requested_metrics": ["max_shock_stress"]}), inv, element_size_mm=2.0
