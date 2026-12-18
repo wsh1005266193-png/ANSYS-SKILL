@@ -2,6 +2,39 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [0.6.0] - 2026-12-18
+
+### Added
+
+- Declarative multi-stage `workflow` input (`WorkflowStep`: `id`, `kind`, `depends_on`) for a linear task chain. v0.6.0 planner (`planning/workflow.py`) accepts only `static_structural -> modal -> random_vibration` and explicitly rejects branches, non-linear dependencies, uncovered top-level inputs and unsupported fields (`thermal`, `coupling`, `shock`, `bolts`, moments, `requested_metrics`, multi-material / no explicit properties).
+- New route `static_prestressed_modal_random_vibration` in `plan` / `classify_case` / `run-case`; `plan` now reports `workflow_plan` with ordered steps. Existing single-family routes are unchanged when `workflow` is absent.
+- Resolver `planning/prestressed_modal_random_resolver.py`: reuses the verified static-loads and modal-random resolvers on filtered case copies, checks stage consistency (body, fixed faces, element size, E/nu/rho) and records workflow/assumption/audit data.
+- Mechanical generator `ansys/prestressed_modal_random.py`: inside the Random Vibration template project creates `AddStaticStructuralAnalysis()` and `AddModalAnalysis()`, links `InitialCondition.PreStressEnvironmentModalIC` (Static -> Modal) and `ModalEnvironmentPSDIC` (Modal -> Spectrum), applies gravity / multiple forces / pressures on Static, solves Static -> Modal -> RV, runs the 4x and 1x PSD linearity stages and writes extended readback evidence.
+- Live probe facts: `tests/integration/probe_chain_api.py` (analysis creation + both links succeed on v252) and `probe_chain_fixed_support.py` (a FixedSupport on prestressed Modal or Spectrum stays `UnderDefined`; Static FixedSupport is `FullyDefined` and a PSD BoundaryCondition referencing it is `FullyDefined`). The generator therefore puts constraints on Static only.
+- Benchmark `cases/_benchmarks/prestressed_rv_case/` (gravity -Y + 2 tip forces + 20 kPa pressure on a fixed cantilever; +Y base PSD 0.01 g^2/Hz from 20 to 20000 Hz). User-facing test copy and archived evidence live in `G:\测试文件\prestressed_rv_case\` and `G:\测试文件\结果\chain03\`; the full Workbench run is `G:\ansys_work\cae_auto\cases\prestressed_rv_case\chain03`.
+- Offline tests `tests/unit/test_prestressed_workflow.py` (9 tests) and integration driver `tests/integration/run_case_prestressed_rv_benchmark.py`. Full `tests/unit`: **2427 passed**, 2 pre-existing PyVista warnings.
+- Docs/template: `docs/WORKFLOW_CHAINS.md`, `templates/prestressed_modal_rv_case.yaml`; updated `SKILL.md`, `README.md`, `docs/USER_INPUT_GUIDE.md`, `docs/ANSYS_AUTO_SIMULATION_PLAN.md`, and `templates/user_case_full_template.yaml`.
+
+### Live benchmark evidence (chain03, 2026-12-18, tool_version 0.6.0)
+
+- `run_case` status `succeeded`, `transport_ok=true`, `manifest_verified=true`; Static, Modal and Spectrum analyses all `Solved` both before readback and after Workbench `Update`.
+- Static stage matches the standalone static-loads benchmark exactly: max total deformation `9.25206439764284e-05 m`, max equivalent stress `95671233.86073157 Pa`, reaction total `100.17512902672544 N`.
+- Solver log `solve_out_modal.txt` contains `PERTURB: Enabling perturbation analysis with prestressed modal solution.` and `PRESTRESS EFFECTS INCLUDED IF AVAILABLE . . . .YES`. Modal frequencies (Hz): `723.7116231041, 1761.769919560, 4239.853195336, 4532.134380473, 8653.053780371, 9433.730068715` — small shifts vs the un-prestressed default-material reference in `reports/G3_shock_feasibility.md` (723.7238, 1761.8009, 4240.1017, 4531.8362, 8653.0656, 9433.7848).
+- Random vibration 1σ: directional deformation max `4.826564691029489e-06 m`, equivalent stress max `5390301.5 Pa`; with 4x PSD scale: `9.653129382058978e-06 m` / `10780603.0 Pa` (2.000x RMS, consistent with the existing linearity check).
+- Readback after `Update` confirms links persist: Modal's `InitialCondition` = `Pre-Stress (Static Structural)` (type Static), Spectrum's `InitialCondition` = `Modal (Modal)` (type Modal), PSD `FullyDefined`.
+- Earlier successful run `chain02` (started before the `__version__` bump, hence manifest tool_version 0.5.0) produced identical numbers; `chain03` under version 0.6.0 is the canonical run.
+
+### Known limitations
+
+- v0.6.0 only routes the single linear chain `static_structural -> modal -> random_vibration`. `static→modal→SRS`, thermal couplings, random+shock, static+PSD, general DAGs and parallel branches are still rejected by `plan`.
+- Chain scope inherits the narrow prototypes: one material with explicit E/nu/rho, one active body, one fixed support, only force/pressure/gravity static loads, positive X/Y/Z base PSD with strictly positive ordinates. Bolts/thermal/shock/requested_metrics/moment are rejected explicitly.
+- Fixed support lives on Static only (v252 behavior); damping remains the template default 1% (not parameterised), modal basis 6 modes, mesh default 2.0 mm (`--element-size-mm` can change it). Multi-body/contact assemblies (e.g. separate cavity + cover bodies) are not covered yet.
+- The failed first live run `chain01` is retained as evidence: a FixedSupport added to the prestressed Modal stayed `UnderDefined`; `chain02`/`chain03` are the fixed implementation.
+
+### Unchanged
+
+- All v0.5.0 single-family routes, mesh commands, geometry optimisation, manifest/hash flows and scope gates; 2418 prior unit tests still pass.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

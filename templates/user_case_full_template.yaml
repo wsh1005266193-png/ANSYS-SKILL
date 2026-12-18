@@ -79,6 +79,17 @@ shock:
 
 requested_metrics: []               # leave empty until result-metric routing is implemented
 
+# Optional v0.6.0 multi-stage chain (see templates/prestressed_modal_rv_case.yaml).
+# Only the linear chain static_structural -> modal -> random_vibration is routed:
+#   - static_structural uses loads/gravity + supports above;
+#   - modal is prestressed by the Static solution (PreStressEnvironmentModalIC);
+#   - random_vibration uses the random_vibration block above.
+# Without `workflow`, the legacy single-family rules apply unchanged.
+# workflow:
+#   - {id: prestress, kind: static_structural}
+#   - {id: modal_prestressed, kind: modal, depends_on: [prestress]}
+#   - {id: base_rv, kind: random_vibration, depends_on: [modal_prestressed]}
+
 # Stable selectors. Prefer explicit IDs from `inventory` output.
 # The aliases are placeholders; replace with real IDs/names/targets.
 selection_rules:

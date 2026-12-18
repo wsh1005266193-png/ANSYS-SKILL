@@ -22,6 +22,8 @@ from cae_auto.ansys import (
     render_thermal_structural_readback,
     render_thermal_structural_setup,
     render_thermal_setup_with_override,
+    render_prestressed_modal_random_readback,
+    render_prestressed_modal_random_setup,
     render_modal_random_readback,
     render_modal_random_setup,
     render_modal_shock_readback,
@@ -35,12 +37,15 @@ from cae_auto.ansys import (
 from cae_auto.contract import load_case_file
 from cae_auto.contract.models import CaseSpec
 from cae_auto.planning import (
+    ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION,
     build_modal_random_setup_from_case,
     build_modal_shock_setup_from_case,
     build_coupled_thermal_structural_from_case,
     build_multimaterial_static_setup_from_case,
+    build_prestressed_modal_random_setup_from_case,
     build_static_loads_setup_from_case,
     build_thermal_setup_from_case,
+    plan_workflow,
 )
 from cae_auto.run_manifest import (
     begin_stage,
@@ -68,41 +73,55 @@ def preview_case(case_path: str | Path, *, inventory_path: str | Path | None = N
     case = bundle.case
     inv_path = Path(inventory_path) if inventory_path else bundle.source_path.parent / "observed_inventory.json"
     families: list[str] = []
-    if case.thermal is not None:
-        families.append("steady_thermal")
-    if case.loads or case.gravity is not None:
-        families.append("static")
-    if case.random_vibration is not None:
-        families.append("random_vibration")
-    if case.shock is not None:
-        families.append(f"shock_{getattr(case.shock, 'kind', 'unknown')}")
+    blockers: list[str] = []
+    workflow_dict: dict[str, Any] | None = None
+    workflow_error: str | None = None
+    if case.workflow is not None:
+        try:
+            workflow_plan = plan_workflow(case)
+            families = [step.kind for step in workflow_plan.steps]
+            workflow_dict = workflow_plan.to_dict()
+        except Exception as exc:
+            workflow_error = str(exc)
+            families = [step.kind for step in case.workflow]
+    else:
+        if case.thermal is not None:
+            families.append("steady_thermal")
+        if case.loads or case.gravity is not None:
+            families.append("static")
+        if case.random_vibration is not None:
+            families.append("random_vibration")
+        if case.shock is not None:
+            families.append(f"shock_{getattr(case.shock, 'kind', 'unknown')}")
     if case.bolts:
         families.append("bolt_connections")
-    blockers: list[str] = []
     if not bundle.model_path.is_file():
         blockers.append(f"model file missing: {bundle.model_path}")
     if not inv_path.is_file():
         blockers.append(f"inventory missing: {inv_path}; run `inventory` first")
+    if workflow_error is not None:
+        blockers.append(f"workflow: {workflow_error}")
     if case.bolts:
         blockers.append("bolts.position_mm/axis -> hole/face stable mapping not integrated")
-    if len(families) > 1 and not (len(families) == 2 and families[0] in ("steady_thermal", "static") and "bolt_connections" in families):
-        if any(f.startswith("steady_thermal") for f in families) and "static" in families:
-            blockers.append("thermal + static coupled prototype exists but is not exposed through the unified case DAG")
-        elif len([f for f in families if f != "bolt_connections"]) > 1:
-            blockers.append("multi-physics analysis families are not one-shot composable yet")
-    if case.thermal is not None and len(case.thermal.sources) != 1:
-        blockers.append("steady_thermal resolver currently accepts exactly one heat source")
-    if case.shock is not None and getattr(case.shock, "kind", None) != "srs":
-        blockers.append("only shock.kind='srs' is routed in run_case; time_history/PSD shock unsupported")
-    if case.shock is not None and getattr(case.shock, "direction", None) not in ("X", "Y", "Z"):
-        blockers.append("SRS prototype accepts only positive global axes X/Y/Z")
-    if case.random_vibration is not None:
-        if case.random_vibration.direction not in ("X", "Y", "Z"):
-            blockers.append("random-vibration prototype accepts only positive global axes X/Y/Z")
-        if case.random_vibration.damping_ratio is not None:
-            blockers.append("random-vibration damping is fixed by template default (1%); explicit damping_ratio rejected")
-    if len(case.materials) > 1 and ("thermal" in families or "random_vibration" in families or any(f.startswith("shock") for f in families)):
-        blockers.append("multi-material routed static only; multi-material thermal/dynamic not verified")
+    if case.workflow is None:
+        if len(families) > 1 and not (len(families) == 2 and families[0] in ("steady_thermal", "static") and "bolt_connections" in families):
+            if any(f.startswith("steady_thermal") for f in families) and "static" in families:
+                blockers.append("thermal + static coupled prototype exists but is not exposed through the unified case DAG")
+            elif len([f for f in families if f != "bolt_connections"]) > 1:
+                blockers.append("multi-physics analysis families are not one-shot composable yet")
+        if case.thermal is not None and len(case.thermal.sources) != 1:
+            blockers.append("steady_thermal resolver currently accepts exactly one heat source")
+        if case.shock is not None and getattr(case.shock, "kind", None) != "srs":
+            blockers.append("only shock.kind='srs' is routed in run_case; time_history/PSD shock unsupported")
+        if case.shock is not None and getattr(case.shock, "direction", None) not in ("X", "Y", "Z"):
+            blockers.append("SRS prototype accepts only positive global axes X/Y/Z")
+        if case.random_vibration is not None:
+            if case.random_vibration.direction not in ("X", "Y", "Z"):
+                blockers.append("random-vibration prototype accepts only positive global axes X/Y/Z")
+            if case.random_vibration.damping_ratio is not None:
+                blockers.append("random-vibration damping is fixed by template default (1%); explicit damping_ratio rejected")
+        if len(case.materials) > 1 and ("thermal" in families or "random_vibration" in families or any(f.startswith("shock") for f in families)):
+            blockers.append("multi-material routed static only; multi-material thermal/dynamic not verified")
     if case.requested_metrics:
         blockers.append("requested_metrics is non-empty but no resolver consumes it; leave empty for now")
     rules = set(case.selection_rules)
@@ -145,6 +164,7 @@ def preview_case(case_path: str | Path, *, inventory_path: str | Path | None = N
         "one_shot_supported": one_shot,
         "route_error": route_error,
         "blockers": blockers,
+        "workflow_plan": workflow_dict,
     }
 
 
@@ -169,6 +189,11 @@ class PipelineOutcome:
 
 def classify_case(case: CaseSpec) -> str:
     """Choose one verified route or reject mixed/unimplemented scopes explicitly."""
+    if case.workflow is not None:
+        try:
+            return plan_workflow(case).route
+        except ValueError as exc:
+            raise UnsupportedPipelineCase(f"workflow 不受支持: {exc}") from exc
     if case.bolts:
         raise UnsupportedPipelineCase(
             "螺栓连接已有显式面 ID 的原型，但 bolts 位置→孔面映射尚未接入统一流水线"
@@ -293,6 +318,34 @@ def _summarize_metrics(route: str, raw: dict[str, Any], after: dict[str, Any] | 
             "thermal_state": readback.get("thermal_analysis_state"),
             "structural_state": readback.get("structural_analysis_state"),
         }
+    if route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION:
+        return {
+            "static_total_deformation_max_m": _parse_first_number(
+                raw.get("static_total_deformation_maximum")
+            ),
+            "static_equivalent_stress_max_Pa": _parse_first_number(
+                raw.get("static_equivalent_stress_maximum")
+            ),
+            "static_reaction_total_N": _parse_first_number(
+                raw.get("static_reaction_total")
+            ),
+            "random_1sigma_directional_deformation_m": _parse_first_number(
+                raw.get("baseline_rv_directional_deformation_maximum")
+            ),
+            "random_1sigma_equivalent_stress_Pa": _parse_first_number(
+                raw.get("baseline_rv_equivalent_stress_maximum")
+            ),
+            "scaled_4x_directional_deformation_m": _parse_first_number(
+                raw.get("scaled_rv_directional_deformation_maximum")
+            ),
+            "scaled_4x_equivalent_stress_Pa": _parse_first_number(
+                raw.get("scaled_rv_equivalent_stress_maximum")
+            ),
+            "material_mode": raw.get("material_mode"),
+            "static_state": raw.get("final_static_state"),
+            "modal_state": raw.get("final_modal_state"),
+            "random_vibration_state": raw.get("final_rv_state"),
+        }
     raise UnsupportedPipelineCase(f"no metric summary for route {route!r}")
 
 
@@ -372,6 +425,17 @@ def _prepare_route(
         template = "Modal+ResponseSpectrum"
         assumptions = tuple(resolved.assumptions)
         resolution = {"active_body_ids": list(resolved.active_body_ids), "audits": [a.to_dict() for a in resolved.audits]}
+    elif route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION:
+        resolved = build_prestressed_modal_random_setup_from_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
+        setup, readback = (
+            render_prestressed_modal_random_setup(resolved.setup),
+            render_prestressed_modal_random_readback(),
+        )
+        template = "Random Vibration"
+        assumptions = tuple(resolved.assumptions)
+        resolution = resolved.to_dict()
     else:  # pragma: no cover
         raise UnsupportedPipelineCase(route)
     return route, template, setup, readback, assumptions, resolution, resolved
@@ -505,6 +569,9 @@ def run_case(
         "workbench_stderr.log",
         "solve_out_modal.txt",
         "solve_out_rs.txt",
+        "solve_out_static.txt",
+        "solve_out_rv_scaled.txt",
+        "solve_out_rv_baseline.txt",
         "workbench_link.txt",
         "workbench_modal_system.txt",
         "mech_log.txt",

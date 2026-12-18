@@ -103,6 +103,8 @@ def _unsupported_fields(case: CaseSpec) -> list[str]:
         unsupported.append("thermal")
     if case.bolts:
         unsupported.append(f"bolts({len(case.bolts)})")
+    if case.workflow is not None:
+        unsupported.append("workflow(请走预应力链路 resolver)")
     if rv.damping_ratio is not None:
         unsupported.append(
             f"random_vibration.damping_ratio={rv.damping_ratio!r}"

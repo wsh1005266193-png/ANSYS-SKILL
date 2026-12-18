@@ -58,6 +58,11 @@ from .modal_shock import (
     render_modal_shock_setup,
     run_modal_shock_linked,
 )
+from .prestressed_modal_random import (
+    PrestressedModalRandomSetup,
+    render_prestressed_modal_random_readback,
+    render_prestressed_modal_random_setup,
+)
 from .thermal_structural import (
     ThermalStructuralSetup,
     bar_free_expansion_1d,
@@ -116,6 +121,9 @@ __all__ = [
     "render_modal_shock_readback",
     "render_modal_shock_setup",
     "run_modal_shock_linked",
+    "PrestressedModalRandomSetup",
+    "render_prestressed_modal_random_readback",
+    "render_prestressed_modal_random_setup",
     "ThermalStructuralSetup",
     "bar_free_expansion_1d",
     "relative_error",

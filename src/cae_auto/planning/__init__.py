@@ -21,6 +21,19 @@ from .modal_shock_resolver import (
     UnsupportedModalShockScope,
     build_modal_shock_setup_from_case,
 )
+from .prestressed_modal_random_resolver import (
+    PrestressedModalRandomMappingError,
+    ResolvedPrestressedModalRandomCase,
+    UnsupportedPrestressedChainScope,
+    build_prestressed_modal_random_setup_from_case,
+)
+from .workflow import (
+    ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION,
+    SUPPORTED_ROUTES,
+    UnsupportedWorkflow,
+    WorkflowPlan,
+    plan_workflow,
+)
 from .multimaterial_resolver import (
     BodyMaterialConflictError,
     InvalidMaterialPropertyValue,
@@ -95,6 +108,15 @@ __all__ = [
     "ResolvedModalShockCase",
     "UnsupportedModalShockScope",
     "build_modal_shock_setup_from_case",
+    "PrestressedModalRandomMappingError",
+    "ResolvedPrestressedModalRandomCase",
+    "UnsupportedPrestressedChainScope",
+    "build_prestressed_modal_random_setup_from_case",
+    "ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION",
+    "SUPPORTED_ROUTES",
+    "UnsupportedWorkflow",
+    "WorkflowPlan",
+    "plan_workflow",
     "MissingThermalInventoryData",
     "MissingThermalSpec",
     "ResolvedThermalCase",

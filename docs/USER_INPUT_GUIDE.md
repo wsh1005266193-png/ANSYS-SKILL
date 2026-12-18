@@ -2,7 +2,7 @@
 
 ## 当前可以一键运行的范围
 
-`python -m cae_auto.cli run-case` 目前接受“单一分析族”输入：
+`python -m cae_auto.cli run-case` 目前接受“单一分析族”输入，或 v0.6.0 的 `workflow` 单链：
 
 | 输入组合 | 路由 | 依赖/边界 |
 |---|---|---|
@@ -12,8 +12,11 @@
 | random_vibration + 单材料 + 单 fixed | `random_vibration` | 正 X/Y/Z PSD；默认 1% 阻尼、6 阶；`damping_ratio` 非空拒绝 |
 | shock.kind=srs + 单 fixed | `response_spectrum_srs` | 正 X/Y/Z、单活动体、默认材料；显式材料属性拒绝 |
 | thermal（单面总热流）+ `coupling: thermal_structural_one_way` | `thermal_structural_one_way` | 单活动体、无机械载荷/重力/对流、默认材料需显式允许；输出热膨胀应力/位移 |
+| `workflow: static_structural → modal → random_vibration`（另加 `loads/gravity` 与 `random_vibration`） | `static_prestressed_modal_random_vibration` | 单链、单材料显式 E/ν/ρ、单活动体、单 fixed；仅 force/pressure/gravity；固定约束只加在 Static；不接 bolts/thermal/shock(SRS/时程/PSD)/requested_metrics |
 
 **不能自动一次运行**：带机械载荷/重力的热-静力组合、热+PSD、静力+PSD、随机+冲击、螺栓孔位映射等；`classify_case` 会显式拒绝，`plan` 会列出 blockers。无机械载荷的 `thermal_structural_one_way` 已可统一调度；更一般组合仍需 DAG。
+
+**多任务块链（v0.6.0）**：目前只接通一条线性链 `static_structural → modal → random_vibration`（`workflow` 字段声明；缺省假设：模态 6 阶、模板默认阻尼 1%、PSD 4×→1× 线性度标定、网格 2.0 mm 可经 CLI 改）。详细语法、物理语义、扩展方式与“工况描述→输入拟定”规则见 `docs/WORKFLOW_CHAINS.md`，模板见 `templates/prestressed_modal_rv_case.yaml`；真实测试文件在 `G:\测试文件\prestressed_rv_case\`。
 
 ## 建议用户交付的最小输入包
 

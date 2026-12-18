@@ -323,6 +323,34 @@ ShockSpec = Annotated[
 ]
 
 
+class WorkflowStep(StrictModel):
+    """One declarative task block in a multi-stage analysis workflow.
+
+    ``depends_on`` only names upstream blocks; the v0.6.0 planner accepts a
+    single linear chain and expands each edge into an explicit solver link
+    (for example: static prestress -> modal -> random vibration). Unknown
+    combinations are rejected by the planner instead of silently ignored.
+    """
+
+    id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_\-]{0,31}$")
+    kind: Literal[
+        "static_structural",
+        "modal",
+        "random_vibration",
+        "response_spectrum_srs",
+    ]
+    depends_on: list[str] = Field(default_factory=list)
+
+    @field_validator("depends_on")
+    @classmethod
+    def validate_depends_on(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise ValueError("workflow.depends_on 不能重复")
+        if any(len(item) == 0 for item in value):
+            raise ValueError("workflow.depends_on 不能包含空字符串")
+        return value
+
+
 class CaseSpec(StrictModel):
     schema_version: Literal["1.0"] = "1.0"
     case_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
@@ -337,6 +365,7 @@ class CaseSpec(StrictModel):
     random_vibration: RandomVibrationSpec | None = None
     shock: ShockSpec | None = None
     coupling: Literal["thermal_structural_one_way"] | None = None
+    workflow: list[WorkflowStep] | None = None
     requested_metrics: list[str] = Field(default_factory=list)
     selection_rules: dict[Selector, SelectionRule] = Field(default_factory=dict)
 
@@ -347,4 +376,36 @@ class CaseSpec(StrictModel):
             raise ValueError("bolts.id 不能重复")
         if any(math.isnan(p.diameter_mm or 1.0) for p in self.bolts):
             raise ValueError("bolt.diameter_mm 不能为 NaN")
+        return self
+
+    @model_validator(mode="after")
+    def validate_workflow_graph(self) -> "CaseSpec":
+        steps = self.workflow
+        if steps is None:
+            return self
+        if len(steps) < 2:
+            raise ValueError(
+                "workflow 至少需要 2 个步骤；单步分析请直接使用顶层单族字段"
+            )
+        ids = [step.id for step in steps]
+        if len(ids) != len(set(ids)):
+            raise ValueError("workflow.id 不能重复")
+        known = set(ids)
+        for step in steps:
+            if step.id in step.depends_on:
+                raise ValueError(f"workflow 步骤 {step.id!r} 不能依赖自身")
+            unknown = [dep for dep in step.depends_on if dep not in known]
+            if unknown:
+                raise ValueError(
+                    f"workflow 步骤 {step.id!r} 依赖未知步骤 {unknown!r}"
+                )
+        remaining = {step.id: set(step.depends_on) for step in steps}
+        while remaining:
+            ready = [sid for sid, deps in remaining.items() if not deps]
+            if not ready:
+                raise ValueError("workflow 存在循环依赖")
+            for sid in ready:
+                del remaining[sid]
+            for deps in remaining.values():
+                deps.difference_update(ready)
         return self

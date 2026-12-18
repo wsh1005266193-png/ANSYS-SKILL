@@ -1,0 +1,72 @@
+# v0.6.0 多任务块链模板：Static Structural → 预应力 Modal → 基础随机振动
+#
+# 运行（在 ANSYS-SKILL 仓库根目录，使用仓库 .venv）：
+#   $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
+#   # 用 inventory 得到的真实 face ID 填 selection_rules 后：
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
+#
+# 本模板只描述 v0.6.0 已接通的那一条链。组合件（腔体+盖板等）当前仍要求：
+#   - 单材料 + 单活动体（或导入模型里已由 CAD/默认接触处理好的单一有效体）；
+#   - 一个 fixed 约束条目；固定约束只施加在 Static Structural，并通过预应力链传给 Modal；
+#   - 显式材料 E / nu / rho；不接 bolts、thermal、shock(SRS/时程/PSD) 或 requested_metrics。
+# 缺省条件（工具自动记录为假设，不隐藏）：模态 6 阶、模板默认阻尼 1%、
+# PSD 幅值先 4× 线性度标定再恢复 1×、默认网格 2.0 mm（可用 run-case --element-size-mm 修改）。
+schema_version: "1.0"
+case_id: PRESTRESSED_RV_CASE
+title: "Describe the part and the static prestress + base PSD condition"
+model:
+  file: input/model.step
+  units: mm
+materials:
+  - target: "body:all"
+    grade: "ADC12"
+    properties:
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+supports:
+  - type: fixed
+    target: "face:F_fixed"
+gravity:
+  direction: [0.0, -1.0, 0.0]
+  acceleration_m_s2: 9.80665
+loads:
+  - type: force
+    target: "face:F_load"
+    vector_N: [0.0, 0.0, -100.0]
+  # - type: pressure
+  #   target: "face:F_pressure"
+  #   value_Pa: 20000.0
+random_vibration:
+  direction: Y
+  reference: base
+  psd:
+    - {frequency_Hz: 20.0, psd_g2_Hz: 0.01}
+    - {frequency_Hz: 20000.0, psd_g2_Hz: 0.01}
+workflow:
+  - id: prestress
+    kind: static_structural
+  - id: modal_prestressed
+    kind: modal
+    depends_on: [prestress]
+  - id: base_rv
+    kind: random_vibration
+    depends_on: [modal_prestressed]
+selection_rules:
+  "body:all":
+    mode: body_ids
+    ids: [1]
+  "face:F_fixed":
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: X
+    side: min
+    tolerance_raw: 1.0e-6
+  "face:F_load":
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: X
+    side: max
+    tolerance_raw: 1.0e-6
