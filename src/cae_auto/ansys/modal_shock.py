@@ -218,6 +218,35 @@ def state_of(obj, attr="ObjectState"):
         return "?"
 
 
+_LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
+
+
+def parse_length_mm(raw):
+    try:
+        text = unicode(raw)
+    except Exception:
+        text = str(raw)
+    match = _LENGTH_RE.match(text)
+    if not match:
+        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
+    value = float(match.group(1))
+    if value != value or value == float("inf") or value == float("-inf"):
+        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
+    unit = (match.group(2) or "mm").strip().lower()
+    factors = {
+        "m": 1000.0,
+        "mm": 1.0,
+        "cm": 10.0,
+        "um": 0.001,
+        "micron": 0.001,
+        "in": 25.4,
+        "ft": 304.8,
+    }
+    if unit not in factors:
+        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
+    return value * factors[unit]
+
+
 def write_text(path, text):
     fh = open(path, "wb")
     try:
@@ -695,11 +724,26 @@ def set_rs_acceleration(rs, fixed):
 
 def configure_mesh():
     mesh = model.Mesh
+    # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
+    # ElementSize; disable adaptive sizing before assigning ElementSize last.
+    mesh.UseAdaptiveSizing = False
     mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
     DATA["mesh"] = mesh
     result = mesh.GenerateMesh()
     RES["mesh_generate_return"] = clean(result) if result is not None else "None"
-    RES["mesh_element_size_mm"] = str(float(ELEMENT_SIZE_MM))
+    adaptive = mesh.UseAdaptiveSizing
+    if adaptive is not False:
+        raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
+    raw = mesh.ElementSize
+    requested = float(ELEMENT_SIZE_MM)
+    actual = parse_length_mm(raw)
+    if abs(actual - requested) > max(1e-9, 1e-6 * abs(requested)):
+        raise Exception("mesh.ElementSize readback mismatch: requested %r mm got %r mm (raw=%r)" % (
+            requested, actual, raw))
+    RES["mesh_element_size_mm"] = actual
+    RES["mesh_element_size_requested_mm"] = requested
+    RES["mesh_element_size_readback"] = clean(raw)
+    RES["mesh_use_adaptive_sizing_readback"] = clean(adaptive)
     info = {}
     for name in ("NumberOfNodes", "NumberOfElements", "NodeCount", "ElementCount"):
         try:
@@ -781,6 +825,7 @@ def read_results(prefix):
         if obj is None:
             raise Exception("EquivalentStressRS result object not found after solve")
         require_solved(obj, prefix + " EquivalentStressRS")
+        RES["equivalent_stress_type"] = kind_of(obj)
         RES[prefix + "_rs_equivalent_stress_maximum"] = clean(obj.Maximum)
         RES[prefix + "_rs_equivalent_stress_minimum"] = clean(obj.Minimum)
         RES[prefix + "_rs_equivalent_stress_state"] = state_of(obj)
@@ -1229,6 +1274,8 @@ def main():
     log("[..] readback script sent, chars=%d" % len(readback_code))
     got = wait_for(os.path.join(ROUND_DIR, "results_after_update.json"), SETUP_TIMEOUT_S)
     log("readback file present=%r" % (got,))
+    if not got:
+        raise RuntimeError("readback results_after_update.json not written within SETUP_TIMEOUT_S")
     model.Exit()
     log("[OK] readback sent and model exited")
     Save(FilePath=PROJ, Overwrite=True)
@@ -1289,7 +1336,7 @@ def run_modal_shock_linked(
     config: ModalShockSetup,
     timeout_s: int = 2400,
     setup_timeout_s: int = 1200,
-    lease_timeout_s: float = 3600.0,
+    lease_timeout_s: float | None = None,
     version: str = "252",
 ) -> WorkbenchBatchResult:
     """Run linked Modal -> Response Spectrum under the shared ``SolverLease``.
@@ -1337,7 +1384,15 @@ def run_modal_shock_linked(
     exe = workbench_executable(version)
     started = time.monotonic()
     timed_out = False
-    with SolverLease(f"cae_auto:{run_dir.name}", timeout_s=lease_timeout_s):
+    deadline = started + float(timeout_s)
+    lease_budget = float(timeout_s) if lease_timeout_s is None else float(lease_timeout_s)
+    with SolverLease(
+        f"cae_auto:{run_dir.name}",
+        timeout_s=max(0.0, min(lease_budget, deadline - time.monotonic())),
+    ):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            raise TimeoutError("timeout budget exhausted while waiting for solver lease")
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
             proc = subprocess.Popen(
                 [str(exe), "-B", "-R", str(run_dir / "journal.wbjn")],
@@ -1347,7 +1402,7 @@ def run_modal_shock_linked(
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             try:
-                returncode = proc.wait(timeout=timeout_s)
+                returncode = proc.wait(timeout=remaining)
             except subprocess.TimeoutExpired:
                 timed_out = True
                 subprocess.run(
@@ -1356,7 +1411,16 @@ def run_modal_shock_linked(
                     stderr=subprocess.DEVNULL,
                     check=False,
                 )
-                returncode = proc.wait(timeout=30)
+                try:
+                    returncode = proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        returncode = proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired as exc:
+                        raise RuntimeError(
+                            f"RunWB2 pid={proc.pid} did not exit after taskkill/kill"
+                        ) from exc
     log_path = run_dir / "journal_log.txt"
     journal_log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
     return WorkbenchBatchResult(

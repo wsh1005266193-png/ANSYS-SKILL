@@ -208,6 +208,7 @@ _TEMPLATE = r'''"""CAE-AUTO generated Mechanical static setup with gravity/press
 import json
 import math
 import os
+import re
 import time
 import traceback
 
@@ -294,6 +295,58 @@ def select_analysis(model):
     if len(analyses) != 1:
         raise RuntimeError("expected exactly one analysis, got %d" % len(analyses))
     return analyses[0]
+
+
+_LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
+
+
+def parse_length_mm(raw):
+    try:
+        text = unicode(raw)
+    except Exception:
+        text = str(raw)
+    match = _LENGTH_RE.match(text)
+    if not match:
+        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
+    value = float(match.group(1))
+    if value != value or value == float("inf") or value == float("-inf"):
+        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
+    unit = (match.group(2) or "mm").strip().lower()
+    factors = {
+        "m": 1000.0,
+        "mm": 1.0,
+        "cm": 10.0,
+        "um": 0.001,
+        "micron": 0.001,
+        "in": 25.4,
+        "ft": 304.8,
+    }
+    if unit not in factors:
+        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
+    return value * factors[unit]
+
+
+def apply_mesh(mesh):
+    # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
+    # ElementSize; disable adaptive sizing before assigning ElementSize last.
+    mesh.UseAdaptiveSizing = False
+    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
+    mesh.GenerateMesh()
+    adaptive = mesh.UseAdaptiveSizing
+    if adaptive is not False:
+        raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
+    raw = mesh.ElementSize
+    requested = float(ELEMENT_SIZE_MM)
+    actual = parse_length_mm(raw)
+    if abs(actual - requested) > max(1e-9, 1e-6 * abs(requested)):
+        raise Exception("mesh.ElementSize readback mismatch: requested %r mm got %r mm (raw=%r)" % (
+            requested, actual, raw))
+    return {
+        "mesh_element_size_mm": actual,
+        "mesh_element_size_requested_mm": requested,
+        "mesh_element_size_readback": to_text(raw),
+        "mesh_use_adaptive_sizing_readback": to_text(adaptive),
+    }
 
 
 def apply_material_override(model, bodies):
@@ -479,8 +532,7 @@ def main():
     pressure_records = apply_pressure_loads(analysis, selection_enum)
 
     mesh = model.Mesh
-    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
-    mesh.GenerateMesh()
+    mesh_info = apply_mesh(mesh)
 
     solution = analysis.Solution
     deformation = solution.AddTotalDeformation()
@@ -502,6 +554,10 @@ def main():
         "suppressed_body_indices": suppressed,
         "fixed_face_ids": list(FIXED_FACE_IDS),
         "element_size_mm": ELEMENT_SIZE_MM,
+        "mesh_element_size_mm": mesh_info["mesh_element_size_mm"],
+        "mesh_element_size_requested_mm": mesh_info["mesh_element_size_requested_mm"],
+        "mesh_element_size_readback": mesh_info["mesh_element_size_readback"],
+        "mesh_use_adaptive_sizing_readback": mesh_info["mesh_use_adaptive_sizing_readback"],
         "gravity_enabled": bool(GRAVITY_ENABLED),
         "gravity": gravity_record,
         "force_load_count": len(force_records),

@@ -202,6 +202,16 @@ def test_gravity_only_script_is_ascii_compilable_and_embeds_negated_components()
     assert "apply_pressure_loads" in script
     # Module-scope status regression carried over from the verified generator.
     assert 'try:\n    main()\n    status = "OK"\nexcept Exception as exc:' in script
+    # v252 adaptive sizing must be disabled before the explicit global size and
+    # the post-mesh readback must verify the requested size in mm.
+    assert script.index("mesh.UseAdaptiveSizing = False") < script.index(
+        'mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")'
+    )
+    assert "def parse_length_mm(raw):" in script
+    assert "mesh.ElementSize readback mismatch" in script
+    assert "mesh_use_adaptive_sizing_readback" in script
+    assert "mesh_element_size_requested_mm" in script
+    assert "mesh_element_size_readback" in script
 
 
 def test_combined_script_embeds_all_loads_and_material_override() -> None:

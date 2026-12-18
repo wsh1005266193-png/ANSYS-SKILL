@@ -1,1 +1,227 @@
-{"active_units": {"Force": "N", "Length": "m", "Stress": "Pa"}, "bodies": [{"face_count": 6, "faces": [{"area_raw": 100.0, "centroid_raw": [0.0, 5.0, 5.0], "id": 26}, {"area_raw": 100.0, "centroid_raw": [40.0, 5.0, 5.0], "id": 27}, {"area_raw": 400.0, "centroid_raw": [20.0, 0.0, 5.0], "id": 28}, {"area_raw": 400.0, "centroid_raw": [20.0, 10.0, 5.0], "id": 29}, {"area_raw": 400.0, "centroid_raw": [20.0, 5.0, 0.0], "id": 30}, {"area_raw": 400.0, "centroid_raw": [20.0, 5.0, 10.0], "id": 31}], "index": 0, "mass": "0.031399999998691662 [kg]", "name": "Open CASCADE STEP translator 7.8 1.1|Solid", "suppressed": false, "vertex_count": 8, "vertices_raw": [[0.0, 0.0, 0.0], [0.0, 0.0, 10.0], [0.0, 10.0, 10.0], [0.0, 10.0, 0.0], [40.0, 0.0, 0.0], [40.0, 0.0, 10.0], [40.0, 10.0, 0.0], [40.0, 10.0, 10.0]], "volume_raw": 3999.9999998333333}, {"face_count": 6, "faces": [{"area_raw": 100.0, "centroid_raw": [40.0, 5.0, 5.0], "id": 53}, {"area_raw": 100.0, "centroid_raw": [100.0, 5.0, 5.0], "id": 54}, {"area_raw": 600.0, "centroid_raw": [70.0, 0.0, 5.0], "id": 55}, {"area_raw": 600.0, "centroid_raw": [70.0, 10.0, 5.0], "id": 56}, {"area_raw": 600.0, "centroid_raw": [70.0, 5.0, 0.0], "id": 57}, {"area_raw": 600.0, "centroid_raw": [70.0, 5.0, 10.0], "id": 58}], "index": 1, "mass": "0.047099999989533327 [kg]", "name": "Open CASCADE STEP translator 7.8 1.2|Solid", "suppressed": false, "vertex_count": 8, "vertices_raw": [[40.0, 0.0, 0.0], [40.0, 0.0, 10.0], [40.0, 10.0, 10.0], [40.0, 10.0, 0.0], [100.0, 0.0, 0.0], [100.0, 0.0, 10.0], [100.0, 10.0, 0.0], [100.0, 10.0, 10.0]], "volume_raw": 5999.9999986666662}], "body_count": 2, "raw_coordinate_note": "vertices/centroids/areas/volume are raw geometry-interface numbers; infer CAD unit before mapping selectors", "schema_version": "1.0"}
+{
+  "active_units": {
+    "Force": "N",
+    "Length": "m",
+    "Stress": "Pa"
+  },
+  "bodies": [
+    {
+      "face_count": 6,
+      "faces": [
+        {
+          "area_raw": 100.0,
+          "centroid_raw": [
+            0.0,
+            5.0,
+            5.0
+          ],
+          "id": 26
+        },
+        {
+          "area_raw": 100.0,
+          "centroid_raw": [
+            40.0,
+            5.0,
+            5.0
+          ],
+          "id": 27
+        },
+        {
+          "area_raw": 400.0,
+          "centroid_raw": [
+            20.0,
+            0.0,
+            5.0
+          ],
+          "id": 28
+        },
+        {
+          "area_raw": 400.0,
+          "centroid_raw": [
+            20.0,
+            10.0,
+            5.0
+          ],
+          "id": 29
+        },
+        {
+          "area_raw": 400.0,
+          "centroid_raw": [
+            20.0,
+            5.0,
+            0.0
+          ],
+          "id": 30
+        },
+        {
+          "area_raw": 400.0,
+          "centroid_raw": [
+            20.0,
+            5.0,
+            10.0
+          ],
+          "id": 31
+        }
+      ],
+      "index": 0,
+      "mass": "0.031399999998691662 [kg]",
+      "name": "Open CASCADE STEP translator 7.8 1.1|Solid",
+      "suppressed": false,
+      "vertex_count": 8,
+      "vertices_raw": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          10.0
+        ],
+        [
+          0.0,
+          10.0,
+          10.0
+        ],
+        [
+          0.0,
+          10.0,
+          0.0
+        ],
+        [
+          40.0,
+          0.0,
+          0.0
+        ],
+        [
+          40.0,
+          0.0,
+          10.0
+        ],
+        [
+          40.0,
+          10.0,
+          0.0
+        ],
+        [
+          40.0,
+          10.0,
+          10.0
+        ]
+      ],
+      "volume_raw": 3999.9999998333333
+    },
+    {
+      "face_count": 6,
+      "faces": [
+        {
+          "area_raw": 100.0,
+          "centroid_raw": [
+            40.0,
+            5.0,
+            5.0
+          ],
+          "id": 53
+        },
+        {
+          "area_raw": 100.0,
+          "centroid_raw": [
+            100.0,
+            5.0,
+            5.0
+          ],
+          "id": 54
+        },
+        {
+          "area_raw": 600.0,
+          "centroid_raw": [
+            70.0,
+            0.0,
+            5.0
+          ],
+          "id": 55
+        },
+        {
+          "area_raw": 600.0,
+          "centroid_raw": [
+            70.0,
+            10.0,
+            5.0
+          ],
+          "id": 56
+        },
+        {
+          "area_raw": 600.0,
+          "centroid_raw": [
+            70.0,
+            5.0,
+            0.0
+          ],
+          "id": 57
+        },
+        {
+          "area_raw": 600.0,
+          "centroid_raw": [
+            70.0,
+            5.0,
+            10.0
+          ],
+          "id": 58
+        }
+      ],
+      "index": 1,
+      "mass": "0.047099999989533327 [kg]",
+      "name": "Open CASCADE STEP translator 7.8 1.2|Solid",
+      "suppressed": false,
+      "vertex_count": 8,
+      "vertices_raw": [
+        [
+          40.0,
+          0.0,
+          0.0
+        ],
+        [
+          40.0,
+          0.0,
+          10.0
+        ],
+        [
+          40.0,
+          10.0,
+          10.0
+        ],
+        [
+          40.0,
+          10.0,
+          0.0
+        ],
+        [
+          100.0,
+          0.0,
+          0.0
+        ],
+        [
+          100.0,
+          0.0,
+          10.0
+        ],
+        [
+          100.0,
+          10.0,
+          0.0
+        ],
+        [
+          100.0,
+          10.0,
+          10.0
+        ]
+      ],
+      "volume_raw": 5999.999998666666
+    }
+  ],
+  "body_count": 2,
+  "model_sha256": "308b6feb6d29a3df1bb118b85245d46c30f5ea6efe84835bf6577af8261a1ed4",
+  "raw_coordinate_note": "vertices/centroids/areas/volume are raw geometry-interface numbers; infer CAD unit before mapping selectors",
+  "schema_version": "1.0"
+}

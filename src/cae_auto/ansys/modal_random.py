@@ -263,12 +263,46 @@ def material_state(material):
     }
 
 
+_LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
+
+
+def parse_length_mm(raw):
+    try:
+        text = unicode(raw)
+    except Exception:
+        text = str(raw)
+    match = _LENGTH_RE.match(text)
+    if not match:
+        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
+    value = float(match.group(1))
+    if value != value or value == float("inf") or value == float("-inf"):
+        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
+    unit = (match.group(2) or "mm").strip().lower()
+    factors = {
+        "m": 1000.0,
+        "mm": 1.0,
+        "cm": 10.0,
+        "um": 0.001,
+        "micron": 0.001,
+        "in": 25.4,
+        "ft": 304.8,
+    }
+    if unit not in factors:
+        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
+    return value * factors[unit]
+
+
 def configure_material(model):
     bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
-    material_names = sorted(set([clean(body.Material) for body in bodies]))
+    active_bodies = []
+    for index in ACTIVE_BODY_INDICES:
+        if index < 0 or index >= len(bodies):
+            raise Exception("active body index %d out of range (body count %d)" % (index, len(bodies)))
+        active_bodies.append(bodies[index])
+    material_names = sorted(set([clean(body.Material) for body in active_bodies]))
     if len(material_names) != 1:
         raise Exception(
-            "material scope requires one pre-existing material, got %r"
+            "material scope requires one pre-existing material on active bodies, got %r"
             % material_names
         )
     materials = list(
@@ -589,11 +623,26 @@ def configure_psd(rv):
 
 def configure_mesh():
     mesh = model.Mesh
+    # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
+    # ElementSize; disable adaptive sizing before assigning ElementSize last.
+    mesh.UseAdaptiveSizing = False
     mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
     DATA["mesh"] = mesh
     result = mesh.GenerateMesh()
     RES["mesh_generate_return"] = clean(result) if result is not None else "None"
-    RES["mesh_element_size_mm"] = str(float(ELEMENT_SIZE_MM))
+    adaptive = mesh.UseAdaptiveSizing
+    if adaptive is not False:
+        raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
+    raw = mesh.ElementSize
+    requested = float(ELEMENT_SIZE_MM)
+    actual = parse_length_mm(raw)
+    if abs(actual - requested) > max(1e-9, 1e-6 * abs(requested)):
+        raise Exception("mesh.ElementSize readback mismatch: requested %r mm got %r mm (raw=%r)" % (
+            requested, actual, raw))
+    RES["mesh_element_size_mm"] = actual
+    RES["mesh_element_size_requested_mm"] = requested
+    RES["mesh_element_size_readback"] = clean(raw)
+    RES["mesh_use_adaptive_sizing_readback"] = clean(adaptive)
     info = {}
     for name in (
         "NumberOfNodes",
@@ -680,6 +729,7 @@ def read_results(prefix):
         if obj is None:
             raise Exception("EquivalentStressPSD result object not found after solve")
         require_solved(obj, prefix + " EquivalentStressPSD")
+        RES["equivalent_stress_type"] = kind_of(obj)
         RES[prefix + "_rv_equivalent_stress_maximum"] = clean(obj.Maximum)
         RES[prefix + "_rv_equivalent_stress_minimum"] = clean(obj.Minimum)
         RES[prefix + "_rv_equivalent_stress_state"] = state_of(obj)
@@ -922,11 +972,15 @@ def main():
         OUT["material_count"] = str(len(records))
     except Exception as exc:
         OUT["materials_error"] = repr(exc)
+        OUT["error"] = repr(exc)
 
 
 try:
     main()
-    OUT["readback_status"] = "OK"
+    if OUT.get("error") or OUT.get("analysis_error") or OUT.get("materials_error"):
+        OUT["readback_status"] = "FAIL"
+    else:
+        OUT["readback_status"] = "OK"
 except Exception as exc:
     OUT["readback_status"] = "FAIL"
     OUT["error"] = repr(exc)

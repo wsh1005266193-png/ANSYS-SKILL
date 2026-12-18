@@ -16,7 +16,14 @@
 
 **不能自动一次运行**：带机械载荷/重力的热-静力组合、热+PSD、静力+PSD、随机+冲击、螺栓孔位映射等；`classify_case` 会显式拒绝，`plan` 会列出 blockers。无机械载荷的 `thermal_structural_one_way` 已可统一调度；更一般组合仍需 DAG。
 
-**多任务块链（v0.6.0）**：目前只接通一条线性链 `static_structural → modal → random_vibration`（`workflow` 字段声明；缺省假设：模态 6 阶、模板默认阻尼 1%、PSD 4×→1× 线性度标定、网格 2.0 mm 可经 CLI 改）。详细语法、物理语义、扩展方式与“工况描述→输入拟定”规则见 `docs/WORKFLOW_CHAINS.md`，模板见 `templates/prestressed_modal_rv_case.yaml`；真实测试文件在 `G:\测试文件\prestressed_rv_case\`。
+**多任务块链（v0.6.0 引入，v0.6.1 校验加固）**：目前只接通一条线性链 `static_structural → modal → random_vibration`（`workflow` 字段声明；缺省假设：模态 6 阶、模板默认阻尼 1%、PSD 4×→1× 线性度标定、网格 2.0 mm 可经 CLI 改且 v0.6.1 起强制生效并回读）。详细语法、物理语义、扩展方式与“工况描述→输入拟定”规则见 `docs/WORKFLOW_CHAINS.md`，模板见 `templates/prestressed_modal_rv_case.yaml`；真实测试文件在 `G:\测试文件\prestressed_rv_case\`。
+
+**v0.6.1 输入/结果校验**：
+
+- `observed_inventory.json` 必须包含与当前模型文件一致的 `model_sha256`；缺失时 `plan`/`run-case` 默认拒绝，可显式加 `--allow-unverified-inventory`（计入 unverified 假设）；哈希不匹配始终拒绝并需重新 `inventory`。
+- `run-case` 只有在 `readback_status=="OK"`、所有阶段/指标为 `Solved`、数值指标有限且（按单位换算后）非空时才返回 `succeeded`；否则返回 `failed` 并在 `error` 中说明。指标解析支持 mm/m、Pa/kPa/MPa、N/kN、C/K 等单位换算。
+- 所有求解模板在 `GenerateMesh` 后会回读实际 `ElementSize` 与 `UseAdaptiveSizing=False`；不匹配/读取失败会让 setup 失败。`results.json` 的 `mesh_element_size_mm` 是实际回读值（请求值见 `mesh_element_size_requested_mm`）。
+- `config/defaults.yaml` 是已实现默认值的参考表（不被 pipeline 加载）；实际默认值以结果 assumptions 为准。
 
 ## 建议用户交付的最小输入包
 

@@ -53,6 +53,12 @@ def test_generated_thermal_script_compiles_ascii_and_uses_verified_field_api() -
     assert 'try:\n    main()\n    status = "OK"\nexcept Exception as exc:' in script
     assert "write_text(STATUS_PATH, status)" in script
     assert '"schema_version": "1.0"' in script
+    assert script.index("mesh.UseAdaptiveSizing = False") < script.index(
+        'mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")'
+    )
+    assert "def parse_length_mm(raw):" in script
+    assert "mesh_element_size_requested_mm" in script
+    assert "mesh_use_adaptive_sizing_readback" in script
 
 
 def test_readback_script_is_ascii_compilable_and_targets_after_update_json() -> None:
@@ -64,6 +70,9 @@ def test_readback_script_is_ascii_compilable_and_targets_after_update_json() -> 
     assert 'TemperatureResult' in script
     assert 'child.Maximum' in script
     assert 'child.Minimum' in script
+    assert 'OUT["readback_status"] = "OK"' in script
+    assert 'OUT["readback_status"] = "FAIL"' in script
+    assert 'OUT["error"] = repr(exc)' in script
 
 
 def test_body_heat_power_converts_watts_to_volumetric_w_per_m3() -> None:

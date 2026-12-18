@@ -6,12 +6,49 @@ import json
 import os
 import socket
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 
 class SolverBusyError(RuntimeError):
     """Raised when another CAE-AUTO solver run owns the local ANSYS lease."""
+
+
+def _pid_alive(pid: int) -> bool:
+    """Return whether a local PID exists; unknown errors conservatively count as alive."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        ERROR_INVALID_PARAMETER = 87
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_process = kernel32.OpenProcess
+        open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        open_process.restype = wintypes.HANDLE
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [wintypes.HANDLE]
+        close_handle.restype = wintypes.BOOL
+        handle = open_process(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if handle:
+            close_handle(handle)
+            return True
+        # ERROR_INVALID_PARAMETER 表示 PID 不存在；ERROR_ACCESS_DENIED 等无法确认的情况按存活处理。
+        return ctypes.get_last_error() != ERROR_INVALID_PARAMETER
+    import errno
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError as exc:
+        return getattr(exc, "errno", None) != errno.ESRCH
+    return True
 
 
 class SolverLease:
@@ -30,23 +67,29 @@ class SolverLease:
         self.timeout_s = timeout_s
         self.poll_s = poll_s
         self._owned = False
+        self.token: str | None = None
 
     def acquire(self) -> None:
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + self.timeout_s
-        payload = json.dumps(
-            {
-                "holder": self.holder,
-                "pid": os.getpid(),
-                "host": socket.gethostname(),
-                "acquired_utc": datetime.now(timezone.utc).isoformat(),
-            },
-            ensure_ascii=False,
-        )
+        hostname = socket.gethostname()
         while True:
+            self.token = uuid.uuid4().hex
+            payload = json.dumps(
+                {
+                    "holder": self.holder,
+                    "pid": os.getpid(),
+                    "host": hostname,
+                    "acquired_utc": datetime.now(timezone.utc).isoformat(),
+                    "token": self.token,
+                },
+                ensure_ascii=False,
+            )
             try:
                 fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             except FileExistsError:
+                if self._reap_stale_lock(hostname):
+                    continue
                 if time.monotonic() >= deadline:
                     try:
                         owner = self.lock_path.read_text(encoding="utf-8")
@@ -62,12 +105,61 @@ class SolverLease:
             self._owned = True
             return
 
+    def _reap_stale_lock(self, hostname: str) -> bool:
+        """Remove a lock only when it is still the same dead local-owner payload we read."""
+        try:
+            raw = self.lock_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return True
+        except (OSError, UnicodeDecodeError):
+            return False
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            return False
+        if not isinstance(payload, dict):
+            return False
+        pid = payload.get("pid")
+        if payload.get("host") != hostname:
+            return False
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            return False
+        if _pid_alive(pid):
+            return False
+        # unlink 前确认锁仍是同一份陈旧内容，避免误删其他进程刚重建的新锁。
+        try:
+            current = self.lock_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return True
+        except (OSError, UnicodeDecodeError):
+            return False
+        if current != raw:
+            return False
+        try:
+            self.lock_path.unlink()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return True
+
     def release(self) -> None:
-        if self._owned:
+        if not self._owned:
+            return
+        try:
+            try:
+                raw = self.lock_path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return
+            payload = json.loads(raw)
+            if not isinstance(payload, dict) or payload.get("token") != self.token:
+                return
             try:
                 self.lock_path.unlink()
-            finally:
-                self._owned = False
+            except FileNotFoundError:
+                return
+        finally:
+            self._owned = False
 
     def __enter__(self) -> "SolverLease":
         self.acquire()

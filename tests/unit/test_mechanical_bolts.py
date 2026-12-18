@@ -221,6 +221,13 @@ def test_render_setup_ascii_compiles_and_replaces_tokens() -> None:
     assert "BOLTS = json.loads(BOLTS_JSON)" in script
     assert "analysis.AddFixedSupport()" in script
     assert "model.Solve(True)" in script
+    assert script.index("mesh.UseAdaptiveSizing = False") < script.index(
+        'mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")'
+    )
+    assert "def parse_length_mm(raw):" in script
+    assert "mesh_element_size_requested_mm" in script
+    assert "mesh_element_size_readback" in script
+    assert "mesh_use_adaptive_sizing_readback" in script
 
 
 def test_render_setup_payload_json_roundtrip() -> None:
@@ -263,3 +270,6 @@ def test_render_readback_ascii_compiles_and_keeps_round_token() -> None:
     assert "@ROUND_DIR@" in script
     assert "results_after_update.json" in script
     assert "models" not in script  # no stray template text
+    assert 'OUT["readback_status"] = "OK"' in script
+    assert 'OUT["readback_status"] = "FAIL"' in script
+    assert 'OUT["error"] = repr(exc)' in script

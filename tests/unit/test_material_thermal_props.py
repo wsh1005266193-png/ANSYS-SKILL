@@ -198,6 +198,10 @@ def test_readback_script_is_ascii_compilable_and_reads_temperature_and_materials
     assert 'getattr(child, "Maximum", "")' in script
     assert 'getattr(child, "Minimum", "")' in script
     assert '("IsSolved", "is_solved")' in script
+    assert 'OUT["readback_status"] = "OK"' in script
+    assert 'OUT["readback_status"] = "FAIL"' in script
+    assert 'OUT["analysis_error"] = repr(exc)' in script
+    assert 'OUT["error"] = repr(exc)' in script
 
 
 def test_predicted_conduction_delta_T_matches_one_dimensional_bar() -> None:

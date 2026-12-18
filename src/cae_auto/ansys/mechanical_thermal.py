@@ -171,7 +171,9 @@ class MechanicalThermalSetup:
 
 _SETUP_TEMPLATE = r'''"""CAE-AUTO generated Mechanical steady-state thermal setup (IronPython 2.7)."""
 import json
+import math
 import os
+import re
 import traceback
 
 RD = os.path.normpath(r"@ROUND_DIR@")
@@ -293,6 +295,58 @@ def select_analysis(model):
     return analysis
 
 
+_LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
+
+
+def parse_length_mm(raw):
+    try:
+        text = unicode(raw)
+    except Exception:
+        text = str(raw)
+    match = _LENGTH_RE.match(text)
+    if not match:
+        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
+    value = float(match.group(1))
+    if value != value or value == float("inf") or value == float("-inf"):
+        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
+    unit = (match.group(2) or "mm").strip().lower()
+    factors = {
+        "m": 1000.0,
+        "mm": 1.0,
+        "cm": 10.0,
+        "um": 0.001,
+        "micron": 0.001,
+        "in": 25.4,
+        "ft": 304.8,
+    }
+    if unit not in factors:
+        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
+    return value * factors[unit]
+
+
+def apply_mesh(mesh):
+    # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
+    # ElementSize; disable adaptive sizing before assigning ElementSize last.
+    mesh.UseAdaptiveSizing = False
+    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
+    mesh.GenerateMesh()
+    adaptive = mesh.UseAdaptiveSizing
+    if adaptive is not False:
+        raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
+    raw = mesh.ElementSize
+    requested = float(ELEMENT_SIZE_MM)
+    actual = parse_length_mm(raw)
+    if abs(actual - requested) > max(1e-9, 1e-6 * abs(requested)):
+        raise Exception("mesh.ElementSize readback mismatch: requested %r mm got %r mm (raw=%r)" % (
+            requested, actual, raw))
+    return {
+        "mesh_element_size_mm": actual,
+        "mesh_element_size_requested_mm": requested,
+        "mesh_element_size_readback": clean_text(raw),
+        "mesh_use_adaptive_sizing_readback": clean_text(adaptive),
+    }
+
+
 def read_material_record(model, active_material_names):
     record = {
         "mode": "model_default_unmodified",
@@ -412,8 +466,7 @@ def main():
         load_readback["insulated_location_ids"] = selection_ids(insulated.Location)
 
     mesh = model.Mesh
-    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
-    mesh.GenerateMesh()
+    mesh_info = apply_mesh(mesh)
     mesh_stats = {}
     for key, attr in (("nodes", "Nodes"), ("elements", "Elements")):
         try:
@@ -468,6 +521,10 @@ def main():
         "probe_face_ids": [int(x) for x in PROBE_FACE_IDS],
         "element_size_mm": float(ELEMENT_SIZE_MM),
         "mesh": mesh_stats,
+        "mesh_element_size_mm": mesh_info["mesh_element_size_mm"],
+        "mesh_element_size_requested_mm": mesh_info["mesh_element_size_requested_mm"],
+        "mesh_element_size_readback": mesh_info["mesh_element_size_readback"],
+        "mesh_use_adaptive_sizing_readback": mesh_info["mesh_use_adaptive_sizing_readback"],
         "load_readback": load_readback,
         "max_temperature": clean_text(temperature_result.Maximum),
         "min_temperature": clean_text(temperature_result.Minimum),
@@ -548,8 +605,14 @@ try:
                     OUT["results"].append(result_record(kind, child))
         except Exception as exc:
             OUT["analysis_error"] = repr(exc)
+            OUT["error"] = repr(exc)
 except Exception as exc:
     OUT["error"] = repr(exc)
+
+if OUT.get("error") or OUT.get("analysis_error"):
+    OUT["readback_status"] = "FAIL"
+else:
+    OUT["readback_status"] = "OK"
 
 fh = open(OUT_PATH, "wb")
 try:

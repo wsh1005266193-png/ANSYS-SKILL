@@ -1,47 +1,65 @@
-# Versioned engineering assumptions used only when the user does not supply a value.
-# Every applied default must be copied into the run manifest and final report.
+# Versioned REFERENCE TABLE of implemented defaults / ranges.
+#
+# NOT a runtime single source of truth: this file is currently not loaded by
+# src/cae_auto — `run_case` / the pipeline never reads it, and editing a value
+# here does not change solver behaviour. The mesh subsystem is the only one
+# that loads a config file: `config/mesh_defaults.yaml` (structural /
+# thermal.solid sections, via cae_auto.meshing.common.defaults).
+#
+# The authoritative record of assumptions actually applied in a run is that
+# run's results/assumptions (pipeline_result.json / pipeline_resolution.json
+# and RunManifest), not this file.
 schema_version: "1.0"
 
 units:
-  internal: SI
-  length_input: mm
-  solver_consistent_set: "N-mm-t-s-K"
-
-thermal:
-  ambient_C: 25.0
-  natural_convection_W_m2K: 10.0
-  convection_scope: "all_external_free_surfaces"
-  radiation_enabled: false
-  steady_state_assumption: true
+  # Mechanical active units observed in this host's ANSYS 2025 R2 (v252)
+  # templates; quantities are written/read as m, N, Pa, C.
+  mechanical_active_units:
+    length: m
+    force: N
+    stress: Pa
+    temperature: C
+  # ModelSpec.units default for case input (`model.units`); "m" is also accepted.
+  # Earlier revisions claimed a solver-consistent "N-mm-t-s-K" set; the actual
+  # active solver units are the Mechanical units above, so that entry is gone.
+  input_length_default: mm
 
 modal:
-  extract_modes: 20
-  participation_mass_target: 0.90
+  extract_modes: 6
+  note: >-
+    prestressed chain: static_structural -> modal -> random_vibration;
+    maximum modes fixed at 6 (not user-overridable via CLI yet)
 
 random_vibration:
-  damping_ratio: 0.02
-  damping_sensitivity: [0.01, 0.03, 0.05]
-  output_sigma: [1.0, 3.0]
+  damping_ratio: 0.01
+  damping_source: >-
+    Mechanical Random Vibration template default; explicit damping_ratio input
+    rejected (not yet parameterised)
+  modal_basis: 6
+  linearity_psd_scale_factor: 4.0
+  output_sigma: [1.0]
 
 shock:
   srs_damping_ratio: 0.02
+  # case.shock.damping_ratio is optional; when omitted the resolver applies 0.02.
+  # CQC is the resolver default (SRSS exists in the ANSYS adapter but is not
+  # exposed through the case contract).
   modal_combination: "CQC"
-  missing_mass_method: "residual_vector"
+  modal_basis: 6
 
-bolts:
-  default_connection: "bonded_equivalent"
-  stiffness_sensitivity_models: ["bonded_equivalent", "beam", "rigid_spider"]
-  require_hole_match_tolerance_mm: 0.5
-
-mesh:
-  element_order: "quadratic"
-  global_size_policy: "derive_from_bbox_and_wall_features"
-  local_refinement_around: ["supports", "bolts", "heat_sources", "load_targets"]
-  convergence_levels: 3
-  convergence_target_on_primary_metric: 0.05
+thermal:
+  ambient_C: null
+  note: >-
+    no implicit ambient/convection default; user must provide thermal boundary
+    or explicit opt-in flags; radiation is not exposed by the pipeline contract
 
 solver:
   serialized_license_access: true
   run_root: "G:/ansys_work"
-  fail_on_verification_mode: true
-  fail_on_missing_or_stale_results: true
+  # Actual code defaults (hard-coded, not read from this file):
+  license_lock_file: "G:/ansys_work/.cae_auto_solver.lock"
+  run_case_default_run_root: "G:/ansys_work/cae_auto/cases"
+  mesh_default_run_root: "G:/ansys_work/cae_auto/mesh"
+  note: >-
+    verification-mode / missing-result guards are enforced by route runners /
+    pipeline, not configurable here

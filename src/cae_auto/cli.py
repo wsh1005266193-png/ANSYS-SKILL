@@ -27,6 +27,11 @@ def main(argv: list[str] | None = None) -> int:
     p_plan = sub.add_parser("plan", help="offline intake preview (no solver launch)")
     p_plan.add_argument("case_yaml")
     p_plan.add_argument("--inventory", default=None)
+    p_plan.add_argument(
+        "--allow-unverified-inventory",
+        action="store_true",
+        help="accept an inventory without model_sha256 (recorded as unverified)",
+    )
 
     p_run = sub.add_parser("run-case", help="dispatch one supported case and write RunManifest")
     p_run.add_argument("case_yaml")
@@ -35,6 +40,11 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--run-root", default=str(DEFAULT_RUN_ROOT))
     p_run.add_argument("--element-size-mm", type=float, default=2.0)
     p_run.add_argument("--allow-model-default-material", action="store_true")
+    p_run.add_argument(
+        "--allow-unverified-inventory",
+        action="store_true",
+        help="accept an inventory without model_sha256 (recorded as unverified; mismatches still rejected)",
+    )
     p_run.add_argument("--timeout-s", type=int, default=1800)
     p_run.add_argument("--setup-timeout-s", type=int, default=600)
 
@@ -87,7 +97,17 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"status": "succeeded", "inventory": str(output)}, ensure_ascii=False))
             return 0
         if args.command == "plan":
-            print(json.dumps(preview_case(args.case_yaml, inventory_path=args.inventory), ensure_ascii=False, indent=2))
+            print(
+                json.dumps(
+                    preview_case(
+                        args.case_yaml,
+                        inventory_path=args.inventory,
+                        allow_unverified_inventory=args.allow_unverified_inventory,
+                    ),
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
             return 0
         outcome = run_case(
             args.case_yaml,
@@ -96,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
             run_root=args.run_root,
             element_size_mm=args.element_size_mm,
             allow_model_default_material=args.allow_model_default_material,
+            allow_unverified_inventory=args.allow_unverified_inventory,
             timeout_s=args.timeout_s,
             setup_timeout_s=args.setup_timeout_s,
         )

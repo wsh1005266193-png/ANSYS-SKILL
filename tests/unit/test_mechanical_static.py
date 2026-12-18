@@ -7,6 +7,7 @@ from cae_auto.ansys.mechanical_static import (
     SingleMaterialOverride,
     render_mechanical_static_setup,
 )
+from cae_auto.ansys.static_readback import render_mechanical_static_readback
 
 
 def good_setup() -> MechanicalStaticSetup:
@@ -32,6 +33,25 @@ def test_generated_static_script_contains_explicit_ids_force_and_is_ascii_compil
     assert "@ACTIVE_BODY_INDICES@" not in script
     # Regression from live r03: status must be assigned at module scope after main() succeeds.
     assert 'try:\n    main()\n    status = "OK"\nexcept Exception as exc:' in script
+    assert script.index("mesh.UseAdaptiveSizing = False") < script.index(
+        'mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")'
+    )
+    assert "mesh_element_size_requested_mm" in script
+    assert "mesh_element_size_readback" in script
+    assert "mesh_use_adaptive_sizing_readback" in script
+
+
+def test_static_readback_writes_status_ok_and_fail_payload_with_same_file() -> None:
+    script = render_mechanical_static_readback()
+    assert script.isascii()
+    compile(script, "static_readback.py", "exec")
+    assert 'OUT["readback_status"] = "OK"' in script
+    assert 'OUT["readback_status"] = "FAIL"' in script
+    assert 'OUT["error"] = repr(exc)' in script
+    assert 'results_after_update.json' in script
+    # The failure branch still writes results_after_update.json (not only the txt error log).
+    assert script.index("def main(out):") < script.index('OUT["readback_status"] = "FAIL"')
+    assert script.rindex('OUT["readback_status"] = "FAIL"') < script.rindex("json.dumps(OUT")
 
 
 @pytest.mark.parametrize(

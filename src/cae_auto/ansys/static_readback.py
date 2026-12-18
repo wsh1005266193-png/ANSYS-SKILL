@@ -25,19 +25,21 @@ def kind_of(obj):
         return "Object"
 
 
-def main():
+def main(out):
     model = ExtAPI.DataModel.Project.Model
     analyses = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
-    result = {"analysis_count": len(analyses), "results": [], "children": []}
+    out["analysis_count"] = len(analyses)
+    out["results"] = []
+    out["children"] = []
     if not analyses:
         raise RuntimeError("no analysis found after Workbench update")
     analysis = analyses[0]
     solution = analysis.Solution
-    result["solution_status"] = clean(getattr(solution, "Status", "Unknown"))
-    result["analysis_state"] = clean(getattr(analysis, "ObjectState", "Unknown"))
+    out["solution_status"] = clean(getattr(solution, "Status", "Unknown"))
+    out["analysis_state"] = clean(getattr(analysis, "ObjectState", "Unknown"))
     for child in analysis.Children:
-        result["children"].append({"kind": kind_of(child), "name": clean(child.Name),
-                                   "state": clean(getattr(child, "ObjectState", "Unknown"))})
+        out["children"].append({"kind": kind_of(child), "name": clean(child.Name),
+                                "state": clean(getattr(child, "ObjectState", "Unknown"))})
     for child in solution.Children:
         row = {"kind": kind_of(child), "name": clean(child.Name),
                "state": clean(getattr(child, "ObjectState", "Unknown"))}
@@ -52,22 +54,35 @@ def main():
                     row[attr] = clean(getattr(child, attr))
                 except Exception:
                     pass
-        result["results"].append(row)
-    fh = open(OUT_PATH, "wb")
-    try:
-        fh.write(json.dumps(result, ensure_ascii=True, sort_keys=True).encode("utf-8"))
-    finally:
-        fh.close()
+        out["results"].append(row)
+
+
+OUT = {"analysis_count": 0, "results": [], "children": []}
 
 
 try:
-    main()
+    main(OUT)
+    OUT["readback_status"] = "OK"
 except Exception as exc:
-    fh = open(os.path.join(RD, "mechanical_readback_error.txt"), "wb")
+    OUT["readback_status"] = "FAIL"
+    OUT["error"] = repr(exc)
     try:
-        fh.write((repr(exc) + "\n" + traceback.format_exc()).encode("utf-8"))
-    finally:
-        fh.close()
+        fh = open(os.path.join(RD, "mechanical_readback_error.txt"), "wb")
+        try:
+            fh.write((repr(exc) + "\n" + traceback.format_exc()).encode("utf-8"))
+        finally:
+            fh.close()
+    except Exception:
+        pass
+
+if OUT.get("error") or OUT.get("analysis_error"):
+    OUT["readback_status"] = "FAIL"
+
+fh = open(OUT_PATH, "wb")
+try:
+    fh.write(json.dumps(OUT, ensure_ascii=True, sort_keys=True).encode("utf-8"))
+finally:
+    fh.close()
 '''
 
 

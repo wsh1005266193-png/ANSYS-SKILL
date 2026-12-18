@@ -175,7 +175,8 @@ def main():
             readback_code = read_text(os.path.join(ROUND_DIR, READBACK_NAME))
             model.SendCommand(Language="Python", Command=readback_code)
             log("[..] readback script sent, chars=%d" % len(readback_code))
-            wait_for(os.path.join(ROUND_DIR, "results_after_update.json"), SETUP_TIMEOUT_S)
+            if not wait_for(os.path.join(ROUND_DIR, "results_after_update.json"), SETUP_TIMEOUT_S):
+                raise RuntimeError("readback results_after_update.json not written within SETUP_TIMEOUT_S")
             model.Exit()
             log("[OK] readback sent and model exited")
             Save(FilePath=PROJ, Overwrite=True)
@@ -254,8 +255,15 @@ def run_workbench_mechanical_batch(
     stderr_path = run_dir / "workbench_stderr.log"
     exe = workbench_executable(version)
     started = time.monotonic()
+    deadline = started + timeout_s
     timed_out = False
-    with SolverLease(f"cae_auto:{run_dir.name}", timeout_s=timeout_s):
+    lease_timeout_s = max(0.0, deadline - time.monotonic())
+    with SolverLease(f"cae_auto:{run_dir.name}", timeout_s=lease_timeout_s):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(
+                f"等待求解租约后已耗尽总超时预算 {timeout_s}s，未启动 Workbench: {run_dir}"
+            )
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
             proc = subprocess.Popen(
                 [str(exe), "-B", "-R", str(journal_path)],
@@ -265,7 +273,7 @@ def run_workbench_mechanical_batch(
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             try:
-                returncode = proc.wait(timeout=timeout_s)
+                returncode = proc.wait(timeout=remaining)
             except subprocess.TimeoutExpired:
                 timed_out = True
                 subprocess.run(
@@ -274,7 +282,16 @@ def run_workbench_mechanical_batch(
                     stderr=subprocess.DEVNULL,
                     check=False,
                 )
-                returncode = proc.wait(timeout=30)
+                try:
+                    returncode = proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        returncode = proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired as exc:
+                        raise RuntimeError(
+                            f"Workbench 进程 {proc.pid} 在 taskkill/kill 后仍未退出"
+                        ) from exc
     log_path = run_dir / "journal_log.txt"
     journal_log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
     return WorkbenchBatchResult(

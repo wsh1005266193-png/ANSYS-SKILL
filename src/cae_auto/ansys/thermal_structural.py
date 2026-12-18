@@ -235,7 +235,9 @@ def relative_error(actual: float, expected: float) -> float:
 
 _SETUP_TEMPLATE = r'''"""CAE-AUTO generated Steady-State Thermal -> Static Structural setup (IronPython 2.7)."""
 import json
+import math
 import os
+import re
 import traceback
 
 RD = os.path.normpath(r"@ROUND_DIR@")
@@ -294,6 +296,35 @@ def write_text(path, text):
 
 def write_json(name, data):
     write_text(os.path.join(RD, name), json.dumps(data, ensure_ascii=True, sort_keys=True))
+
+
+_LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
+
+
+def parse_length_mm(raw):
+    try:
+        text = unicode(raw)
+    except Exception:
+        text = str(raw)
+    match = _LENGTH_RE.match(text)
+    if not match:
+        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
+    value = float(match.group(1))
+    if value != value or value == float("inf") or value == float("-inf"):
+        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
+    unit = (match.group(2) or "mm").strip().lower()
+    factors = {
+        "m": 1000.0,
+        "mm": 1.0,
+        "cm": 10.0,
+        "um": 0.001,
+        "micron": 0.001,
+        "in": 25.4,
+        "ft": 304.8,
+    }
+    if unit not in factors:
+        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
+    return value * factors[unit]
 
 
 def mlog(text):
@@ -726,9 +757,26 @@ def main():
 
     def do_mesh():
         mesh = model.Mesh
+        # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
+        # ElementSize; disable adaptive sizing before assigning ElementSize last.
+        mesh.UseAdaptiveSizing = False
         mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
         mesh.GenerateMesh()
-        stats = {}
+        adaptive = mesh.UseAdaptiveSizing
+        if adaptive is not False:
+            raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
+        raw = mesh.ElementSize
+        requested = float(ELEMENT_SIZE_MM)
+        actual = parse_length_mm(raw)
+        if abs(actual - requested) > max(1e-9, 1e-6 * abs(requested)):
+            raise Exception("mesh.ElementSize readback mismatch: requested %r mm got %r mm (raw=%r)" % (
+                requested, actual, raw))
+        stats = {
+            "mesh_element_size_mm": actual,
+            "mesh_element_size_requested_mm": requested,
+            "mesh_element_size_readback": clean(raw),
+            "mesh_use_adaptive_sizing_readback": clean(adaptive),
+        }
         for key, attr in (("nodes", "Nodes"), ("elements", "Elements"), ("number_of_nodes", "NumberOfNodes"), ("number_of_elements", "NumberOfElements")):
             try:
                 stats[key] = clean(getattr(mesh, attr))
@@ -737,6 +785,8 @@ def main():
         RES["mesh"] = stats
 
     diag_step("mesh", do_mesh)
+    if not isinstance(RES.get("mesh"), dict) or RES["mesh"].get("mesh_use_adaptive_sizing_readback") != "False":
+        raise RuntimeError("mesh readback failed or missing; refusing to mark setup OK")
     diag_step("add solution results", lambda: configure_solution_results(thermal, structural))
 
     if not DIAGNOSTIC_ONLY:
@@ -1292,6 +1342,10 @@ def main():
             log("[..] readback script sent, chars=%d" % len(readback_code))
             got = wait_for(os.path.join(ROUND_DIR, "results_after_update.json"), SETUP_TIMEOUT_S)
             log("readback file present=%r" % (got,))
+            if not got:
+                raise RuntimeError(
+                    "readback results_after_update.json not written within SETUP_TIMEOUT_S"
+                )
             model.Exit()
             log("[OK] readback sent and model exited")
             Save(FilePath=PROJ, Overwrite=True)
@@ -1354,7 +1408,7 @@ def run_thermal_structural_coupled(
     config: ThermalStructuralSetup,
     timeout_s: int = 1800,
     setup_timeout_s: int = 420,
-    lease_timeout_s: float = 7200.0,
+    lease_timeout_s: float | None = None,
     version: str = "252",
     finalize_update: bool = True,
     diagnostic_only: bool = False,
@@ -1404,7 +1458,15 @@ def run_thermal_structural_coupled(
     exe = workbench_executable(version)
     started = time.monotonic()
     timed_out = False
-    with SolverLease(f"cae_auto:{run_dir.name}", timeout_s=lease_timeout_s):
+    deadline = started + float(timeout_s)
+    lease_budget = float(timeout_s) if lease_timeout_s is None else float(lease_timeout_s)
+    with SolverLease(
+        f"cae_auto:{run_dir.name}",
+        timeout_s=max(0.0, min(lease_budget, deadline - time.monotonic())),
+    ):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            raise TimeoutError("timeout budget exhausted while waiting for solver lease")
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
             proc = subprocess.Popen(
                 [str(exe), "-B", "-R", str(run_dir / "journal.wbjn")],
@@ -1414,7 +1476,7 @@ def run_thermal_structural_coupled(
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             try:
-                returncode = proc.wait(timeout=timeout_s)
+                returncode = proc.wait(timeout=remaining)
             except subprocess.TimeoutExpired:
                 timed_out = True
                 subprocess.run(
@@ -1423,7 +1485,16 @@ def run_thermal_structural_coupled(
                     stderr=subprocess.DEVNULL,
                     check=False,
                 )
-                returncode = proc.wait(timeout=30)
+                try:
+                    returncode = proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        returncode = proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired as exc:
+                        raise RuntimeError(
+                            f"RunWB2 pid={proc.pid} did not exit after taskkill/kill"
+                        ) from exc
     log_path = run_dir / "journal_log.txt"
     journal_log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
     return WorkbenchBatchResult(

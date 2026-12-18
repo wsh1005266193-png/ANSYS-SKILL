@@ -59,7 +59,7 @@ def test_minimal_case_and_yaml_roundtrip(tmp_path: Path) -> None:
     assert bundle.case.gravity is not None
     assert bundle.case.loads[0].vector_N == (0.0, 0.0, -500.0)
     assert bundle.case.random_vibration is not None
-    assert bundle.case.random_vibration.damping_ratio is None  # supplied by defaults.yaml
+    assert bundle.case.random_vibration.damping_ratio is None  # None -> solver template default 1%; not from defaults.yaml
     assert bundle.case.shock is not None and bundle.case.shock.kind == "srs"
     assert bundle.model_path == (tmp_path / "model.step").resolve()
 
@@ -68,10 +68,29 @@ def test_defaults_yaml_is_versioned_and_loadable() -> None:
     path = Path(__file__).resolve().parents[2] / "config" / "defaults.yaml"
     defaults = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert defaults["schema_version"] == "1.0"
-    assert defaults["random_vibration"]["damping_ratio"] == 0.02
-    assert defaults["thermal"]["ambient_C"] == 25.0
-    assert defaults["thermal"]["radiation_enabled"] is False
-    assert defaults["solver"]["fail_on_verification_mode"] is True
+    assert defaults["units"]["mechanical_active_units"] == {
+        "length": "m",
+        "force": "N",
+        "stress": "Pa",
+        "temperature": "C",
+    }
+    assert defaults["units"]["input_length_default"] == "mm"
+    assert defaults["modal"]["extract_modes"] == 6
+    assert defaults["random_vibration"]["damping_ratio"] == 0.01
+    assert defaults["random_vibration"]["modal_basis"] == 6
+    assert defaults["random_vibration"]["linearity_psd_scale_factor"] == 4.0
+    assert defaults["random_vibration"]["output_sigma"] == [1.0]
+    assert defaults["shock"]["srs_damping_ratio"] == 0.02
+    assert defaults["shock"]["modal_combination"] == "CQC"
+    assert defaults["shock"]["modal_basis"] == 6
+    assert defaults["thermal"]["ambient_C"] is None
+    assert "no implicit ambient" in defaults["thermal"]["note"]
+    assert defaults["solver"]["serialized_license_access"] is True
+    assert defaults["solver"]["run_root"] == "G:/ansys_work"
+    # These were removed: not wired into code / not loaded from this file.
+    assert "radiation_enabled" not in defaults["thermal"]
+    assert "fail_on_verification_mode" not in defaults["solver"]
+    assert "fail_on_missing_or_stale_results" not in defaults["solver"]
 
 
 def test_duplicate_yaml_key_is_rejected(tmp_path: Path) -> None:

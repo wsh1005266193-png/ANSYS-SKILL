@@ -2,7 +2,7 @@
 
 v0.6.0 accepts one linear chain with an explicit static prestress step:
 
-    static_structural -> modal [-> random_vibration]
+    static_structural -> modal -> random_vibration
 
 The planner is pure: it performs no I/O and never launches a solver.  Every
 unsupported shape or un-routed top-level input is rejected explicitly so that
@@ -12,6 +12,7 @@ implemented by the workflow resolver and the Mechanical script generator.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from cae_auto.contract.models import CaseSpec, WorkflowStep
@@ -60,7 +61,6 @@ def _topological_order(case: CaseSpec) -> list[WorkflowStep]:
     if steps is None:
         raise UnsupportedWorkflow("case 未提供 workflow")
     by_id = {step.id: step for step in steps}
-    order_hint = {step.id: index for index, step in enumerate(steps)}
     remaining = {step.id: set(step.depends_on) for step in steps}
     ordered: list[WorkflowStep] = []
     while remaining:
@@ -157,6 +157,32 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
             f"workflow 的 static_structural 块不支持 moment 载荷（索引 {moment_indices}）"
         )
 
+    props = case.materials[0].properties
+    assert props is not None
+    unapplied_material_fields = [
+        name
+        for name in (
+            "thermal_conductivity_W_mK",
+            "specific_heat_J_kgK",
+            "yield_strength_Pa",
+            "ultimate_strength_Pa",
+        )
+        if getattr(props, name) is not None
+    ]
+    if unapplied_material_fields:
+        raise UnsupportedWorkflow(
+            "workflow 的 static_structural 块只应用 E/nu/rho，不能静默忽略已给材料字段: "
+            + ", ".join(unapplied_material_fields)
+        )
+    for index, load in enumerate(case.loads):
+        if load.type == "pressure" and (
+            not math.isfinite(float(load.value_Pa)) or float(load.value_Pa) <= 0
+        ):
+            raise UnsupportedWorkflow(
+                f"workflow 的 pressure 载荷索引 {index} value_Pa 必须是有限正数；"
+                f"收到 {load.value_Pa!r}"
+            )
+
     has_rv_block = "random_vibration" in kinds
     if has_rv_block and case.random_vibration is None:
         raise UnsupportedWorkflow(
@@ -166,5 +192,22 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
         raise UnsupportedWorkflow(
             "case.random_vibration 已提供，但 workflow 未编排 random_vibration 步骤"
         )
+    if case.random_vibration is not None:
+        rv = case.random_vibration
+        if rv.damping_ratio is not None:
+            raise UnsupportedWorkflow(
+                f"workflow 暂不支持显式 random_vibration.damping_ratio={rv.damping_ratio!r}"
+                "（模板默认 1%，尚未参数化）"
+            )
+        if rv.direction not in ("X", "Y", "Z"):
+            raise UnsupportedWorkflow(
+                f"workflow 仅支持正 X/Y/Z 基础激励；收到 random_vibration.direction={rv.direction!r}"
+            )
+        for index, point in enumerate(rv.psd):
+            if point.psd_g2_Hz <= 0.0:
+                raise UnsupportedWorkflow(
+                    f"workflow 的 random_vibration.psd[{index}].psd_g2_Hz 必须严格大于 0；"
+                    f"收到 {point.psd_g2_Hz!r}"
+                )
 
     return WorkflowPlan(route=route, steps=tuple(ordered))

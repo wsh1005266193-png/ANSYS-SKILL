@@ -69,6 +69,14 @@ def test_render_setup_embeds_explicit_inputs_and_output_choices() -> None:
     assert "SpectrumType.SinglePoint" in script
     assert "solve_out_rs.txt" in script
     assert "solve_out_modal.txt" in script
+    assert script.index("mesh.UseAdaptiveSizing = False") < script.index(
+        'mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")'
+    )
+    assert "def parse_length_mm(raw):" in script
+    assert "mesh_element_size_requested_mm" in script
+    assert "mesh_element_size_readback" in script
+    assert "mesh_use_adaptive_sizing_readback" in script
+    assert 'RES["equivalent_stress_type"] = kind_of(obj)' in script
 
 
 def test_render_setup_respects_srss_damping_and_single_output() -> None:
@@ -112,6 +120,9 @@ def test_render_readback_is_ascii_and_uses_expected_properties() -> None:
     assert "EquivalentStressRS" in script
     assert "ModesCombinationType" in script
     assert "ConstantDampingRatio" in script
+    assert 'OUT["readback_status"] = "OK"' in script
+    assert 'OUT["readback_status"] = "FAIL"' in script
+    assert 'OUT["error"] = repr(exc)' in script
 
 
 def test_generated_scripts_compile_as_python_source() -> None:

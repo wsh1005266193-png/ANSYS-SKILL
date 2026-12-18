@@ -63,6 +63,17 @@ def test_render_setup_embeds_explicit_inputs_and_output_choices() -> None:
     assert "ModalEnvironmentPSDIC = modal" in script
     assert "solve_out_rv_scaled.txt" in script
     assert "solve_out_rv_baseline.txt" in script
+    assert script.index("mesh.UseAdaptiveSizing = False") < script.index(
+        'mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")'
+    )
+    assert "def parse_length_mm(raw):" in script
+    assert "mesh_element_size_requested_mm" in script
+    assert "mesh_element_size_readback" in script
+    assert "mesh_use_adaptive_sizing_readback" in script
+    # Only active bodies' material names define the override scope.
+    assert "active_bodies.append(bodies[index])" in script
+    assert "one pre-existing material on active bodies" in script
+    assert 'RES["equivalent_stress_type"] = kind_of(obj)' in script
 
 
 def test_render_setup_respects_single_output_choice() -> None:
@@ -98,6 +109,9 @@ def test_readback_render_is_ascii_and_only_uses_round_dir_token() -> None:
     assert "results_after_update.json" in script
     assert "ModalEnvironmentPSDIC" in script
     assert "EquivalentStressPSD" in script
+    assert 'OUT["readback_status"] = "OK"' in script
+    assert 'OUT["readback_status"] = "FAIL"' in script
+    assert 'OUT["error"] = repr(exc)' in script
 
 
 def test_generated_scripts_compile_as_python_source() -> None:
@@ -310,3 +324,39 @@ def test_readback_records_material_snapshot() -> None:
 def test_invalid_material_override_rejected(material) -> None:
     with pytest.raises(ValueError, match="material"):
         make_config(material=material)
+
+
+def test_prestressed_templates_cover_mesh_material_scope_and_result_type() -> None:
+    import json
+    from pathlib import Path
+
+    from cae_auto.ansys.prestressed_modal_random import (
+        render_prestressed_modal_random_readback,
+        render_prestressed_modal_random_setup,
+    )
+    from cae_auto.contract import load_case_file
+    from cae_auto.planning import build_prestressed_modal_random_setup_from_case
+
+    chain = Path(__file__).resolve().parents[2] / "cases" / "_benchmarks" / "prestressed_rv_case"
+    case = load_case_file(chain / "case.yaml").case
+    inventory = json.loads((chain / "observed_inventory.json").read_text(encoding="utf-8"))
+    resolved = build_prestressed_modal_random_setup_from_case(case, inventory, element_size_mm=2.0)
+    setup = render_prestressed_modal_random_setup(resolved.setup)
+    readback = render_prestressed_modal_random_readback()
+    assert setup.isascii() and readback.isascii()
+    compile(setup, "<prestressed_setup_check>", "exec")
+    compile(readback, "<prestressed_readback_check>", "exec")
+    assert setup.index("mesh.UseAdaptiveSizing = False") < setup.index(
+        'mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")'
+    )
+    assert "def parse_length_mm(raw):" in setup
+    assert "mesh_element_size_requested_mm" in setup
+    assert "mesh_element_size_readback" in setup
+    assert "mesh_use_adaptive_sizing_readback" in setup
+    assert "active_bodies.append(bodies[index])" in setup
+    assert "one pre-existing material on active bodies" in setup
+    # After solve the real result object type replaces the early "Object" readback.
+    assert 'RES["equivalent_stress_type"] = kind_of(obj)' in setup
+    assert 'OUT["readback_status"] = "OK"' in readback
+    assert 'OUT["readback_status"] = "FAIL"' in readback
+    assert 'OUT["error"] = repr(exc)' in readback

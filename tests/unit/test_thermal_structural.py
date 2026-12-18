@@ -86,6 +86,14 @@ def test_setup_script_compiles_ascii_and_contains_both_analyses() -> None:
     assert 'try:\n    main()\n    status = "OK"\nexcept Exception as exc:' in script
     assert "write_text(STATUS_PATH, status)" in script
     assert 'RES["schema_version"] = "1.0"' in script
+    assert script.index("mesh.UseAdaptiveSizing = False") < script.index(
+        'mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")'
+    )
+    assert "def parse_length_mm(raw):" in script
+    assert "mesh_element_size_requested_mm" in script
+    assert "mesh_element_size_readback" in script
+    assert "mesh_use_adaptive_sizing_readback" in script
+    assert "mesh readback failed or missing" in script
 
 
 def test_setup_script_diagnostic_flag_renders_true() -> None:
@@ -168,6 +176,7 @@ def test_readback_script_is_ascii_compilable_and_records_link_evidence() -> None
     assert 'prefix = "thermal"' in script and 'prefix = "structural"' in script
     assert "TotalDeformation" not in script or "result_record" in script
     assert 'OUT["readback_status"] = "OK"' in script
+    assert 'OUT["readback_status"] = "FAIL"' in script
 
 
 def test_journal_is_ascii_compilable_and_uses_workbench_template_link() -> None:

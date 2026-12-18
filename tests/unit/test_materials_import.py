@@ -5,6 +5,7 @@ from cae_auto.ansys.materials_import import (
     MultiMaterialStaticSetup,
     build_matml_library,
     render_multi_material_static_setup,
+    render_multi_material_readback,
 )
 
 
@@ -23,6 +24,20 @@ def test_body_material_casefold_validation_is_canonicalized_for_runtime() -> Non
     assert script.isascii()
     assert "BODY_MATERIALS = [[0, \"CAE_Al_Alloy\"]]" in script
     assert "cae_al_alloy" not in script
+    assert script.index("mesh.UseAdaptiveSizing = False") < script.index(
+        'mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")'
+    )
+    assert "mesh_element_size_requested_mm" in script
+    assert "mesh_use_adaptive_sizing_readback" in script
+
+
+def test_multimaterial_readback_sets_status_ok_and_fail() -> None:
+    script = render_multi_material_readback()
+    assert script.isascii()
+    compile(script, "materials_import_readback.py", "exec")
+    assert 'OUT["readback_status"] = "OK"' in script
+    assert 'OUT["readback_status"] = "FAIL"' in script
+    assert 'OUT["error"] = repr(exc)' in script
 
 
 def test_matml_library_contains_unique_materials_and_elastic_constants() -> None:

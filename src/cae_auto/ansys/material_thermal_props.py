@@ -599,10 +599,16 @@ try:
                     OUT["results"].append(result_record(kind, child))
         except Exception as exc:
             OUT["analysis_error"] = repr(exc)
+            OUT["error"] = repr(exc)
     for mat in list(model.Materials.GetChildren(DataModelObjectCategory.Material, True)):
         OUT["materials"].append(material_record(mat))
 except Exception as exc:
     OUT["error"] = repr(exc)
+
+if OUT.get("error") or OUT.get("analysis_error"):
+    OUT["readback_status"] = "FAIL"
+else:
+    OUT["readback_status"] = "OK"
 
 fh = open(OUT_PATH, "wb")
 try:

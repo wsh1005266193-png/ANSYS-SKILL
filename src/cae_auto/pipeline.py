@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
 import re
-import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -67,7 +67,12 @@ class UnsupportedPipelineCase(ValueError):
     """The contract parses, but this combined scope is not safely dispatched yet."""
 
 
-def preview_case(case_path: str | Path, *, inventory_path: str | Path | None = None) -> dict[str, Any]:
+def preview_case(
+    case_path: str | Path,
+    *,
+    inventory_path: str | Path | None = None,
+    allow_unverified_inventory: bool = False,
+) -> dict[str, Any]:
     """Offline intake plan: list requested analyses, selectors and current blockers."""
     bundle = load_case_file(case_path, check_model_exists=False)
     case = bundle.case
@@ -99,6 +104,24 @@ def preview_case(case_path: str | Path, *, inventory_path: str | Path | None = N
         blockers.append(f"model file missing: {bundle.model_path}")
     if not inv_path.is_file():
         blockers.append(f"inventory missing: {inv_path}; run `inventory` first")
+    inventory_data: dict[str, Any] | None = None
+    if bundle.model_path.is_file() and inv_path.is_file():
+        try:
+            loaded_inventory = json.loads(inv_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            blockers.append(f"inventory unreadable: {exc}")
+        else:
+            if isinstance(loaded_inventory, dict):
+                inventory_data = loaded_inventory
+                binding_state, binding_error = _inventory_binding_status(
+                    inventory_data, bundle.model_path
+                )
+                if binding_state == "mismatch":
+                    blockers.append(binding_error or "inventory model_sha256 mismatch")
+                elif binding_state == "missing" and not allow_unverified_inventory:
+                    blockers.append(binding_error or _INVENTORY_HASH_MISSING_MSG)
+            else:
+                blockers.append("inventory 不是 JSON 对象")
     if workflow_error is not None:
         blockers.append(f"workflow: {workflow_error}")
     if case.bolts:
@@ -122,6 +145,18 @@ def preview_case(case_path: str | Path, *, inventory_path: str | Path | None = N
                 blockers.append("random-vibration damping is fixed by template default (1%); explicit damping_ratio rejected")
         if len(case.materials) > 1 and ("thermal" in families or "random_vibration" in families or any(f.startswith("shock") for f in families)):
             blockers.append("multi-material routed static only; multi-material thermal/dynamic not verified")
+    if (
+        case.workflow is not None
+        and workflow_error is None
+        and inventory_data is not None
+        and bundle.model_path.is_file()
+    ):
+        try:
+            build_prestressed_modal_random_setup_from_case(
+                case, inventory_data, element_size_mm=2.0
+            )
+        except Exception as exc:
+            blockers.append(f"workflow resolver scope: {exc}")
     if case.requested_metrics:
         blockers.append("requested_metrics is non-empty but no resolver consumes it; leave empty for now")
     rules = set(case.selection_rules)
@@ -147,6 +182,7 @@ def preview_case(case_path: str | Path, *, inventory_path: str | Path | None = N
         and not case.requested_metrics
         and not case.bolts
         and not missing_rules
+        and not blockers
         and bundle.model_path.is_file()
         and inv_path.is_file()
     )
@@ -252,51 +288,206 @@ def classify_case(case: CaseSpec) -> str:
     return "static_multimaterial" if len(case.materials) > 1 else "static_loads"
 
 
-def _parse_first_number(value: Any) -> float | None:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    match = re.match(r"\s*([-+0-9.eE]+)", str(value))
-    return float(match.group(1)) if match else None
+# Mechanical Quantity strings look like "1.2E-02 [mm]" or "95.0 [Pa]"; bare
+# numbers are accepted as already being in the target SI unit family.
+_QUANTITY_RE = re.compile(
+    r"^\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?)\s*"
+    r"(?:\[\s*([^\]]+?)\s*\])?\s*$"
+)
+_UNIT_FACTORS: dict[str, dict[str, tuple[float, float]]] = {
+    "length_m": {
+        "m": (1.0, 0.0),
+        "mm": (1e-3, 0.0),
+        "cm": (1e-2, 0.0),
+        "um": (1e-6, 0.0),
+        "µm": (1e-6, 0.0),
+        "μm": (1e-6, 0.0),
+        "in": (0.0254, 0.0),
+    },
+    "stress_pa": {
+        "pa": (1.0, 0.0),
+        "kpa": (1e3, 0.0),
+        "mpa": (1e6, 0.0),
+        "gpa": (1e9, 0.0),
+        "n/m^2": (1.0, 0.0),
+        "n/mm^2": (1e6, 0.0),
+        "nmm^-2": (1e6, 0.0),
+    },
+    "force_n": {
+        "n": (1.0, 0.0),
+        "kn": (1e3, 0.0),
+        "mn": (1e-3, 0.0),
+    },
+    "temperature_c": {
+        "c": (1.0, 0.0),
+        "°c": (1.0, 0.0),
+        "degc": (1.0, 0.0),
+        "k": (1.0, -273.15),
+    },
+}
+
+
+def _parse_quantity(value: Any, unit_family: str) -> float | None:
+    """Parse a Mechanical quantity string and convert it to the target SI unit.
+
+    Returns None for missing values, non-finite numbers, malformed text or an
+    unknown unit. Silent unit mismatches (e.g. treating [mm] as [m]) are
+    forbidden: unitless strings are kept as already being in the target unit,
+    but any explicit unit outside the known table is rejected.
+    """
+
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return number if math.isfinite(number) else None
+    match = _QUANTITY_RE.match(str(value))
+    if not match:
+        return None
+    number = float(match.group(1))
+    if not math.isfinite(number):
+        return None
+    unit = match.group(2)
+    if unit is None:
+        return number
+    unit_key = unit.strip().lower().replace(" ", "")
+    spec = _UNIT_FACTORS.get(unit_family, {}).get(unit_key)
+    if spec is None:
+        return None
+    factor, offset = spec
+    result = number * factor + offset
+    return result if math.isfinite(result) else None
+
+
+_INVENTORY_HASH_MISSING_MSG = (
+    "inventory 缺少 model_sha256（旧版盘点）；无法核对盘点与当前模型是否同一文件，"
+    "请对当前模型重新运行 inventory；如确需使用未验证盘点，"
+    "显式传入 --allow-unverified-inventory"
+)
+
+
+def _inventory_binding_status(
+    inventory: dict[str, Any], model_path: Path
+) -> tuple[str, str | None]:
+    """Compare an inventory's recorded model hash with the current model file."""
+
+    recorded = inventory.get("model_sha256")
+    if not isinstance(recorded, str) or not recorded.strip():
+        return "missing", _INVENTORY_HASH_MISSING_MSG
+    current = sha256_file(model_path).lower()
+    if recorded.strip().lower() != current:
+        return (
+            "mismatch",
+            "inventory.model_sha256 与当前模型文件 SHA-256 不一致："
+            f"inventory={recorded!r} model={current!r}；请对当前模型重新运行 inventory",
+        )
+    return "verified", None
+
+
+def _validate_readback(after: dict[str, Any]) -> str | None:
+    if not isinstance(after, dict) or not after:
+        return "results_after_update.json 为空或不是 JSON 对象"
+    status = after.get("readback_status")
+    if status != "OK":
+        detail = after.get("error") or "; ".join(
+            f"{key}={after[key]!r}"
+            for key in ("error", "analysis_error", "materials_error")
+            if after.get(key)
+        )
+        return f"readback_status={status!r}" + (f"; {detail}" if detail else "")
+    for key in ("error", "analysis_error", "materials_error"):
+        if after.get(key):
+            return f"readback 含失败标记 {key}={after[key]!r}"
+    return None
+
+
+def _validate_metrics(metrics: dict[str, Any]) -> str | None:
+    if not isinstance(metrics, dict) or not metrics:
+        return "指标摘要为空"
+    numeric_count = 0
+    for key, value in metrics.items():
+        if key.endswith(("_m", "_Pa", "_C", "_N")):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return f"指标 {key} 缺失或不是数值: {value!r}"
+            if not math.isfinite(float(value)):
+                return f"指标 {key} 不是有限数: {value!r}"
+            numeric_count += 1
+        elif key.endswith("_state") and value != "Solved":
+            return f"指标状态 {key}={value!r} 不是 Solved"
+    if numeric_count == 0:
+        return "指标摘要中没有数值指标"
+    if "material_mode" in metrics:
+        mode = metrics["material_mode"]
+        if not isinstance(mode, str) or not mode:
+            return f"material_mode 缺失或非法: {mode!r}"
+    if "material" in metrics and not isinstance(metrics["material"], dict):
+        return f"material 摘要缺失或非法: {metrics['material']!r}"
+    return None
+
+
+def _validate_route_evidence(route: str, raw: dict[str, Any]) -> str | None:
+    """Route-specific semantic checks that go beyond metric parsing."""
+
+    if not isinstance(raw, dict) or not raw:
+        return "results.json 为空或不是 JSON 对象"
+    if "setup_complete" in raw and str(raw.get("setup_complete")) != "1":
+        return f"setup_complete={raw.get('setup_complete')!r} 不是 '1'"
+    if route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION:
+        if str(raw.get("setup_complete")) != "1":
+            return f"setup_complete={raw.get('setup_complete')!r} 不是 '1'"
+        for prefix in ("static", "modal", "rv"):
+            for suffix in ("state", "solution_state"):
+                key = f"final_{prefix}_{suffix}"
+                if raw.get(key) != "Solved":
+                    return f"{key}={raw.get(key)!r} 不是 Solved"
+    return None
+
+
+def _source_file_changed(path: Path, frozen: bytes) -> bool:
+    try:
+        return path.read_bytes() != frozen
+    except OSError:
+        return True
 
 
 def _summarize_metrics(route: str, raw: dict[str, Any], after: dict[str, Any] | None = None) -> dict[str, Any]:
     if route in ("static_loads", "static_multimaterial"):
         return {
-            "max_total_deformation_m": _parse_first_number(raw.get("max_total_deformation")),
-            "max_equivalent_stress_Pa": _parse_first_number(raw.get("max_equivalent_stress")),
-            "reaction_total_N": _parse_first_number(raw.get("reaction_total")),
+            "max_total_deformation_m": _parse_quantity(raw.get("max_total_deformation"), "length_m"),
+            "max_equivalent_stress_Pa": _parse_quantity(raw.get("max_equivalent_stress"), "stress_pa"),
+            "reaction_total_N": _parse_quantity(raw.get("reaction_total"), "force_n"),
             "material_mode": raw.get("material_mode"),
         }
     if route == "steady_thermal":
         return {
-            "min_temperature_C": _parse_first_number(raw.get("min_temperature")),
-            "max_temperature_C": _parse_first_number(raw.get("max_temperature")),
-            "avg_temperature_C": _parse_first_number(raw.get("avg_temperature")),
+            "min_temperature_C": _parse_quantity(raw.get("min_temperature"), "temperature_c"),
+            "max_temperature_C": _parse_quantity(raw.get("max_temperature"), "temperature_c"),
+            "avg_temperature_C": _parse_quantity(raw.get("avg_temperature"), "temperature_c"),
             "material": raw.get("material"),
         }
     if route == "random_vibration":
         return {
-            "random_1sigma_directional_deformation_m": _parse_first_number(
-                raw.get("baseline_rv_directional_deformation_maximum")
+            "random_1sigma_directional_deformation_m": _parse_quantity(
+                raw.get("baseline_rv_directional_deformation_maximum"), "length_m"
             ),
-            "random_1sigma_equivalent_stress_Pa": _parse_first_number(
-                raw.get("baseline_rv_equivalent_stress_maximum")
+            "random_1sigma_equivalent_stress_Pa": _parse_quantity(
+                raw.get("baseline_rv_equivalent_stress_maximum"), "stress_pa"
             ),
-            "scaled_4x_directional_deformation_m": _parse_first_number(
-                raw.get("scaled_rv_directional_deformation_maximum")
+            "scaled_4x_directional_deformation_m": _parse_quantity(
+                raw.get("scaled_rv_directional_deformation_maximum"), "length_m"
             ),
-            "scaled_4x_equivalent_stress_Pa": _parse_first_number(
-                raw.get("scaled_rv_equivalent_stress_maximum")
+            "scaled_4x_equivalent_stress_Pa": _parse_quantity(
+                raw.get("scaled_rv_equivalent_stress_maximum"), "stress_pa"
             ),
             "material_mode": raw.get("material_mode"),
         }
     if route == "response_spectrum_srs":
         return {
-            "shock_directional_deformation_max_m": _parse_first_number(
-                raw.get("final_rs_directional_deformation_maximum")
+            "shock_directional_deformation_max_m": _parse_quantity(
+                raw.get("final_rs_directional_deformation_maximum"), "length_m"
             ),
-            "shock_equivalent_stress_max_Pa": _parse_first_number(
-                raw.get("final_rs_equivalent_stress_maximum")
+            "shock_equivalent_stress_max_Pa": _parse_quantity(
+                raw.get("final_rs_equivalent_stress_maximum"), "stress_pa"
             ),
             "modal_state": raw.get("final_modal_state"),
             "response_spectrum_state": raw.get("final_rs_state"),
@@ -304,42 +495,46 @@ def _summarize_metrics(route: str, raw: dict[str, Any], after: dict[str, Any] | 
     if route == "thermal_structural_one_way":
         readback = after or {}
         return {
-            "temperature_max_C": _parse_first_number(readback.get("thermal_result_TemperatureResult_maximum")),
-            "temperature_min_C": _parse_first_number(readback.get("thermal_result_TemperatureResult_minimum")),
-            "structural_directional_deformation_max_m": _parse_first_number(
-                readback.get("structural_result_DirectionalDeformation_maximum")
+            "temperature_max_C": _parse_quantity(
+                readback.get("thermal_result_TemperatureResult_maximum"), "temperature_c"
             ),
-            "structural_directional_deformation_global_average_m": _parse_first_number(
-                readback.get("structural_result_DirectionalDeformation_average")
+            "temperature_min_C": _parse_quantity(
+                readback.get("thermal_result_TemperatureResult_minimum"), "temperature_c"
             ),
-            "structural_equivalent_stress_max_Pa": _parse_first_number(
-                readback.get("structural_result_EquivalentStress_maximum")
+            "structural_directional_deformation_max_m": _parse_quantity(
+                readback.get("structural_result_DirectionalDeformation_maximum"), "length_m"
+            ),
+            "structural_directional_deformation_global_average_m": _parse_quantity(
+                readback.get("structural_result_DirectionalDeformation_average"), "length_m"
+            ),
+            "structural_equivalent_stress_max_Pa": _parse_quantity(
+                readback.get("structural_result_EquivalentStress_maximum"), "stress_pa"
             ),
             "thermal_state": readback.get("thermal_analysis_state"),
             "structural_state": readback.get("structural_analysis_state"),
         }
     if route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION:
         return {
-            "static_total_deformation_max_m": _parse_first_number(
-                raw.get("static_total_deformation_maximum")
+            "static_total_deformation_max_m": _parse_quantity(
+                raw.get("static_total_deformation_maximum"), "length_m"
             ),
-            "static_equivalent_stress_max_Pa": _parse_first_number(
-                raw.get("static_equivalent_stress_maximum")
+            "static_equivalent_stress_max_Pa": _parse_quantity(
+                raw.get("static_equivalent_stress_maximum"), "stress_pa"
             ),
-            "static_reaction_total_N": _parse_first_number(
-                raw.get("static_reaction_total")
+            "static_reaction_total_N": _parse_quantity(
+                raw.get("static_reaction_total"), "force_n"
             ),
-            "random_1sigma_directional_deformation_m": _parse_first_number(
-                raw.get("baseline_rv_directional_deformation_maximum")
+            "random_1sigma_directional_deformation_m": _parse_quantity(
+                raw.get("baseline_rv_directional_deformation_maximum"), "length_m"
             ),
-            "random_1sigma_equivalent_stress_Pa": _parse_first_number(
-                raw.get("baseline_rv_equivalent_stress_maximum")
+            "random_1sigma_equivalent_stress_Pa": _parse_quantity(
+                raw.get("baseline_rv_equivalent_stress_maximum"), "stress_pa"
             ),
-            "scaled_4x_directional_deformation_m": _parse_first_number(
-                raw.get("scaled_rv_directional_deformation_maximum")
+            "scaled_4x_directional_deformation_m": _parse_quantity(
+                raw.get("scaled_rv_directional_deformation_maximum"), "length_m"
             ),
-            "scaled_4x_equivalent_stress_Pa": _parse_first_number(
-                raw.get("scaled_rv_equivalent_stress_maximum")
+            "scaled_4x_equivalent_stress_Pa": _parse_quantity(
+                raw.get("scaled_rv_equivalent_stress_maximum"), "stress_pa"
             ),
             "material_mode": raw.get("material_mode"),
             "static_state": raw.get("final_static_state"),
@@ -449,6 +644,7 @@ def run_case(
     run_root: str | Path = DEFAULT_RUN_ROOT,
     element_size_mm: float = 2.0,
     allow_model_default_material: bool = False,
+    allow_unverified_inventory: bool = False,
     timeout_s: int = 1800,
     setup_timeout_s: int = 600,
 ) -> PipelineOutcome:
@@ -477,6 +673,29 @@ def run_case(
         raise ValueError(f"run dir 必须为 ASCII: {run_dir}")
     if run_dir.exists():
         raise FileExistsError(f"拒绝复用已有运行目录: {run_dir}")
+
+    binding_state, binding_error = _inventory_binding_status(inventory, bundle.model_path)
+    if binding_state == "mismatch":
+        raise ValueError(binding_error or "inventory model_sha256 mismatch")
+    if binding_state == "missing" and not allow_unverified_inventory:
+        raise ValueError(binding_error or _INVENTORY_HASH_MISSING_MSG)
+    inventory_binding = {
+        "state": binding_state,
+        "verified": binding_state == "verified",
+        "reason": binding_error if binding_state == "missing" else None,
+    }
+    if binding_state == "missing":
+        assumptions = tuple(assumptions) + (
+            "inventory_model_binding: unverified — inventory 缺少 model_sha256，"
+            "已显式允许（--allow-unverified-inventory）；盘点与模型一致性未验证",
+        )
+
+    # Freeze the exact input bytes before any solver may start.  Snapshots written
+    # after the run use these bytes, so a mid-run edit of the source YAML or
+    # inventory cannot silently change what the manifest claims was executed.
+    case_bytes = bundle.source_path.read_bytes()
+    inv_bytes = inv_path.read_bytes()
+
     if route == "response_spectrum_srs":
         batch = run_modal_shock_linked(
             run_dir,
@@ -510,11 +729,28 @@ def run_case(
     raw: dict[str, Any] = {}
     after: dict[str, Any] = {}
     error: str | None = None
+    metrics: dict[str, Any] = {}
     if transport_ok:
         raw_path, after_path = run_dir / "results.json", run_dir / "results_after_update.json"
         if raw_path.is_file() and after_path.is_file():
-            raw = json.loads(raw_path.read_text(encoding="utf-8"))
-            after = json.loads(after_path.read_text(encoding="utf-8"))
+            try:
+                raw = json.loads(raw_path.read_text(encoding="utf-8"))
+                after = json.loads(after_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                transport_ok = False
+                error = f"结果 JSON 无法读取: {exc}"
+            else:
+                if not isinstance(raw, dict) or not isinstance(after, dict):
+                    validation_error: str | None = "results.json / results_after_update.json 不是 JSON 对象"
+                else:
+                    validation_error = _validate_readback(after)
+                    if validation_error is None:
+                        metrics = _summarize_metrics(route, raw, after)
+                        validation_error = _validate_metrics(metrics) or _validate_route_evidence(route, raw)
+                if validation_error is not None:
+                    transport_ok = False
+                    error = f"结果验证失败: {validation_error}"
+                    metrics = {}
         else:
             transport_ok = False
             error = "results.json or results_after_update.json missing after reported success"
@@ -525,14 +761,24 @@ def run_case(
             if path.is_file():
                 details.append(f"{name}: {path.read_text(encoding='utf-8', errors='replace')[:500]}")
         error = "; ".join(details) or f"solver batch failed rc={batch.returncode} timed_out={batch.timed_out}"
-    metrics = _summarize_metrics(route, raw, after) if transport_ok else {}
+    source_changed = {
+        "case": _source_file_changed(bundle.source_path, case_bytes),
+        "inventory": _source_file_changed(inv_path, inv_bytes),
+    }
+    if any(source_changed.values()):
+        assumptions = tuple(assumptions) + (
+            "input_source_changed_during_run: "
+            + ", ".join(sorted(key for key, changed in source_changed.items() if changed))
+            + "（运行使用启动前冻结的输入快照）",
+        )
 
-    # Persist immutable snapshots and hash-linked manifest after the run (post-run registration).
+    # Persist immutable pre-run snapshots and hash-linked manifest after the run.
     input_dir = run_dir / "input"
+    input_dir.mkdir(parents=True, exist_ok=True)
     case_snap = input_dir / "case_snapshot.yaml"
     inv_snap = input_dir / "inventory_snapshot.json"
-    shutil.copy2(bundle.source_path, case_snap)
-    shutil.copy2(inv_path, inv_snap)
+    case_snap.write_bytes(case_bytes)
+    inv_snap.write_bytes(inv_bytes)
     staged_geoms = [p for p in input_dir.iterdir() if p.is_file() and p not in (case_snap, inv_snap)]
     inputs = [
         make_input_ref(run_dir, "case", case_snap),
@@ -598,6 +844,8 @@ def run_case(
         "resolution": resolution,
         "transport": json.loads(batch.to_json()),
         "readback": after,
+        "inventory_model_binding": inventory_binding,
+        "input_source_changed_during_run": source_changed,
     }
     (run_dir / "pipeline_resolution.json").write_text(
         json.dumps(audit_extra, ensure_ascii=False, indent=2), encoding="utf-8"
