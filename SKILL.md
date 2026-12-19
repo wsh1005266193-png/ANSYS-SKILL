@@ -1,11 +1,11 @@
 ---
 name: ansys-automation
-description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含统一 run_case CLI（静力多载荷/多材料、稳态热含 k/cp、随机振动 PSD、SRS 响应谱、单向热-结构耦合）、v0.6.0 声明式多任务块链 workflow（当前打通 static_structural → 预应力 modal → 基础 random_vibration）、独立网格划分命令 mesh-structural 与 mesh-thermal（仅 Mechanical 固体导热；--all-levels 单会话三档；不做 Fluent 流体网格）、真实 Workbench/Mechanical 适配、RunManifest 证据、输入契约与离线 plan 预检，以及阶段 B 的环境/许可探测和冒烟基线。用于请求涉及 ANSYS/Mechanical/Workbench 自动化、网格划分、仿真基准或输入校验的任务；其它组合多物理、螺栓孔位自动映射与流体网格未接入。几何前处理见子技能 sim-geom-opt（subskills/sim-geom-opt/SKILL.md）；Fluent 可视化见子技能 ansys-fluent-visualization。
+description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含统一 run_case CLI（静力多载荷/多材料、稳态热含 k/cp、随机振动 PSD、SRS 响应谱、单向热-结构耦合；v0.7.0 新增 harmonic_response 谐响应、transient_structural 瞬态结构、static_fatigue 疲劳、static_topology_optimization 拓扑优化、thermal_static_chain 稳态热→静力链）、v0.7.0 声明式多任务块链 workflow（9 条已验证链：static→modal、static→modal→random_vibration、modal→random_vibration、modal→SRS、modal→harmonic、modal→transient、steady_thermal→static、static→fatigue、static→topology）、独立网格划分命令 mesh-structural 与 mesh-thermal（仅 Mechanical 固体导热；--all-levels 单会话三档；不做 Fluent 流体网格）、真实 Workbench/Mechanical 适配、RunManifest 证据、输入契约与离线 plan 预检，以及阶段 B 的环境/许可探测和冒烟基线。用于请求涉及 ANSYS/Mechanical/Workbench 自动化、网格划分、仿真基准、输入校验或输入模板的任务；预应力 SRS、预应力 harmonic/transient、热-结构下游动力学链、疲劳的 harmonic/transient/RV 上游、拓扑非 static 准则与 Design Validation 下游链、螺栓孔位自动映射与 Fluent 流体网格未接入。几何前处理见子技能 sim-geom-opt（subskills/sim-geom-opt/SKILL.md）；Fluent 可视化见子技能 ansys-fluent-visualization。
 ---
 
-# ANSYS Automation（2026-12-18 更新）
+# ANSYS Automation（2026-12-19 更新）
 
-当前发布版本：`0.7.0`（见 `VERSION` / `CHANGELOG.md`）。
+当前发布版本：`0.7.1`（v0.7.0 特性 + 2026-12-19 三份审查合并修复；见 `VERSION` / `CHANGELOG.md` / `docs/AUDIT_REMEDIATION_2026-12-19.md`）。
 
 ## 当前定位与真实边界
 
@@ -20,19 +20,20 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 | `static_multimaterial` | ≥2 材料 MatML 导入独立赋给 body；1 个 fixed、1 个 force；无 gravity/pressure |
 | `steady_thermal` | 恰好 1 个热源（体发热或面热流）、1 个 fixed 温度端；无对流时其余面绝热；支持模型默认材料显式 opt-in 或显式 `k/cp` 原地覆盖 |
 | `random_vibration` | 单材料、单活动体、单 fixed、正 X/Y/Z 基础 PSD；默认模板 1% 阻尼、6 阶；`damping_ratio` 非空会拒绝 |
-| `response_spectrum_srs` | `shock.kind=srs`，正 X/Y/Z、单活动体、默认材料；CQC/SRSS、默认 2% 阻尼；不接时程/冲击 PSD/预应力 |
+| `response_spectrum_srs` | `shock.kind=srs`，正 X/Y/Z、单活动体；默认材料或显式单材料 E/ν/ρ override（k/cp、强度字段不接受）；CQC/SRSS、默认 2% 阻尼；不接时程/冲击 PSD/预应力 |
 | `thermal_structural_one_way` | `coupling: thermal_structural_one_way`；单面总热流 → 结构热膨胀；单活动体、固定端同时定温、其余绝热；无机械载荷/重力/对流，默认材料；`allow_model_default_material=True` 必需或显式参数传递 |
 | `static_prestressed_modal_random_vibration`（v0.6.0 引入，v0.6.1 验证，`workflow` 链） | `workflow: static_structural → modal → random_vibration`：Static Structural（重力/多 force/pressure + 固定）→ 预应力 Modal（`PreStressEnvironmentModalIC`）→ 基础 PSD 随机振动（`ModalEnvironmentPSDIC`）；单材料/单活动体、显式 E/ν/ρ；固定约束只加在 Static 并作为 PSD BoundaryCondition；模板默认 1% 阻尼、6 阶、PSD 4×→1× 线性度标定；网格 2.0 mm 显式生效并回读确认。真机基准 `prestressed_rv_case/chain05`（v0.6.1）三分析 Solved、`readback_status=OK`、RunManifest 校验通过 |
 | `plan`（离线） | 不启动求解，列出分析族、所需选择器、缺失规则、缺模型/盘点与阻塞 |
 | `optimize-geometry`（可选，v0.4.0 引入，当前 v0.4.1） | 经本仓库子技能 `subskills/sim-geom-opt` 对 STEP 做结构/稳态热/瞬态热/Icepak 几何前处理；不划网格、不求解；在子技能独立 venv 子进程运行，不改现有求解路径 |
 | `mesh-structural`（v0.5.0） | Mechanical mesh-only（不求解）：auto/显式尺寸与三档倍率、二次单元、曲率捕获、body/face 局部 sizing、`UseAdaptiveSizing=False` 回读核对、结构专属质量门槛、ANSYS 原生 Warning/Error 统计、mesh_preview、RunManifest；`--all-levels` 单会话三档。基准梁三档 66 s 全过；Cantilever 支架如实 quality_failed |
 | `mesh-thermal`（v0.5.0，仅 `medium: solid`） | Mechanical mesh-only（Steady-State Thermal 宿主模板，不求解）：一次单元、热专属尺寸/门槛、face/body 局部加密、`UseAdaptiveSizing=False`；`--all-levels` 单会话三档基准全过；`medium: fluid`（Fluent CFD/共轭传热）显式拒绝为预留/当前范围外 |
+| v0.7.0 新增单组与组合链 | `harmonic_response`、`transient_structural`、`static_fatigue`、`static_topology_optimization`、`thermal_static_chain` 及其 workflow 包装（共 9 条链）；范围、限制与真机证据见下文“v0.7.0 新增单组与组合链”与 `CHANGELOG.md` `[0.7.0]` |
 
 **明确未完成/一律拒绝（不静默忽略）**：
-- 多任务块链 v0.6.0 只支持 `static_structural → modal → random_vibration` 这一条线性单链；`static→modal→SRS`、带机械载荷/重力的热-结构组合、热+PSD、静力+PSD、随机+冲击、并行/分支 DAG 等仍未接入；
+- v0.6.0 基线链为 `static_structural → modal → random_vibration`；v0.7.0 已将 workflow 扩展到 9 条线性链（见下文“v0.7.0 新增单组与组合链”与 `docs/WORKFLOW_CHAINS.md`）。`static→modal→SRS`、预应力 harmonic/transient、带机械载荷/重力的热-结构下游动力学链、热+PSD、静力+PSD、随机+冲击、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、并行/分支 DAG 等仍未接入；
 - 螺栓位置→孔/接触面自动映射；`mechanical_bolts.py` 仅有显式 face ID 梁等效原型；
 - 多材料热/动态、体发热与热-结构耦合组合、时程冲击/冲击 PSD；
-- 疲劳/断裂/塑性等未接入分析；
+- 疲劳仅接入 static 上游的 StressLife（v0.7.0）；断裂/塑性、疲劳的 harmonic/transient/RV 上游等未接入；
 - `requested_metrics` 非空当前所有 route 都拒绝；
 - 网格能力不含 Fluent 流体/共轭传热网格（`medium: fluid` 拒绝）；`MeshOptimization/TargetQuality` 已评估但暂缓、不在默认中；不自动识别热源/接触/螺栓孔、不做壳体/梁、不自动求解或自动评估数值收敛、未把网格回灌 `run-case`；
 - 真实用户 CAD/边界/材料未提供时没有最终产品结果。
@@ -83,7 +84,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 - `plan`/`preview` 的 `one_shot_supported` 要求 `blockers==[]`；workflow 计划额外拒绝显式阻尼、负方向、零 PSD、非正压力、未应用材料附加字段；preview 会调用 workflow resolver 暴露活动体/面归属错误。
 - `SolverLease` 带 owner token、释放时核对、可回收同主机已退出 PID 的陈旧锁；`run-case` 的等锁与求解共享同一个 `timeout_s` 总预算。
 
-## 多任务块链（workflow，v0.6.0）
+## 多任务块链（workflow）—— v0.6.0 基线链
 
 ```yaml
 workflow:
@@ -92,10 +93,10 @@ workflow:
   - {id: base_rv, kind: random_vibration, depends_on: [modal_prestressed]}
 ```
 
-- 顶层 `loads`/`gravity` 是 Static 段载荷；`random_vibration` 是 RV 段输入；`supports` 的 fixed 约束只施加在 Static，经预应力链传给 Modal，PSD 的 `BoundaryCondition` 引用 Static 的 FixedSupport（v252 实测；Modal/RV 上另加 FixedSupport 会停留在 UnderDefined）。
-- 范围：单链且每步只依赖紧邻前一步；单材料（显式 E/ν/ρ）、单活动体、单 fixed；仅 force/pressure/gravity；不接 bolts/thermal/shock/requested_metrics。任何其它链或未编排输入都会被 `plan`/`run-case` 显式拒绝。
+- 以上是 v0.6.0 基线链 `static_structural → modal → random_vibration` 的语义（v0.6.1 真机基准 `chain05`）：顶层 `loads`/`gravity` 是 Static 段载荷；`random_vibration` 是 RV 段输入；`supports` 的 fixed 约束只施加在 Static，经预应力链传给 Modal，PSD 的 `BoundaryCondition` 引用 Static 的 FixedSupport（v252 实测；Modal/RV 上另加 FixedSupport 会停留在 UnderDefined）。
+- 基线链范围：单链且每步只依赖紧邻前一步；单材料（显式 E/ν/ρ）、单活动体、单 fixed；仅 force/pressure/gravity；不接 bolts/thermal/shock/requested_metrics。该范围只描述这条基线链；v0.7.0 已扩展的 9 条链见下一节与 `docs/WORKFLOW_CHAINS.md`，未编排的链/顶层字段仍会被 `plan`/`run-case` 显式拒绝。
 - 真机夹具：`cases/_benchmarks/prestressed_rv_case/case.yaml`（用户测试副本与证据在 `G:\测试文件\`）；v0.6.1 正式证据在 `G:\ansys_work\cae_auto\cases\prestressed_rv_case\chain05`；报告 `reports/G6_prestressed_modal_random.md`。
-- 设计、物理语义、假设与扩展点：`docs/WORKFLOW_CHAINS.md`；模板 `templates/prestressed_modal_rv_case.yaml`。
+- 设计、物理语义、假设与扩展点：`docs/WORKFLOW_CHAINS.md`；模板 `templates/prestressed_modal_rv_case.yaml` 与 `templates/` 下其余 v0.7.0 链模板。
 
 ## v0.7.0 新增单组与组合链（均已真机验证）
 
@@ -152,8 +153,8 @@ workflow:
 
 ## 输入与文档
 
-- 模板：`templates/user_case_full_template.yaml`
-- 多任务块链：`docs/WORKFLOW_CHAINS.md`、`templates/prestressed_modal_rv_case.yaml`
+- 模板：`templates/user_case_full_template.yaml`（全域字段参考，非一键可跑组合）
+- 多任务块链：`docs/WORKFLOW_CHAINS.md`、`templates/prestressed_modal_rv_case.yaml`、`templates/harmonic_response_template.yaml`、`templates/transient_structural_template.yaml`、`templates/static_fatigue_template.yaml`、`templates/static_topology_optimization_template.yaml`、`templates/thermal_static_chain_template.yaml`
 - 输入指南：`docs/USER_INPUT_GUIDE.md`
 - 可选几何前处理接口：`docs/GEOMETRY_OPTIMIZATION.md`
 - 网格能力：`docs/MESHING.md`、`docs/mesh_fluid_notes.md`、`templates/mesh_*.yaml`、`cases/mesh/`、`reports/mesh_*.md`
@@ -170,13 +171,13 @@ workflow:
 | `src/cae_auto/planning/` | 各分析族契约→求解配置解析；显式拒绝未实现组合；`plan` 预检 |
 | `src/cae_auto/ansys/` | 共享 Workbench 批处理/互斥锁、静力/多材料/热/PSD/SRS/耦合生成器与回读、RST 读取 |
 | `src/cae_auto/pipeline.py`, `cli.py` | 统一路由、RunManifest、指标摘要、`plan/inventory/run-case` CLI；`cli.py` 另含可选 `optimize-geometry` 分支（延迟导入） |
-| `src/cae_auto/planning/workflow.py` | `workflow` 链的图校验/拓扑排序与 v0.6.0 路由（仅 `static_structural → modal → random_vibration`） |
+| `src/cae_auto/planning/workflow.py` | `workflow` 链的图校验/拓扑排序与路由分派（v0.7.0 已接入 9 条线性链，清单见 `docs/WORKFLOW_CHAINS.md`；路由常量以代码为准） |
 | `src/cae_auto/planning/prestressed_modal_random_resolver.py` | 复用静态载荷与随机振动 resolver 生成两个阶段并校验一致性、收集假设/审计 |
 | `src/cae_auto/ansys/prestressed_modal_random.py` | 三分析 Mechanical 脚本生成/回读：`AddStaticStructuralAnalysis` + `AddModalAnalysis` + 模板 Spectrum 分析，`PreStressEnvironmentModalIC` / `ModalEnvironmentPSDIC` 链接 |
 | `src/cae_auto/geometry_optimization.py` | 可选几何前处理桥接：定位子技能 subskills/sim-geom-opt 与独立 venv，子进程调用并解析 JSON；不导入 OCP |
 | `src/cae_auto/meshing/` | 独立网格能力：`common`（尺寸/质量门槛/报告/Manifest 底座）、`backends/mechanical_mesh.py`（单档脚本与回读）、`backends/mechanical_study.py`（单会话多档）、`structural`（结构）、`thermal`（仅 solid；fluid 显式拒绝） |
 | `src/cae_auto/run_manifest.py` | 版本化运行清单、阶段状态机、证据/SHA-256 校验 |
-| `tests/unit/` | 离线单测（v0.7.0 当前 2749 passed，2 PyVista warnings）；部分测试引用本机真实运行目录 |
+| `tests/unit/` | 离线单测（最新结果与测试基线以 `CHANGELOG.md` / 仓库实际运行为准）；部分测试引用本机真实运行目录 |
 | `cases/_benchmarks/` | 受控夹具：解析悬臂、载荷、多材料两段杆、热、随机振动、SRS、热-结构耦合 |
 | `scripts/core/` 等 | 保留的阶段 B 旧入口：环境/许可探测、gRPC/ACT 冒烟、单位换算、基础几何体检、MAPDL 验证模式守卫 |
 

@@ -203,8 +203,8 @@ def _validate_fluid_section(raw: Any, label: str) -> dict[str, Any]:
     }
 
 
-def load_mesh_defaults(path: str | Path | None = None) -> dict[str, Any]:
-    """Load and strictly validate ``config/mesh_defaults.yaml``."""
+def _load_defaults_document(path: str | Path | None) -> dict[str, Any]:
+    """Load the YAML root and validate only root-level metadata."""
     source = Path(path) if path is not None else defaults_path()
     if not source.is_file():
         raise MeshDefaultsError(f"mesh 默认配置文件不存在: {source}")
@@ -217,12 +217,25 @@ def load_mesh_defaults(path: str | Path | None = None) -> dict[str, Any]:
         raise MeshDefaultsError(f"mesh_defaults 含未知顶层键: {extra_root}")
     if root.get("schema_version") != "1.0":
         raise MeshDefaultsError(f"mesh_defaults.schema_version 必须为 '1.0'，实际 {root.get('schema_version')!r}")
-    if "structural" not in root or "thermal" not in root:
-        raise MeshDefaultsError("mesh_defaults 需要 structural 与 thermal 两段")
+    return root
+
+
+def _thermal_section(root: Mapping[str, Any]) -> dict[str, Any]:
+    if "thermal" not in root:
+        raise MeshDefaultsError("mesh_defaults 缺少 thermal 段")
     thermal = _require_mapping(root["thermal"], "thermal")
     extra_thermal = sorted(set(thermal) - {"solid", "fluid"})
     if extra_thermal:
         raise MeshDefaultsError(f"thermal 含未知键: {extra_thermal}")
+    return thermal
+
+
+def load_mesh_defaults(path: str | Path | None = None) -> dict[str, Any]:
+    """Load and strictly validate ``config/mesh_defaults.yaml``."""
+    root = _load_defaults_document(path)
+    if "structural" not in root or "thermal" not in root:
+        raise MeshDefaultsError("mesh_defaults 需要 structural 与 thermal 两段")
+    thermal = _thermal_section(root)
     if "solid" not in thermal or "fluid" not in thermal:
         raise MeshDefaultsError("thermal 需要 solid 与 fluid 两个分支（fluid 为预留段）")
     return {
@@ -236,12 +249,26 @@ def load_mesh_defaults(path: str | Path | None = None) -> dict[str, Any]:
 
 
 def structural_defaults(path: str | Path | None = None) -> dict[str, Any]:
-    return copy.deepcopy(load_mesh_defaults(path)["structural"])
+    """Load only the structural section; thermal sections are not validated."""
+    root = _load_defaults_document(path)
+    if "structural" not in root:
+        raise MeshDefaultsError("mesh_defaults 缺少 structural 段")
+    return copy.deepcopy(_validate_mechanical_section(root["structural"], "structural"))
 
 
 def thermal_solid_defaults(path: str | Path | None = None) -> dict[str, Any]:
-    return copy.deepcopy(load_mesh_defaults(path)["thermal"]["solid"])
+    """Load only thermal.solid; the reserved thermal.fluid is not validated."""
+    root = _load_defaults_document(path)
+    thermal = _thermal_section(root)
+    if "solid" not in thermal:
+        raise MeshDefaultsError("thermal 需要 solid 分支")
+    return copy.deepcopy(_validate_mechanical_section(thermal["solid"], "thermal.solid"))
 
 
 def thermal_fluid_defaults(path: str | Path | None = None) -> dict[str, Any]:
-    return copy.deepcopy(load_mesh_defaults(path)["thermal"]["fluid"])
+    """Load only the reserved thermal.fluid section; other sections are ignored."""
+    root = _load_defaults_document(path)
+    thermal = _thermal_section(root)
+    if "fluid" not in thermal:
+        raise MeshDefaultsError("thermal 需要 fluid 分支")
+    return copy.deepcopy(_validate_fluid_section(thermal["fluid"], "thermal.fluid"))

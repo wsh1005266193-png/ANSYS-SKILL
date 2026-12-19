@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from typing import Any, Mapping
 
 from .geometry import GeometrySummary
@@ -87,17 +88,27 @@ def scale_sizes_for_level(
 ) -> tuple[float, list[float], dict[str, Any]]:
     """Scale base sizes to a study level; records the factor actually applied."""
     factor = size_factor_for_level(level, refinement_factor)
+    base = _finite_positive(base_global_size_mm, "base_global_size_mm")
+    if isinstance(refinement_sizes_mm, (str, bytes)) or not isinstance(refinement_sizes_mm, Iterable):
+        raise ValueError(
+            "refinement_sizes_mm 必须是 mapping 或尺寸序列，实际 "
+            f"{type(refinement_sizes_mm).__name__}"
+        )
     if isinstance(refinement_sizes_mm, Mapping):
-        sizes = [float(v) for v in refinement_sizes_mm.values()]
+        raw_sizes = list(refinement_sizes_mm.values())
     else:
-        sizes = [float(v) for v in refinement_sizes_mm]
-    scaled_global = base_global_size_mm * factor
+        raw_sizes = list(refinement_sizes_mm)
+    sizes = [
+        _finite_positive(value, f"refinement_sizes_mm[{index}]")
+        for index, value in enumerate(raw_sizes)
+    ]
+    scaled_global = base * factor
     scaled_refinements = [s * factor for s in sizes]
     audit = {
         "level": level,
         "refinement_factor": float(refinement_factor),
         "size_factor": factor,
-        "base_global_size_mm": base_global_size_mm,
+        "base_global_size_mm": base,
         "level_global_size_mm": scaled_global,
         "rule": "coarse=h*r, medium=h, fine=h/r; all explicit refinements scale by the same factor",
     }

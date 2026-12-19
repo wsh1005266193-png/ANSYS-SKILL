@@ -1,0 +1,70 @@
+# v0.7.0 热-静力基础链模板：Steady-State Thermal → Static Structural
+#
+# 运行（仓库根目录，使用 .venv；先 plan 再 inventory 取真实 ID）：
+#   $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
+#
+# 字段契约：CaseSpec 的 thermal + loads/gravity + workflow（WorkflowStep）；resolver：planning/thermal_chain_resolver.py。
+# 真机验证路径：workflow steady_thermal → static_structural（CHANGELOG [0.7.0] phase2_thermal_chain；
+# 基准为 10 W 体发热 + 重力 + 20 N 端部力，热侧经 Workbench Imported Body Temperature 传入结构侧）。
+#
+# 范围/限制（均会显式拒绝而不是静默忽略）：
+#   - workflow 必须是 [steady_thermal, static_structural] 线性两段；不要写 coupling（workflow 显式拒绝）；
+#   - 单材料、单活动体、单个 fixed support：该 fixed 面同时作为热定温面（温度 = thermal.ambient_C）
+#     与结构 Fixed Support；其余未指定的面热侧显式绝热；
+#   - thermal 恰好 1 个热源（体发热 power_W 或 face 选择器做面热流），ambient_C 必填；
+#     可选对流需同时给 convection_W_m2K 与 convection_targets；无辐射/接触热阻；
+#   - 机械载荷至少一个（gravity / force / pressure，支持任意组合）；force/pressure/gravity 之外的类型拒绝；
+#   - 显式材料模式必须同时给 E/ν/ρ 与 k/cp（统一材料卡覆盖共享 Engineering Data；CTE α 保持导入模型默认并记录）；
+#     缺 k/cp 不允许回退模型默认材料；模型默认材料 opt-in 模式（material.properties 省略 +
+#     --allow-model-default-material）不适用于本 workflow 路径，二者不能混用；
+#   - 强度字段（yield/ultimate）不接受；不要启用 bolts / shock / random_vibration / coupling /
+#     harmonic_response / transient_structural / fatigue / topology_optimization / requested_metrics。
+#
+schema_version: "1.0"
+case_id: THERMAL_STATIC_CHAIN_CASE
+title: "Steady thermal -> one-way thermal-stress static structural"
+model:
+  file: input/model.step
+  units: mm
+materials:
+  - target: "body:ALL_BODIES"
+    grade: "AL-6061"
+    properties:                 # 统一材料卡：E/ν/ρ 与 k/cp 必须同时给
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+      thermal_conductivity_W_mK: 121.0
+      specific_heat_J_kgK: 900.0
+supports:
+  - type: fixed
+    target: "face:F_fixed"      # 同时是热定温面（温度 = ambient_C）与结构固定面
+thermal:
+  sources:
+    - target: "body:ALL_BODIES" # 恰好 1 个热源；体选择器 = 体发热 power_W（W），face 选择器 = 面总热流 power_W（W）
+      power_W: 10.0
+  ambient_C: 25.0               # 必填：定温面温度 / 对流环境温度（若启用）/ 热应变参考温度
+  # convection_W_m2K: 10.0      # 可选对流：必须与 convection_targets 同时给
+  # convection_targets: ["face:F_outer"]
+loads:
+  - type: force
+    target: "face:F_load"
+    vector_N: [0.0, -20.0, 0.0]
+gravity:
+  direction: [0.0, -1.0, 0.0]
+  acceleration_m_s2: 9.80665
+workflow:
+  - {id: thermal, kind: steady_thermal}
+  - {id: static, kind: static_structural, depends_on: [thermal]}
+selection_rules:                # 占位别名；请用 inventory 输出的真实面 ID 替换
+  "body:ALL_BODIES":
+    mode: body_name
+    names: ["REPLACE_WITH_REAL_BODY_NAME"]
+  "face:F_fixed":
+    mode: face_ids
+    ids: [1]
+  "face:F_load":
+    mode: face_ids
+    ids: [2]

@@ -14,8 +14,10 @@ fields, this resolver validates the shared combination and then calls:
   static material view (those are applied once on the shared material by the
   chain template, not by the static-only template).
 
-The two results are cross-checked for active body, fixed faces, element size
-and material properties before the combined setup is built.  In the explicit
+The two results are checked for the consistency invariants (active body, fixed
+faces, element size and material properties) before the combined setup is
+built; these are invariant guards over the same case inputs, not an independent
+verification of the solver.  In the explicit
 model-default-material opt-in mode (``material.properties is None`` and
 ``allow_model_default_material=True``) the static-side selection logic is
 re-applied here with the same shared selector rule engine, since the
@@ -163,7 +165,6 @@ def _build_static_side_for_default_material(
     case: CaseSpec,
     inventory: dict[str, Any],
     active_ids: tuple[int, ...],
-    fixed_ids: tuple[int, ...],
 ) -> tuple[GravityLoad | None, tuple[ForceLoad, ...], tuple[PressureLoad, ...], list[SelectionAudit]]:
     """Selection logic equivalent to static_loads_resolver, with material=None."""
     audits: list[SelectionAudit] = []
@@ -329,7 +330,9 @@ def build_thermal_static_chain_setup_from_case(
     )
     thermal_setup = thermal_resolved.setup
 
-    # --- Static side.
+    # --- Static side.  The comparisons below are invariant guards: both sides
+    # are derived from the same validated case, so they document consistency
+    # rather than independently verifying solver behaviour.
     if unified is not None:
         assert props is not None
         static_props = props.model_copy(
@@ -396,7 +399,6 @@ def build_thermal_static_chain_setup_from_case(
             case,
             inventory,
             tuple(thermal_resolved.active_body_ids),
-            tuple(thermal_setup.temperature_face_ids),
         )
         audits = _dedupe_audits(list(thermal_resolved.audits) + load_audits)
 

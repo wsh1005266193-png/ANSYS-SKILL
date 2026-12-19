@@ -1,23 +1,39 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "cae-auto"
-version = "0.7.0"
+version = "0.7.1"
 description = "ANSYS Workbench/Mechanical automation pipeline for the CAE-AUTO workspace"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+classifiers = [
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+]
 dependencies = [
   "pydantic>=2.10,<3",
   "PyYAML>=6.0,<7",
 ]
 
 [project.optional-dependencies]
+# PyAnsys automation stack (Mechanical/Workbench adapters, RST reader, legacy smoke entries).
 ansys = [
   "ansys-mechanical-core==0.13.5",
+  "ansys-mapdl-core==0.74.1",
   "ansys-workbench-core==0.15.0",
 ]
-test = ["pytest>=8"]
+# Fluent visualization subskill (own environment) and local baseline probes; not imported by core.
+fluent = [
+  "ansys-fluent-core==0.45.0",
+  "pandas==2.3.3",
+  "matplotlib==3.11.2",
+]
+test = ["pytest==9.2.0"]
+# Geometry fixture generators in cases/_benchmarks only (not needed at runtime).
+dev = ["gmsh==4.15.2"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}

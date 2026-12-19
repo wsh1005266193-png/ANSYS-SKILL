@@ -1,4 +1,5 @@
 # 稳态热（P0）参数模板 —— 未指定的项填默认值，标注「默认值，需复核」
+# 旧阶段 A/B 参数模板：仅旧入口/scripts/core/config_loader.py 自检使用，不是 run_case/CaseSpec 输入（CaseSpec 输入模板见 templates/）。
 module: mapdl_steady_thermal
 
 geometry:
@@ -24,7 +25,7 @@ boundary_conditions:
       h_w_m2k: 10.0              # 默认值，需复核
       ambient_c: 22.0            # 默认值，需复核
   heat_flux_w_m2: []             # [{selection, value}]
-  heat_gen_w_m3: []              # [{volume_selection, value}]（体热源，如芯片功耗）
+  heat_gen_w_m3: []              # [{volume_selection, value}]（体积发热率 W/m³；芯片总功耗 W 须除以发热体体积换算）
   radiation: []                  # [{selection, emissivity, ambient_c}]；默认不启用，需复核
   contact_pairs: []              # [{master, slave, tcc_w_m2k: 默认值需复核}] 接触热导
 

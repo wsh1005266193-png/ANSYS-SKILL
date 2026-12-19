@@ -1,0 +1,62 @@
+# v0.7.0 瞬态结构模板（v1 仅 MSUP）：Modal → Transient Structural
+#
+# 运行（仓库根目录，使用 .venv；先 plan 再 inventory 取真实 ID）：
+#   $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
+#
+# 字段契约：src/cae_auto/contract/models.py 的 TransientStructuralSpec；resolver：planning/transient_resolver.py。
+# 本模板走已真机验证的 workflow 包装：modal → transient_structural（CHANGELOG [0.7.0] phase1_transient_chain）。
+# 若只需单组 transient_structural：删去下面的 workflow 块即可（同一 resolver 处理单组输入，workflow 必须缺省）。
+#
+# 范围/限制（v1，均会显式拒绝而不是静默忽略）：
+#   - method 必须显式写 msup（并给出 damping_ratio）：direct 因 v252 模板 SolutionMethod 只读
+#     （固定为 ModeSuperposition）被显式拒绝；
+#   - 单材料、单活动体、单个 fixed support 条目；必须显式 E/ν/ρ，k/cp/强度字段不接受；
+#   - 不要同时启用 loads / gravity / thermal / bolts / random_vibration / shock / coupling /
+#     harmonic_response / fatigue / topology_optimization / requested_metrics；
+#   - 仅单个时程激励：force 或 pressure（pressure 的 value 不得为负）；history 至少 2 点，
+#     必须从 time_s=0 开始且严格递增，末时刻与 end_time_s 保持一致；time_step_s <= end_time_s。
+#
+schema_version: "1.0"
+case_id: TRANSIENT_STRUCTURAL_CASE
+title: "Transient structural: modal basis + ramped force history"
+model:
+  file: input/model.step
+  units: mm
+materials:
+  - target: "body:ALL_BODIES"
+    grade: "AL-6061"
+    properties:                 # 显式 E/ν/ρ；瞬态不使用 k/cp 与强度字段
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+supports:
+  - type: fixed
+    target: "face:F_fixed"
+transient_structural:
+  method: msup                  # v1 仅 msup；不要写 direct（会被显式拒绝）
+  end_time_s: 0.1
+  time_step_s: 0.01             # 必须 <= end_time_s
+  damping_ratio: 0.02           # msup 必填，(0, 1)
+  excitation:
+    type: force                 # force 或 pressure（pressure 时间历程 value 不得为负）
+    target: "face:F_load"
+    history:                    # >=2 点；time_s 从 0 开始且严格递增
+      - {time_s: 0.0, value: 0.0}
+      - {time_s: 0.05, value: 100.0}
+      - {time_s: 0.1, value: 100.0}
+workflow:
+  - {id: modal, kind: modal}
+  - {id: transient, kind: transient_structural, depends_on: [modal]}
+selection_rules:                # 占位别名；请用 inventory 输出的真实面 ID 替换
+  "body:ALL_BODIES":
+    mode: body_name
+    names: ["REPLACE_WITH_REAL_BODY_NAME"]
+  "face:F_fixed":
+    mode: face_ids
+    ids: [1]
+  "face:F_load":
+    mode: face_ids
+    ids: [2]

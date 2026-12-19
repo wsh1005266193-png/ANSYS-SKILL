@@ -774,6 +774,25 @@ def apply_pressure_loads(analysis, selection_enum):
     return records
 
 
+def copy_solver_log(analysis, filename):
+    folder = clean(analysis.SolverFilesDirectory)
+    source = os.path.join(folder, "solve.out")
+    if not os.path.isfile(source):
+        raise Exception("solver log missing: %s" % source)
+    fin = open(source, "rb")
+    try:
+        payload = fin.read()
+    finally:
+        fin.close()
+    target = os.path.join(RD, filename)
+    fout = open(target, "wb")
+    try:
+        fout.write(payload)
+    finally:
+        fout.close()
+    return str(len(payload))
+
+
 def main():
     model = ExtAPI.DataModel.Project.Model
     bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
@@ -870,6 +889,7 @@ def main():
     if numeric["safety_factor"]["maximum"] <= 0 or numeric["safety_factor"]["minimum"] <= 0:
         raise RuntimeError("fatigue safety factor must be positive: %r" % (numeric["safety_factor"],))
 
+    log_bytes = copy_solver_log(analysis, "solve_out_fatigue.txt")
     fatigue_rate = fatigue_tool_properties(fatigue)
     result = {
         "schema_version": "1.0",
@@ -947,6 +967,9 @@ def main():
         "fatigue_safety_factor_minimum": numeric["safety_factor"]["minimum"],
         "fatigue_safety_factor_maximum_readback": numeric["safety_factor"]["maximum_readback"],
         "fatigue_safety_factor_minimum_readback": numeric["safety_factor"]["minimum_readback"],
+        "copied_solve_out_fatigue.txt": log_bytes,
+        "setup_complete": "1",
+        "readback_status": "OK",
     }
     write_text(RESULT_PATH, json.dumps(result, ensure_ascii=True, sort_keys=True))
 
@@ -1085,8 +1108,15 @@ def collect_solution_rows(solution, out):
 
 
 def read_sn_curve(model, out):
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    active_names = sorted(set([to_text(b.Material).strip() for b in bodies if not b.Suppressed]))
+    out["active_material_names"] = " | ".join(active_names)
+    if len(active_names) != 1:
+        raise RuntimeError("active material scope expected exactly one material, got %r" % (active_names,))
+    active_name = active_names[0]
     for material in list(model.Materials.GetChildren(DataModelObjectCategory.Material, True)):
-        mrow = {"name": to_text(material.Name), "properties": []}
+        material_name = to_text(material.Name).strip()
+        mrow = {"name": material_name, "is_active": material_name == active_name, "properties": []}
         eda = material.GetEngineeringDataMaterial()
         mp = eda.MaterialProperties
         for i in range(int(mp.Count)):
@@ -1104,7 +1134,7 @@ def read_sn_curve(model, out):
                     pinfo["tables_error"] = repr(exc)
                 mrow["properties"].append(pinfo)
         out["materials"].append(mrow)
-        if out["sn_curve_readback"] is None:
+        if material_name == active_name and out["sn_curve_readback"] is None:
             for prop in mrow["properties"]:
                 if prop["name"] != "S-N Curve" or not prop.get("tables"):
                     continue
@@ -1144,12 +1174,18 @@ def read_sn_curve(model, out):
                         points.append({"raw_stress": sv, "raw_cycles": cv})
                 out["sn_curve_readback"] = {
                     "row_count": table["rows"],
+                    "material_name": material_name,
                     "stress_unit": stress_entry["unit"],
                     "cycles_unit": cycles_entry["unit"],
                     "stress_unit_to_pa": factor,
                     "points": points,
                     "raw": table,
                 }
+    if out["sn_curve_readback"] is None:
+        out["sn_curve_readback"] = {
+            "error": "active material %r has no S-N Curve table" % (active_name,),
+            "material_name": active_name,
+        }
 
 
 def main(out):

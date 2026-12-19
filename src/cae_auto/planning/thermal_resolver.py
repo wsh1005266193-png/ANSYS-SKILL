@@ -37,8 +37,10 @@ from typing import Any
 from cae_auto.ansys.mechanical_thermal import MechanicalThermalSetup
 from cae_auto.ansys.material_thermal_props import ThermalPropertyOverride
 from cae_auto.contract.models import CaseSpec
+from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
+    assert_active_bodies_not_suppressed,
     resolve_body_selector,
     resolve_face_selector,
 )
@@ -354,19 +356,7 @@ def build_thermal_setup_from_case(
     if thermal is None:
         raise MissingThermalSpec("case.thermal 未提供；稳态热 resolver 只处理包含 thermal 的工况")
 
-    unsupported: list[str] = []
-    if case.requested_metrics:
-        unsupported.append("requested_metrics")
-    if case.loads:
-        unsupported.append("loads")
-    if case.gravity is not None:
-        unsupported.append("gravity")
-    if case.bolts:
-        unsupported.append("bolts")
-    if case.random_vibration is not None:
-        unsupported.append("random_vibration")
-    if case.shock is not None:
-        unsupported.append("shock")
+    unsupported = unsupported_top_level_fields(case, {"thermal"})
     if unsupported:
         raise UnsupportedThermalScope(
             "当前已验证的稳态热映射不支持这些非热输入，不能静默忽略: " + ", ".join(unsupported)
@@ -434,6 +424,7 @@ def build_thermal_setup_from_case(
         heat_flow_W = source_power_W
 
     assert active_body_ids is not None
+    assert_active_bodies_not_suppressed(inventory, active_body_ids, source.target)
 
     # --- Fixed-temperature boundary: the mandatory supports act as isothermal sinks.
     sink_C = fixed_temperature_C if fixed_temperature_C is not None else thermal.ambient_C

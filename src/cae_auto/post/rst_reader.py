@@ -217,12 +217,57 @@ def summarize_displacement(
 
 
 def _extended_component_order(component_order: Sequence[str] | None) -> list[str]:
+    """Validate a caller-supplied stress component order (canonical default).
+
+    ``component_order`` labels the stress columns.  It must name each of
+    :data:`STRESS_COMPONENT_LABELS` exactly once (any permutation); the
+    default ``None`` keeps the canonical reader order.
+    """
     if component_order is None:
         return list(STRESS_COMPONENT_LABELS)
-    labels = [str(item) for item in component_order]
-    if len(labels) < 6:
-        raise ValueError(f"component_order needs at least six labels; got {labels}")
-    return labels[:6]
+    if isinstance(component_order, (str, bytes)):
+        raise ValueError(
+            "component_order must be a sequence of stress labels such as "
+            f"{list(STRESS_COMPONENT_LABELS)}; got {component_order!r}"
+        )
+    try:
+        raw_items = list(component_order)
+    except TypeError as exc:
+        raise ValueError(
+            "component_order must be a sequence of stress labels such as "
+            f"{list(STRESS_COMPONENT_LABELS)}; got {component_order!r}"
+        ) from exc
+    labels: list[str] = []
+    for item in raw_items:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"component_order labels must be non-empty strings; got {item!r}")
+        label = item.strip().upper()
+        if label not in STRESS_COMPONENT_LABELS:
+            raise ValueError(
+                f"component_order contains unknown stress component {item!r}; "
+                f"allowed labels are {STRESS_COMPONENT_LABELS}"
+            )
+        if label in labels:
+            raise ValueError(f"component_order contains duplicate stress component {label!r}")
+        labels.append(label)
+    missing = [label for label in STRESS_COMPONENT_LABELS if label not in labels]
+    if missing:
+        raise RstFieldError(
+            f"component_order is missing required stress components {missing}; got {labels}"
+        )
+    return labels
+
+
+def _canonical_stress_columns(values: np.ndarray, order: Sequence[str]) -> np.ndarray:
+    """Return columns ordered as ``(SX, SY, SZ, SXY, SYZ, SXZ)``.
+
+    ``values`` has at least six columns labelled by ``order``; any extra
+    columns beyond the six named stress components are ignored.
+    """
+    positions = [order.index(label) for label in STRESS_COMPONENT_LABELS]
+    if positions == list(range(len(STRESS_COMPONENT_LABELS))):
+        return values[:, :6]
+    return values[:, positions]
 
 
 def summarize_nodal_stress(
@@ -234,6 +279,10 @@ def summarize_nodal_stress(
 
     ``components`` is the six-component array returned by
     ``Result.nodal_stress`` (already averaged across elements at each node).
+    ``component_order`` labels those six columns; it must name each of
+    ``SX, SY, SZ, SXY, SYZ, SXZ`` exactly once in the array's actual order.
+    ``None`` keeps the canonical reader order.  Columns are reordered to the
+    canonical order before evaluating von Mises.
     Rows containing any non-finite component (e.g. mid-side nodes without ENS
     output) are skipped and counted.
     """
@@ -248,8 +297,9 @@ def summarize_nodal_stress(
         raise ValueError(
             f"array mismatch: nnum has shape {nodes.shape} but stress components have shape {comps.shape}"
         )
-    seqv = equivalent_stress(comps)
-    valid = np.all(np.isfinite(comps), axis=1) & np.isfinite(seqv)
+    canonical = _canonical_stress_columns(comps, order)
+    seqv = equivalent_stress(canonical)
+    valid = np.all(np.isfinite(canonical), axis=1) & np.isfinite(seqv)
     valid_count = int(valid.sum())
     if valid_count == 0:
         raise RstFieldError("no finite nodal stress values in result set")
@@ -281,9 +331,12 @@ def summarize_element_stress(
 
     Inputs are the three sequences returned by ``Result.element_stress``:
     ``(elem_ids, stress_blocks, node_blocks)``.  Each block has shape
-    ``(n_stress_nodes, n_components)`` with at least six components in
-    ``component_order``.  Rows with non-finite components (for example
-    SURF154 blocks that are entirely NaN) are skipped.  The stress-node index is
+    ``(n_stress_nodes, n_components)`` with at least six columns labelled by
+    ``component_order`` (any permutation of the six canonical stress
+    components; ``None`` means the canonical order).  Columns are reordered
+    to canonical order before evaluating von Mises.  Rows with non-finite
+    components (for example SURF154 blocks that are entirely NaN) are
+    skipped.  The stress-node index is
     the row within the element block; ``node_id`` is ``None`` only for blocks
     with more stress rows than listed nodes (e.g. layered shell top/bottom
     output).
@@ -320,7 +373,7 @@ def summarize_element_stress(
             raise RstFieldError(
                 f"element {eid} stress block has shape {arr.shape}; expected (n_stress_nodes, >=6)"
             )
-        comps = arr[:, :6]
+        comps = _canonical_stress_columns(arr, order)
         seqv = equivalent_stress(comps)
         good = np.all(np.isfinite(comps), axis=1) & np.isfinite(seqv)
         good_count = int(good.sum())

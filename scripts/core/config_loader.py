@@ -35,9 +35,22 @@ def load_config(path: str | Path) -> dict:
     missing = [s for s in required if s not in cfg]
     if missing:
         raise ValueError(f"配置 {path.name} 缺少必填段: {missing}")
-    step = (cfg.get("geometry") or {}).get("step_file")
-    if step and not Path(step).is_file():
-        raise FileNotFoundError(f"配置指向的 STP 文件不存在: {step}")
+    geometry = cfg.get("geometry")
+    if not isinstance(geometry, dict):
+        raise ValueError(
+            f"配置 {path.name} 的 geometry 必须是映射（dict），收到 {type(geometry).__name__}"
+        )
+    step = geometry.get("step_file")
+    if step is not None:
+        if not isinstance(step, str):
+            raise ValueError(f"geometry.step_file 必须是字符串，收到 {step!r}")
+        if step.strip():  # 模板中空字符串表示尚未提供模型，保留原语义
+            step_path = Path(step)
+            if not step_path.is_absolute():
+                # 相对路径相对配置文件所在目录解析，避免随当前工作目录漂移
+                step_path = path.resolve().parent / step_path
+            if not step_path.is_file():
+                raise FileNotFoundError(f"配置指向的 STP 文件不存在: {step_path}")
     return cfg
 
 

@@ -505,12 +505,29 @@ def apply_objective(topo):
     objective_type = eval(OBJECTIVE_ENUM_EXPR)
     worksheet.SetObjectiveType(0, objective_type)
     readback = worksheet.GetObjectiveType(0)
+    readback_text = clean(readback)
+    expected_text = clean(objective_type)
+    expected_tail = expected_text.split(".")[-1]
+    if not (
+        readback == objective_type
+        or readback_text == expected_text
+        or readback_text == expected_tail
+        or readback_text.endswith("." + expected_tail)
+        or expected_tail in readback_text
+    ):
+        raise RuntimeError(
+            "ObjectiveType readback mismatch: expected %r got %r"
+            % (OBJECTIVE_ENUM_EXPR, readback_text)
+        )
     return {
         "objective_name": OBJECTIVE,
+        "requested_objective": OBJECTIVE,
+        "requested_objective_enum": OBJECTIVE_ENUM_EXPR,
         "objective_kind": kind_of(objective),
         "objective_reused_existing": len(existing) > 0,
         "objective_row_count": row_count,
-        "objective_type_readback": clean(readback),
+        "objective_type_readback": readback_text,
+        "objective_type_matches_request": True,
         "objective_state": state_of(objective),
     }
 
@@ -531,17 +548,48 @@ def apply_cover_constraint(topo):
         requested = float(MASS_FRACTION_PERCENT)
     record["constraint_kind"] = constraint_kind
     record["requested_percent"] = requested
+    record["requested_define_by"] = "Constant"
+    define_by_set_error = None
     try:
         constraint.DefineBy = ResponseConstraintDefineBy.Constant
     except Exception as exc:
-        WARNINGS.append("constraint.DefineBy=Constant could not be set: %r" % exc)
+        define_by_set_error = repr(exc)
     try:
         constraint.PercentageToRetain = requested
     except Exception as exc:
         fallback = int(round(requested))
-        WARNINGS.append("constraint.PercentageToRetain float rejected (%r); retried int %d" % (exc, fallback))
+        if float(fallback) != float(requested):
+            raise RuntimeError(
+                "constraint.PercentageToRetain rejected float %r and integer fallback %d would change the requested value"
+                % (requested, fallback)
+            )
+        WARNINGS.append("constraint.PercentageToRetain float rejected (%r); exact int %d accepted" % (exc, fallback))
         constraint.PercentageToRetain = fallback
-    record["percentage_to_retain"] = clean(constraint.PercentageToRetain)
+    percentage_text = clean(constraint.PercentageToRetain)
+    record["percentage_to_retain"] = percentage_text
+    percentage_readback = numeric_prefix(percentage_text)
+    if abs(percentage_readback - requested) > max(1e-9, 1e-6 * abs(requested)):
+        raise RuntimeError(
+            "constraint.PercentageToRetain readback mismatch: requested %r got %r"
+            % (requested, percentage_text)
+        )
+    record["percentage_matches_request"] = True
+    define_by_text = clean(constraint.DefineBy)
+    define_by_lower = define_by_text.lower()
+    if not (
+        define_by_lower == "constant"
+        or define_by_lower.endswith(".constant")
+        or "constant" in define_by_lower
+    ):
+        raise RuntimeError(
+            "constraint.DefineBy readback mismatch: expected Constant got %r (set_error=%r)"
+            % (define_by_text, define_by_set_error)
+        )
+    if define_by_set_error is not None:
+        WARNINGS.append(
+            "constraint.DefineBy assignment raised but readback is Constant: %s" % define_by_set_error
+        )
+    record["define_by_matches_request"] = True
     for prop in ("PercentageToRetainMin", "PercentageToRetainMax", "DefineBy", "ScopingMethod", "ObjectState"):
         try:
             record[prop] = clean(getattr(constraint, prop))
@@ -604,8 +652,7 @@ def apply_max_iterations(topo, value):
         except Exception:
             pass
     message = "max_iterations=%d could not be applied through v252 AnalysisSettings API" % int(value)
-    WARNINGS.append(message)
-    return "WARN:" + message
+    raise RuntimeError(message)
 
 
 def solve_topology(topo):
@@ -672,7 +719,7 @@ def read_density_result(topo):
     for prop in ("OriginalVolume", "FinalVolume", "OriginalMass", "FinalMass"):
         if prop in parsed and parsed[prop] <= 0:
             errors[prop] = "non-positive %s=%r" % (prop, raw[prop])
-    if not added and evaluate_error is not None:
+    if evaluate_error is not None:
         errors["EvaluateAllResults"] = evaluate_error
     if errors:
         raise RuntimeError("TopologyDensity result incomplete: %r" % errors)
@@ -738,6 +785,32 @@ def attempt_export_stl(density):
         return record
 
 
+SOLVE_LOGS = {}
+
+
+def copy_solver_log(analysis, filename):
+    try:
+        folder = clean(analysis.SolverFilesDirectory)
+        source = os.path.join(folder, "solve.out")
+        if not os.path.isfile(source):
+            raise RuntimeError("solver log missing: %s" % source)
+        fin = open(source, "rb")
+        try:
+            payload = fin.read()
+        finally:
+            fin.close()
+        target = os.path.join(RD, filename)
+        fout = open(target, "wb")
+        try:
+            fout.write(payload)
+        finally:
+            fout.close()
+        SOLVE_LOGS["copied_" + filename] = str(len(payload))
+    except Exception as exc:
+        SOLVE_LOGS["solve_log_" + filename + "_error"] = repr(exc)
+        raise
+
+
 def main():
     global model
     model = ExtAPI.DataModel.Project.Model
@@ -791,6 +864,7 @@ def main():
         raise RuntimeError("static stage not Solved after model.Solve(True): %s/%s" % (
             state_of(static), state_of(static.Solution)))
     static_solve_seconds = round(time.time() - static_t0, 3)
+    copy_solver_log(static, "solve_out_static.txt")
 
     topo = model.AddTopologyOptimizationAnalysis()
     try:
@@ -831,9 +905,10 @@ def main():
     topo_t0 = time.time()
     driver, last_error = solve_topology(topo)
     topo_solve_seconds = round(time.time() - topo_t0, 3)
-    if state_of(topo.Solution) != "Solved":
+    if state_of(topo) != "Solved" or state_of(topo.Solution) != "Solved":
         raise RuntimeError("topology stage not Solved: topo=%s solution=%s driver=%s error=%s" % (
             state_of(topo), state_of(topo.Solution), driver, last_error))
+    copy_solver_log(topo, "solve_out_topology.txt")
 
     density_record, density = read_density_result(topo)
     smoothing_record = attempt_smoothing(density)
@@ -898,6 +973,10 @@ def main():
         "topology_cover_constraint": cover_record,
         "topology_member_size_constraint": member_record,
         "topology_max_iterations_status": max_iter_status,
+        "topology_requested_max_iterations": MAX_ITERATIONS,
+        "topology_requested_objective_enum": OBJECTIVE_ENUM_EXPR,
+        "topology_requested_percentage_to_retain": cover_record["requested_percent"],
+        "topology_requested_define_by": "Constant",
         "topology_smoothing": smoothing_record,
         "topology_export_stl": export_record,
         "topology_density_result": density_record,
@@ -905,6 +984,7 @@ def main():
         "setup_complete": "1",
         "readback_status": "OK",
     }
+    result.update(SOLVE_LOGS)
     result.update(flat)
     write_json(RESULT_PATH, result)
 
@@ -1071,6 +1151,9 @@ try:
         OUT["topology_density_errors"] = json.dumps(errors, ensure_ascii=True, sort_keys=True)
         raise RuntimeError("TopologyDensity readback invalid: %r" % errors)
     OUT["topology_density_state"] = state_of(density)
+    if OUT["topology_density_state"] != "Solved":
+        raise RuntimeError("TopologyDensity state after reopen is %r, expected Solved" % (
+            OUT["topology_density_state"],))
     OUT["topology_density_result"] = json.dumps({"raw": raw, "parsed": parsed}, ensure_ascii=True, sort_keys=True)
     OUT["topology_original_volume"] = raw["OriginalVolume"]
     OUT["topology_final_volume"] = raw["FinalVolume"]
@@ -1081,6 +1164,102 @@ try:
     OUT["topology_iteration_number"] = raw["IterationNumber"]
     OUT["topology_density_minimum"] = raw["Minimum"]
     OUT["topology_density_maximum"] = raw["Maximum"]
+    setup_path = os.path.join(RD, "results.json")
+    if not os.path.isfile(setup_path):
+        raise RuntimeError("setup results.json missing for topology request verification")
+    setup_fh = open(setup_path, "rb")
+    try:
+        setup_payload = setup_fh.read().decode("utf-8")
+    finally:
+        setup_fh.close()
+    setup = json.loads(setup_payload)
+    if not isinstance(setup, dict):
+        raise RuntimeError("setup results.json is not a JSON object")
+    cover = setup.get("topology_cover_constraint")
+    objective_setup = setup.get("topology_objective")
+    if not isinstance(cover, dict) or not isinstance(objective_setup, dict):
+        raise RuntimeError("setup results.json lacks topology request records")
+    requested_percent = float(cover["requested_percent"])
+    constraint_kind = clean(cover.get("constraint_kind", ""))
+    requested_objective_enum = clean(objective_setup.get("requested_objective_enum", ""))
+    requested_max_iterations = setup.get("topology_requested_max_iterations")
+
+    constraint = None
+    matching_constraints = [child for child in topo.Children if kind_of(child) == constraint_kind]
+    if len(matching_constraints) != 1:
+        raise RuntimeError("expected one %s in topology analysis, got %d" % (
+            constraint_kind, len(matching_constraints)))
+    constraint = matching_constraints[0]
+    percent_got = numeric_prefix(clean(constraint.PercentageToRetain))
+    if abs(percent_got - requested_percent) > max(1e-9, 1e-6 * abs(requested_percent)):
+        raise RuntimeError("topology PercentageToRetain mismatch: requested %r got %r" % (
+            requested_percent, clean(constraint.PercentageToRetain)))
+    OUT["topology_requested_percentage_to_retain"] = percent_got
+    OUT["topology_requested_percentage_matches"] = True
+    define_by_text = clean(constraint.DefineBy).lower()
+    if not (
+        define_by_text == "constant"
+        or define_by_text.endswith(".constant")
+        or "constant" in define_by_text
+    ):
+        raise RuntimeError("topology constraint DefineBy mismatch: expected Constant got %r" % (
+            clean(constraint.DefineBy),))
+    OUT["topology_requested_define_by"] = "Constant"
+    OUT["topology_define_by_matches"] = True
+
+    objectives = [child for child in topo.Children if kind_of(child) == "Objective"]
+    if len(objectives) < 1:
+        raise RuntimeError("no Objective child in topology analysis after reopen")
+    objective_text = clean(objectives[0].Worksheet.GetObjectiveType(0))
+    objective_tail = requested_objective_enum.split(".")[-1]
+    if not (
+        requested_objective_enum
+        and (
+            objective_text == requested_objective_enum
+            or objective_text == objective_tail
+            or objective_text.endswith("." + objective_tail)
+            or objective_tail in objective_text
+        )
+    ):
+        raise RuntimeError("topology ObjectiveType mismatch: requested %r got %r" % (
+            requested_objective_enum, objective_text))
+    OUT["topology_requested_objective_enum"] = requested_objective_enum
+    OUT["topology_objective_type_matches"] = True
+
+    if requested_max_iterations is not None:
+        settings = topo.AnalysisSettings
+        found_max_iter = False
+        readback_max_iter = None
+        for name in ("MaximumNumberOfIterations", "MaxIterations", "MaximumIterations", "NumberOfIterations", "MaxNumIterations"):
+            try:
+                candidate = getattr(settings, name)
+                candidate_num = numeric_prefix(clean(candidate))
+                if abs(candidate_num - float(int(requested_max_iterations))) <= 1e-9:
+                    found_max_iter = True
+                    readback_max_iter = clean(candidate)
+                    break
+            except Exception:
+                pass
+        if not found_max_iter:
+            for display in ("Maximum Number of Iterations", "Max Iterations", "Maximum Iterations"):
+                try:
+                    candidate = settings.GetPropertyValue(display)
+                    candidate_num = numeric_prefix(clean(candidate))
+                    if abs(candidate_num - float(int(requested_max_iterations))) <= 1e-9:
+                        found_max_iter = True
+                        readback_max_iter = clean(candidate)
+                        break
+                except Exception:
+                    pass
+        if not found_max_iter:
+            raise RuntimeError("topology max_iterations requested %r not readable from AnalysisSettings" % (
+                requested_max_iterations,))
+        OUT["topology_requested_max_iterations"] = requested_max_iterations
+        OUT["topology_max_iterations_readback"] = readback_max_iter
+        OUT["topology_max_iterations_matches"] = True
+    else:
+        OUT["topology_requested_max_iterations"] = None
+        OUT["topology_max_iterations_matches"] = "not_requested"
     OUT["mesh_element_size"] = clean(model.Mesh.ElementSize)
     OUT["mesh_use_adaptive_sizing"] = clean(model.Mesh.UseAdaptiveSizing)
     OUT["readback_status"] = "OK"

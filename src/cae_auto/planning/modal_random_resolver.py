@@ -20,8 +20,10 @@ from cae_auto.ansys.modal_random import (
     PSDPoint,
 )
 from cae_auto.contract.models import CaseSpec
+from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
+    assert_active_bodies_not_suppressed,
     resolve_body_selector,
     resolve_face_selector,
 )
@@ -91,34 +93,22 @@ class ResolvedRandomVibrationCase:
 def _unsupported_fields(case: CaseSpec) -> list[str]:
     rv = case.random_vibration
     assert rv is not None
-    unsupported: list[str] = []
-    if case.shock is not None:
-        kind = getattr(case.shock, "kind", "?")
-        unsupported.append(f"shock(kind={kind!r})")
-    if case.loads:
-        unsupported.append(f"loads({len(case.loads)})")
-    if case.gravity is not None:
-        unsupported.append("gravity")
-    if case.thermal is not None:
-        unsupported.append("thermal")
-    if case.bolts:
-        unsupported.append(f"bolts({len(case.bolts)})")
-    if case.workflow is not None:
-        unsupported.append("workflow(请走预应力链路 resolver)")
+    unsupported: list[str] = unsupported_top_level_fields(case, {"random_vibration"})
     if rv.damping_ratio is not None:
         unsupported.append(
             f"random_vibration.damping_ratio={rv.damping_ratio!r}"
             f"（模板默认 {TEMPLATE_DEFAULT_DAMPING_RATIO}，尚未参数化）"
         )
-    if case.requested_metrics:
-        unsupported.append(f"requested_metrics({len(case.requested_metrics)})")
     return unsupported
 
 
 def _material_label(case: CaseSpec, grade: str | None) -> str:
     if grade and grade.isascii() and 0 < len(grade) <= 64:
         return grade
-    return f"{case.case_id[:59]}_mat1"
+    stem = re.sub(r"[^A-Za-z0-9_]", "_", case.case_id)
+    if not stem or not stem[0].isalnum():
+        stem = "case_" + stem
+    return stem[:59] + "_mat1"
 
 
 def _default_result_prefix(case_id: str) -> str:
@@ -218,6 +208,7 @@ def build_modal_random_setup_from_case(
             f"当前只支持单个活动体；selector {material.target!r} 解析到 "
             f"{len(active_bodies)} 个实体 {active_bodies}"
         )
+    assert_active_bodies_not_suppressed(inventory, active_bodies, material.target)
 
     fixed_ids, fixed_audit = resolve_face_selector(
         case, case.supports[0].target, inventory

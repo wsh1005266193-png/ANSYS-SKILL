@@ -4,11 +4,55 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 
 from . import __version__
+from .geometry import suppress_native_stdout
 from .optimizer import inspect_file, optimize_file
+
+try:  # OCP 仅在子技能依赖环境可用；缺失时不影响纯参数/路径校验测试
+    from OCP.Standard import Standard_Failure as _OCC_STANDARD_FAILURE
+except Exception:  # pragma: no cover
+    class _OCC_STANDARD_FAILURE(Exception):
+        pass
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    """路径解析相同，或现存文件为同一硬链接/文件。"""
+    try:
+        if a.resolve() == b.resolve():
+            return True
+    except OSError:
+        pass
+    try:
+        if a.exists() and b.exists():
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    return False
+
+
+def _atomic_write_text(target: Path, text: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        prefix=".simgeom_inspect_", suffix=".json.tmp", dir=str(target.parent)
+    )
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temp_path, target)
+    finally:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,26 +91,31 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "inspect":
-            payload = inspect_file(args.model)
+            target: Path | None = Path(args.output) if args.output else None
+            if target is not None and _same_file(Path(args.model), target):
+                raise ValueError(
+                    "inspect --output 不能与输入模型相同（会覆盖输入模型）；请选择其它输出路径"
+                )
+            with suppress_native_stdout():
+                payload = inspect_file(args.model)
             text = json.dumps(payload, ensure_ascii=False, indent=2)
-            if args.output:
-                target = Path(args.output)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(text + "\n", encoding="utf-8")
+            if target is not None:
+                _atomic_write_text(target, text + "\n")
                 print(json.dumps({"status": "succeeded", "inventory": str(target)}, ensure_ascii=False))
             else:
                 print(text)
             return 0
         if args.command == "optimize":
-            result = optimize_file(
-                args.model,
-                args.output,
-                config_path=args.config,
-                mode=args.mode,
-            )
+            with suppress_native_stdout():
+                result = optimize_file(
+                    args.model,
+                    args.output,
+                    config_path=args.config,
+                    mode=args.mode,
+                )
             print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
             return 0
-    except (ValueError, FileNotFoundError, FileExistsError, OSError) as exc:
+    except (ValueError, OSError, _OCC_STANDARD_FAILURE) as exc:
         print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
         return 2
     raise AssertionError(f"unhandled command: {args.command}")
@@ -74,4 +123,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

@@ -52,6 +52,13 @@ def _install_inventory_mocks(
 
     def fake_batch(run_dir: Any, **kwargs: Any) -> Any:
         calls.append({"kind": "batch", "run_dir": Path(run_dir), "kwargs": kwargs})
+        # The real batch helper stages a copy of the model under run_dir/input
+        # before launching Workbench; the inventory hash binding now verifies
+        # that staged copy against the pre-run source hash.
+        model = Path(kwargs["geometry_file"])
+        staged_dir = Path(run_dir) / "input"
+        staged_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(model, staged_dir / model.name)
         return batch_result if batch_result is not None else _batch()
 
     def fake_read_inventory(run_dir: Any) -> dict[str, Any]:

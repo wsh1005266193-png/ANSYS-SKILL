@@ -2,6 +2,9 @@
 #   python -m cae_auto.cli plan case.yaml
 #   python -m cae_auto.cli inventory case.yaml --run-id inv01
 #   python -m cae_auto.cli run-case case.yaml --run-id r01
+# NOTE: this is a full-field reference template, NOT a one-shot runnable combination.
+# Pick ONE route or workflow chain (see `plan` output / docs/WORKFLOW_CHAINS.md), keep only
+# that route's sections enabled, and keep mutually exclusive blocks commented out.
 # The current unified one-shot routes are limited; `plan` lists blockers for mixed/unsupported scopes.
 schema_version: "1.0"
 case_id: TARGET_CASE_ID
@@ -13,12 +16,16 @@ model:
 materials:
   - target: "body:ALL_BODIES"       # map to explicit body IDs/names below
     grade: "ADC12"                   # or explicit material library later
-    properties:                      # SI; required for static routes
+    properties:                      # SI; explicit E/nu/rho is REQUIRED for static, RV, harmonic, transient,
+                                     # fatigue, topology and ALL workflow chains; steady_thermal may opt in to
+                                     # the model-default material (--allow-model-default-material) instead;
+                                     # SRS v0.7.0 optionally accepts explicit single-material E/nu/rho;
+                                     # thermal_static_chain requires the unified card E/nu/rho + k/cp.
       youngs_modulus_Pa: 70000000000.0
       poisson_ratio: 0.33
       density_kg_m3: 2700.0
-      thermal_conductivity_W_mK: 96.0       # optional; only used in steady_thermal route
-      specific_heat_J_kgK: 900.0            # optional; written only with thermal props
+      thermal_conductivity_W_mK: 96.0       # optional; used by steady_thermal explicit override and thermal_static_chain
+      specific_heat_J_kgK: 900.0            # optional; used with k in steady_thermal / thermal_static_chain
       # yield_strength_Pa: 150000000.0      # not yet consumed by structural solver
       # ultimate_strength_Pa: 240000000.0
 
@@ -41,14 +48,22 @@ loads:
   #   target: "face:F_moment"
   #   vector_Nm: [0.0, 0.0, 1.0]
 
-bolts:                              # optional; currently mapped only by manual prototype/face IDs
+bolts:                              # optional; NOT routed by the unified pipeline yet (kept as contract reference)
+  # Example A - bonded_equivalent / rigid_spider: MUST NOT give preload_N.
   # - id: B1
   #   position_mm: [10.0, 20.0, 0.0]
   #   axis: [0.0, 0.0, 1.0]
-  #   diameter_mm: 4.0              # required only for connection: beam
   #   grade: "8.8"
-  #   connection: bonded_equivalent # or beam / rigid_spider
-  #   preload_N: 1000.0             # only valid with connection: beam
+  #   connection: bonded_equivalent # or rigid_spider (no preload_N allowed)
+  #
+  # Example B - beam linear-equivalent connector: diameter_mm and grade are required; preload_N optional.
+  # - id: B2
+  #   position_mm: [10.0, 20.0, 0.0]
+  #   axis: [0.0, 0.0, 1.0]
+  #   diameter_mm: 4.0
+  #   grade: "8.8"
+  #   connection: beam
+  #   preload_N: 1000.0
   []
 
 thermal:
@@ -77,13 +92,81 @@ shock:
     - {frequency_Hz: 2000.0, acceleration_g: 5.0}
   # damping_ratio: 0.02
 
+# ---- v0.7.0 new single-block / chain field reference (ALL KEPT COMMENTED) ----
+# Enable only the block(s) belonging to the ONE route or workflow chain you selected.
+# Mutually exclusive top-level blocks must NOT be enabled together, e.g. keep
+# random_vibration / shock / thermal / harmonic_response / transient_structural /
+# fatigue / topology_optimization separate per route or per chain.
+#
+# harmonic_response (standalone or workflow: modal -> harmonic_response):
+# harmonic_response:
+#   method: msup
+#   excitation:
+#     type: force                    # force (applied along +Y) or pressure (phase_deg must stay 0)
+#     target: "face:F_load"
+#     amplitude: 100.0               # N for force / Pa for pressure; must be positive
+#     phase_deg: 0.0
+#   frequency_range: {start_Hz: 20.0, end_Hz: 2000.0, points: 20}
+#   damping_ratio: 0.02              # explicit damping in (0, 1)
+#
+# transient_structural (standalone or workflow: modal -> transient_structural; v1 only msup, direct is rejected):
+# transient_structural:
+#   method: msup                     # write explicitly; direct is rejected
+#   end_time_s: 0.1
+#   time_step_s: 0.01
+#   damping_ratio: 0.02              # required for msup
+#   excitation:
+#     type: force                    # force or pressure (pressure history values must be non-negative)
+#     target: "face:F_load"
+#     history:                       # >=2 points, starts at time_s=0, strictly increasing
+#       - {time_s: 0.0, value: 0.0}
+#       - {time_s: 0.05, value: 100.0}
+#       - {time_s: 0.1, value: 100.0}
+#
+# fatigue (workflow only: static_structural -> fatigue; static upstream only):
+# fatigue:
+#   method: stress_life
+#   loading_type: fully_reversed      # fully_reversed | zero_based | ratio (history is rejected for static upstream)
+#   stress_component: signed_von_mises
+#   scale_factor: 1.0
+#   infinite_life_cycles: 1000000000.0
+#   # loading_ratio: 0.1             # only with loading_type: ratio, in (-1, 1)
+#   sn_curve:                        # user-supplied S-N curve; >=2 points, cycles strictly increasing
+#     - {stress_amplitude_Pa: 400000000.0, cycles: 1000.0}
+#     - {stress_amplitude_Pa: 200000000.0, cycles: 10000.0}
+#     - {stress_amplitude_Pa: 100000000.0, cycles: 100000.0}
+#     - {stress_amplitude_Pa: 50000000.0, cycles: 1000000.0}
+#
+# topology_optimization (workflow only: static_structural -> topology_optimization):
+# topology_optimization:
+#   optimization_type: topology_density
+#   design_region: "body:ALL_BODIES"  # v1 must resolve to the single active body
+#   exclude_regions: ["face:F_fixed"] # face selectors only
+#   objective: minimize_compliance    # only objective live-verified in v1
+#   volume_fraction_percent: 40.0     # give exactly ONE of volume_/mass_fraction_percent
+#   # mass_fraction_percent: 40.0     # API mapping only, not live-verified
+#   member_size_min_mm: 3.0
+#   member_size_max_mm: 12.0
+#   smoothing: true                   # currently WARN-only
+#   export_stl: true                  # currently WARN-only
+#   max_iterations: 15
+#
+# thermal_static_chain (workflow: steady_thermal -> static_structural):
+#   use thermal (exactly 1 source + ambient_C) + loads/gravity + single fixed support;
+#   material must give E/nu/rho AND k/cp together (unified card); see
+#   templates/thermal_static_chain_template.yaml.
+#
 requested_metrics: []               # leave empty until result-metric routing is implemented
 
-# Optional v0.6.0 multi-stage chain (see templates/prestressed_modal_rv_case.yaml).
-# Only the linear chain static_structural -> modal -> random_vibration is routed:
+# Optional multi-stage workflow (v0.7.0 routes 9 linear chains; see docs/WORKFLOW_CHAINS.md).
+# v0.6.0 baseline chain shown below: static_structural -> modal -> random_vibration
 #   - static_structural uses loads/gravity + supports above;
 #   - modal is prestressed by the Static solution (PreStressEnvironmentModalIC);
 #   - random_vibration uses the random_vibration block above.
+# v0.7.0 adds: static_structural -> modal; modal -> random_vibration;
+#   modal -> response_spectrum_srs; modal -> harmonic_response; modal -> transient_structural;
+#   steady_thermal -> static_structural; static_structural -> fatigue;
+#   static_structural -> topology_optimization.
 # Without `workflow`, the legacy single-family rules apply unchanged.
 # workflow:
 #   - {id: prestress, kind: static_structural}

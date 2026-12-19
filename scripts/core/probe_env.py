@@ -86,8 +86,7 @@ def find_install_root(env_vars: dict) -> tuple[str | None, str]:
     for name in ("AWP_ROOT252", "ANSYS252_DIR"):
         v = env_vars.get(name)
         if v and Path(v).is_dir():
-            if name == "AWP_ROOT252":
-                return v, f"env:{name}"
+            return v, f"env:{name}"
     for d in ANSYS_DRIVES:
         for cand in (rf"{d}\Program Files\ANSYS Inc\{V252}", rf"{d}\ANSYS Inc\{V252}"):
             if Path(cand).is_dir():
@@ -122,21 +121,46 @@ def check_license_server() -> dict:
     return out
 
 
+def _discover_lic_files(lic_dir: Path) -> list[Path]:
+    """枚举 lic 候选文件：常见固定位置优先，其后按路径排序去重递归搜索。"""
+    preferred = [
+        lic_dir / "license_files" / "ansyslmd.lic",
+        lic_dir / "shared_files" / "licensing" / "ansyslmd.lic",
+        lic_dir / "ansyslmd.lic",
+    ]
+    found: list[Path] = []
+    seen: set[str] = set()
+    for candidate in preferred:
+        if candidate.is_file():
+            key = str(candidate.resolve()).lower()
+            if key not in seen:
+                seen.add(key)
+                found.append(candidate)
+    try:
+        for candidate in sorted(lic_dir.rglob("*.lic")):
+            if candidate.is_file():
+                key = str(candidate.resolve()).lower()
+                if key not in seen:
+                    seen.add(key)
+                    found.append(candidate)
+    except OSError:
+        pass
+    return found
+
+
 def check_lic_features(env_vars: dict) -> dict:
     lic_dir = env_vars.get("ANSYSLIC_DIR")
-    out = {"lic_file": None, "features": {}, "required": {}, "issuers": [], "issued": []}
+    out = {"lic_file": None, "lic_candidates": [], "features": {}, "required": {},
+           "issuers": [], "issued": []}
     if not lic_dir:
         out["lic_file"] = "FAIL: ANSYSLIC_DIR 未设置"
         return out
-    lic_path = Path(lic_dir) / "license_files" / "ansyslmd.lic"
-    if not lic_path.is_file():
-        # 宽松搜索一次
-        for p in Path(lic_dir).rglob("*.lic"):
-            lic_path = p
-            break
-    if not lic_path.is_file():
+    candidates = _discover_lic_files(Path(lic_dir))
+    out["lic_candidates"] = [str(p) for p in candidates]
+    if not candidates:
         out["lic_file"] = f"FAIL: {lic_dir} 下未找到 lic 文件"
         return out
+    lic_path = candidates[0]
     out["lic_file"] = str(lic_path)
     try:
         text = lic_path.read_text(encoding="utf-8", errors="ignore")
@@ -151,9 +175,14 @@ def check_lic_features(env_vars: dict) -> dict:
         parts = line.split()
         if len(parts) < 3:
             continue
+        # FlexLM: FEATURE/INCREMENT name vendor version expires [count] ...
+        vendor = parts[2]
+        version = parts[3] if len(parts) > 3 else "?"
+        expires = parts[4] if len(parts) > 4 else "?"
+        # count 可省略；其后可能是 ISSUER=... 等键值字段，不能误当 count
+        count = parts[5] if len(parts) > 5 and "=" not in parts[5] else "?"
         out["features"].setdefault(
-            parts[1], f"ver={parts[2]} expires={parts[3] if len(parts) > 3 else '?'} "
-                      f"count={parts[4] if len(parts) > 4 else '?'}")
+            parts[1], f"vendor={vendor} ver={version} expires={expires} count={count}")
         m = re.search(r'\bISSUER\s*=\s*(?:"([^"]*)"|(\S+))', line)
         if m:
             # 续行拼接可能把一个值拆在两行，空白数量不一致 → 归一后再去重
@@ -167,6 +196,32 @@ def check_lic_features(env_vars: dict) -> dict:
         out["required"][product] = {f: ("OK " + out["features"][f]) if f in out["features"]
                                     else "缺失" for f in feats}
     return out
+
+
+def evaluate_report(report: dict) -> list[str]:
+    """汇总所有核查项的失败原因；空列表表示全部通过。"""
+    failures: list[str] = []
+    root = report.get("install_root", {})
+    if not root.get("path"):
+        failures.append(f"安装根目录未找到（来源 {root.get('source')}）")
+    for name, info in report.get("executables", {}).items():
+        if not info.get("exists"):
+            failures.append(f"可执行文件缺失: {name} ({info.get('path')})")
+    for key, value in report.get("license_server", {}).items():
+        if isinstance(value, str) and value.startswith("FAIL"):
+            failures.append(f"许可证服务检查失败: {key}: {value}")
+    lic = report.get("lic_features", {})
+    lic_file = lic.get("lic_file")
+    if not lic_file or (isinstance(lic_file, str) and lic_file.startswith("FAIL")):
+        failures.append(f"lic 文件检查失败: {lic_file}")
+    for product, feats in lic.get("required", {}).items():
+        for feat, status in feats.items():
+            if not str(status).startswith("OK"):
+                failures.append(f"必测许可 feature 缺失: {product}/{feat}")
+    for pkg, ver in report.get("python", {}).get("packages", {}).items():
+        if ver is None:
+            failures.append(f"Python 包未安装: {pkg}")
+    return failures
 
 
 def check_python_and_packages() -> dict:
@@ -241,6 +296,14 @@ def main() -> int:
     for pkg, ver in report["python"]["packages"].items():
         print(f"    {pkg}: {ver or '未安装'}")
     print("=" * 60)
+    failures = evaluate_report(report)
+    if failures:
+        print(f"[FAIL] 环境核查未通过，共 {len(failures)} 项:")
+        for item in failures:
+            print(f"    - {item}")
+        print(f"完整报告: {LOGS_DIR / 'probe_env_report.md'} 与 probe_env.json")
+        return 1
+    print("[OK] 环境核查全部通过")
     print(f"完整报告: {LOGS_DIR / 'probe_env_report.md'} 与 probe_env.json")
     return 0
 

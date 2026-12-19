@@ -607,6 +607,16 @@ def _close(actual, expected, rel=1e-9, abs_tol=1e-12):
 
 
 def _set_variable(variable, value, label):
+    try:
+        extra_value = float(variable.GetAsDouble(1))
+    except Exception:
+        extra_value = None
+    if extra_value is not None:
+        raise RuntimeError(
+            "variable for %s has more than one data point (GetAsDouble(1)=%r); "
+            "refusing to overwrite only data point 0 of a multi-point table"
+            % (label, extra_value)
+        )
     variable.SetDoubleData(0, float(value))
     got = float(variable.GetAsDouble(0))
     if not _close(got, value):
@@ -1100,6 +1110,7 @@ def main():
         "structural": child_snapshot(structural, False),
     }
     RES["setup_complete"] = "1"
+    RES["readback_status"] = "OK"
     write_json("results.json", RES)
     mlog("----- thermal_static_chain setup OK -----")
 
@@ -1540,6 +1551,8 @@ def main():
         checks["material_density_matches_request"] = "density_kg_m3" in mat and _close(mat["density_kg_m3"], float(MATERIAL_DENSITY))
         checks["material_k_matches_request"] = "thermal_conductivity_W_mK" in mat and _close(mat["thermal_conductivity_W_mK"], float(MATERIAL_K))
         checks["material_cp_matches_request"] = "specific_heat_J_kgK" in mat and _close(mat["specific_heat_J_kgK"], float(MATERIAL_CP))
+        checks["material_k_single_point"] = len(mat.get("thermal_conductivity_values", [])) == 1
+        checks["material_cp_single_point"] = len(mat.get("specific_heat_values", [])) == 1
         checks["material_alpha_present"] = "cte_per_K" in mat
     OUT["checks"] = checks
     failed = sorted([k for k in checks.keys() if not checks[k]])

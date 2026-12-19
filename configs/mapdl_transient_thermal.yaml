@@ -1,4 +1,5 @@
 # 瞬态热（P0）参数模板 —— 未指定的项填默认值，标注「默认值，需复核」
+# 旧阶段 A/B 参数模板：仅旧入口/scripts/core/config_loader.py 自检使用，不是 run_case/CaseSpec 输入（CaseSpec 输入模板见 templates/）。
 module: mapdl_transient_thermal
 
 geometry:

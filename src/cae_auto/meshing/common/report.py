@@ -33,13 +33,24 @@ def _control_rows(applied: Mapping[str, Any]) -> list[tuple[str, str, str, bool 
                 bool(applied.get("global_size_ok")),
             )
         )
+    if "use_adaptive_sizing_ok" in applied or "readback_use_adaptive_sizing" in applied:
+        rows.append(
+            (
+                "UseAdaptiveSizing",
+                "False",
+                _fmt(applied.get("readback_use_adaptive_sizing")),
+                bool(applied.get("use_adaptive_sizing_ok")),
+            )
+        )
     if "element_order_ok" in applied:
+        setting_ok = applied.get("element_order_setting_ok", applied.get("element_order_ok"))
+        mesh_ok = applied.get("element_order_mesh_ok", applied.get("element_order_ok"))
         rows.append(
             (
                 "单元阶次（设置回读）",
                 _fmt(applied.get("requested_element_order")),
                 _fmt(applied.get("readback_element_order")),
-                bool(applied.get("element_order_ok")),
+                bool(setting_ok),
             )
         )
         rows.append(
@@ -47,7 +58,7 @@ def _control_rows(applied: Mapping[str, Any]) -> list[tuple[str, str, str, bool 
                 "单元阶次（GenerateMesh 后）",
                 _fmt(applied.get("requested_element_order")),
                 _fmt(applied.get("readback_mesh_element_order")),
-                bool(applied.get("element_order_ok")),
+                bool(mesh_ok),
             )
         )
     if "capture_curvature_ok" in applied:

@@ -48,9 +48,11 @@ from .static_resolver import (
     SelectionResolutionError,
     StaticMappingError,
     UnsupportedStaticScope,
+    assert_active_bodies_not_suppressed,
     resolve_body_selector,
     resolve_face_selector,
 )
+from .scope_guard import unsupported_top_level_fields
 
 
 class InvalidStaticLoadValue(StaticMappingError):
@@ -108,17 +110,7 @@ def build_static_loads_setup_from_case(
     result_prefix: str = "static_loads",
 ) -> ResolvedStaticLoadsCase:
     """Map gravity / force / pressure scope; fail explicitly on everything else."""
-    unsupported: list[str] = []
-    if case.requested_metrics:
-        unsupported.append("requested_metrics")
-    if case.thermal is not None:
-        unsupported.append("thermal")
-    if case.bolts:
-        unsupported.append("bolts")
-    if case.random_vibration is not None:
-        unsupported.append("random_vibration")
-    if case.shock is not None:
-        unsupported.append("shock")
+    unsupported = unsupported_top_level_fields(case, {"loads", "gravity"})
     if unsupported:
         raise UnsupportedStaticScope(
             "当前静力载荷映射不支持这些输入，不能静默忽略: " + ", ".join(unsupported)
@@ -196,6 +188,7 @@ def build_static_loads_setup_from_case(
     active_bodies, body_audit = resolve_body_selector(case, material.target, inventory)
     if not active_bodies:
         raise SelectionResolutionError(f"{material.target} 未解析到任何实体")
+    assert_active_bodies_not_suppressed(inventory, active_bodies, material.target)
     active_ids = tuple(active_bodies)
 
     fixed_ids, fixed_audit = resolve_face_selector(case, case.supports[0].target, inventory)

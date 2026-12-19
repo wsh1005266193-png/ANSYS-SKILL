@@ -1063,9 +1063,11 @@ def main():
         [[clean(a.Name), clean(getattr(a, "AnalysisType", "")), kind_of(a), state_of(a)] for a in analyses]
     )
     transients = [a for a in analyses if clean(getattr(a, "AnalysisType", "")).lower() == "transient"]
-    modals = [a for a in analyses if clean(getattr(a, "AnalysisType", "")) == "modal"]
+    modals = [a for a in analyses if clean(getattr(a, "AnalysisType", "")).lower() == "modal"]
     if len(transients) != 1:
         raise Exception("expected exactly one Transient analysis in readback, got %d" % len(transients))
+    if len(modals) != 1:
+        raise Exception("expected exactly one Modal analysis in readback, got %d" % len(modals))
     trans = transients[0]
     OUT["transient_analysis_name"] = clean(trans.Name)
     OUT["transient_analysis_type"] = clean(getattr(trans, "AnalysisType", ""))

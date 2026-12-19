@@ -2,18 +2,19 @@
 
 两层：
   L1 STEP 文本体检 —— 本脚本，纯标准库，不启动 ANSYS：
-       长度单位、来源 CAD、实体/面/曲面类型计数、估算包围盒、建模公差、可简化特征候选
+       长度单位、来源 CAD、实体/面/曲面类型计数、顶点估算包围盒、建模公差、可简化特征候选
   L2 CAD 内核实查 —— 需在 Mechanical 中执行：体积/面积、小面（logo/文字面）、缝隙/干涉、体间接触
 L1 只能给线索与候选，不能替代 L2；WARN 项即「需你确认」清单。
 
 用法：python geo_check.py --step <file.stp> [--stage stageC] [--fillet-r 3.0] [--dia-tol 0.25]
-退出码：0 无 ERROR（WARN 需确认）/ 1 可重试失败 / 2 致命（解析失败或存在 ERROR 级体检项）
+退出码：0 无 ERROR（WARN 需确认）/ 2 致命（解析失败或存在 ERROR 级体检项）
 """
 from __future__ import annotations
 
 import argparse
 import datetime
 import json
+import math
 import re
 import sys
 from collections import Counter
@@ -33,6 +34,8 @@ _CYL_RE = re.compile(
 _POINT_RE = re.compile(
     r"CARTESIAN_POINT\s*\(\s*" + STEP_STRING + r"\s*,\s*\(\s*(" + REAL + r")\s*,\s*(" + REAL
     + r")\s*,\s*(" + REAL + r")\s*\)")
+_VERTEX_POINT_RE = re.compile(
+    r"VERTEX_POINT\s*\(\s*" + STEP_STRING + r"\s*,\s*#(\d+)\s*\)")
 _SI_LEN_RE = re.compile(r"SI_UNIT\s*\(\s*(\.[A-Z]+\.|\$)?\s*,\s*\.METRE\.\s*\)")
 _CONV_NAME_RE = re.compile(r"CONVERSION_BASED_UNIT\s*\(\s*'([^']*)'", re.I)
 _UNCERT_RE = re.compile(
@@ -181,7 +184,9 @@ def length_unit_in(names: list[str], body: str) -> str | None:
 
 def parse_step(text: str) -> dict:
     counts: Counter = Counter()
-    cyl_radii, points, face_names, units = [], [], [], []
+    cyl_radii, face_names, units = [], [], []
+    points_by_id: dict[int, tuple[float, float, float]] = {}
+    vertex_point_ids: set[int] = set()
     n_statements, bad_numbers = 0, 0
     for raw in iter_statements(text):
         s = _WS_RE.sub(" ", raw).strip()
@@ -189,6 +194,7 @@ def parse_step(text: str) -> dict:
         if not m:
             continue
         n_statements += 1
+        entity_id = int(m.group(1))
         body = m.group(2)
         if body.startswith("("):  # 复合实体：括号内并列多个子实体
             names = _NAME_RE.findall(body)
@@ -207,13 +213,21 @@ def parse_step(text: str) -> dict:
             if "CARTESIAN_POINT" in names:
                 mm = _POINT_RE.search(body)
                 if mm:
-                    points.append((float(mm.group(1)), float(mm.group(2)), float(mm.group(3))))
+                    points_by_id[entity_id] = (
+                        float(mm.group(1)), float(mm.group(2)), float(mm.group(3)))
+            if "VERTEX_POINT" in names:
+                vm = _VERTEX_POINT_RE.search(body)
+                if vm:
+                    vertex_point_ids.add(int(vm.group(1)))
         except ValueError:
             bad_numbers += 1
         if "ADVANCED_FACE" in names or "FACE_SURFACE" in names:
             sm = re.match(STEP_STRING, body[body.index("(") + 1:].strip())
             face_names.append(sm.group(0)[1:-1].replace("''", "'") if sm else "")
 
+    # 包围盒只取 B-rep 顶点（VERTEX_POINT）引用的坐标点；样条极点、圆心、放置原点等
+    # 其它 CARTESIAN_POINT 不代表零件外沿，计入会系统性放大尺寸。
+    points = [points_by_id[pid] for pid in sorted(vertex_point_ids) if pid in points_by_id]
     # 多个长度单位并存时，无法从文本判定几何实体用的是哪个 → 不换算，报出全部
     units_seen = sorted(set(units))
     unit = units_seen[0] if len(units_seen) == 1 else None
@@ -244,7 +258,7 @@ def parse_step(text: str) -> dict:
         "surfaces": {SURFACE_TYPES[k]: counts[k] for k in SURFACE_TYPES},
         "cyl_radii_file": cyl_radii,
         "thread_named_faces": sum(1 for n in face_names if "thread" in n.lower()),
-        "points": points,  # 仅用于估算包围盒，不写入报告
+        "points": points,  # 仅 VERTEX_POINT 引用的坐标，用于估算包围盒，不写入报告
     }
 
 
@@ -269,7 +283,7 @@ def analyze(facts: dict, fillet_r: float, dia_tol: float) -> dict:
         add("WARN", f"长度单位非 mm：{unit}",
             "导入与 YAML geometry.units_hint 必须按此单位解释，否则尺寸错 10~1000 倍")
 
-    # --- 估算包围盒（按顶点坐标，未计曲面外沿；含装配变换时不可靠） ---
+    # --- 估算包围盒（仅 VERTEX_POINT 引用的顶点坐标，未计曲面外沿；含装配变换时不可靠） ---
     bbox = None
     if facts["points"]:
         xs, ys, zs = zip(*facts["points"])
@@ -288,7 +302,7 @@ def analyze(facts: dict, fillet_r: float, dia_tol: float) -> dict:
             else:
                 add("WARN" if dup else "INFO",
                     f"估算包围盒 {dims_mm[0]:.3g} × {dims_mm[1]:.3g} × {dims_mm[2]:.3g} mm",
-                    "按顶点坐标估算，未计曲面外沿；仅用于单位与量级核对"
+                    "按 B-rep 顶点（VERTEX_POINT）坐标估算，不含样条极点/圆心等非顶点，未计曲面外沿；仅用于单位与量级核对"
                     + ("；含多处实例映射，基准点会被算入、数值可能偏大，以 L2 为准"
                        if dup else ""))
         else:
@@ -393,7 +407,8 @@ def render_markdown(res: dict) -> str:
     if b and "dims_mm" in b:
         md += ["## 3. 估算包围盒", "",
                f"{b['dims_mm'][0]:.4g} × {b['dims_mm'][1]:.4g} × {b['dims_mm'][2]:.4g} mm"
-               f"（对角线 {b['diag_mm']:.4g} mm）—— 按顶点坐标估算，未计曲面外沿。", ""]
+               f"（对角线 {b['diag_mm']:.4g} mm）—— 按 B-rep 顶点坐标估算（VERTEX_POINT），"
+               "未计曲面外沿。", ""]
     md += ["## 4. 体检结论", "", "| 级别 | 层 | 项 | 说明 | 需确认 |", "|---|---|---|---|---|"]
     for k in res["checks"]:
         md.append(f"| {k['level']} | {k['layer']} | {k['title']} | {k['detail']} | "
@@ -424,13 +439,37 @@ def _fmt_tol(res: dict) -> str:
     return f"{t:g}（文件单位 {res['unit'] or '未知'}）"
 
 
-def main() -> int:
+def _finite_non_negative(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"需为有限非负数，收到 {text!r}") from exc
+    if not math.isfinite(value) or value < 0.0:
+        raise argparse.ArgumentTypeError(f"需为有限非负数，收到 {text!r}")
+    return value
+
+
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="几何体检 L1：STEP 文本层")
     ap.add_argument("--step", required=True)
     ap.add_argument("--stage", default="stageC")
-    ap.add_argument("--fillet-r", type=float, default=3.0, help="小圆角半径阈值 mm（默认值，需复核）")
-    ap.add_argument("--dia-tol", type=float, default=0.25, help="过孔直径匹配容差 mm（默认值，需复核）")
-    args = ap.parse_args()
+    ap.add_argument("--fillet-r", type=_finite_non_negative, default=3.0,
+                    help="小圆角半径阈值 mm（有限非负，默认值，需复核）")
+    ap.add_argument("--dia-tol", type=_finite_non_negative, default=0.25,
+                    help="过孔直径匹配容差 mm（有限非负，默认值，需复核）")
+    return ap
+
+
+def report_paths(log_path: str | Path) -> tuple[Path, Path]:
+    """由日志路径生成报告 .json/.md 路径；直接拼接后缀，保留文件名中的点号。"""
+    log_file = Path(log_path)
+    stem = log_file.name[:-4] if log_file.name.lower().endswith(".log") else log_file.name
+    base = log_file.with_name(stem)
+    return base.with_name(base.name + ".json"), base.with_name(base.name + ".md")
+
+
+def main() -> int:
+    args = build_parser().parse_args()
 
     step = Path(args.step)
     if not step.is_file():
@@ -457,10 +496,9 @@ def main() -> int:
                unit=facts["unit"], units_seen=facts["units_seen"], mm_per_unit=facts["mm_per_unit"],
                tolerance_file=facts["tolerance_file"], entity_statements=facts["entity_statements"],
                bad_numbers=facts["bad_numbers"], counts=facts["counts"], surfaces=facts["surfaces"])
-    base = Path(log.path).with_suffix("")
-    base.with_suffix(".json").write_text(
-        json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
-    base.with_suffix(".md").write_text(render_markdown(res), encoding="utf-8")
+    json_path, md_path = report_paths(log.path)
+    json_path.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+    md_path.write_text(render_markdown(res), encoding="utf-8")
 
     n = Counter(k["level"] for k in res["checks"])
     log.info(f"几何体检 L1：{step.name}  实体 {res['counts']['solids']} / 面 "
@@ -468,7 +506,7 @@ def main() -> int:
     for k in res["checks"]:
         log.info(f"  [{k['level']}] {k['title']}")
     log.detail(f"坐标点 {points_n} 个，数值解析失败 {res['bad_numbers']} 条")
-    log.info(f"合计 ERROR={n['ERROR']} WARN={n['WARN']} INFO={n['INFO']}；报告：{base}.md")
+    log.info(f"合计 ERROR={n['ERROR']} WARN={n['WARN']} INFO={n['INFO']}；报告：{md_path}")
     return 2 if n["ERROR"] else 0
 
 

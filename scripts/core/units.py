@@ -15,13 +15,22 @@
 """
 from __future__ import annotations
 
+import math
+import numbers
+
 
 def _conv(value: float, factor: float, name: str) -> float:
-    try:
-        v = float(value)
-    except (TypeError, ValueError) as e:
-        raise ValueError(f"units: {name} 输入非数值: {value!r}") from e
-    return v * factor
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise ValueError(
+            f"units: {name} 输入必须为有限数值（不接受 bool/字符串/非数值）: {value!r}"
+        )
+    v = float(value)
+    if not math.isfinite(v):
+        raise ValueError(f"units: {name} 输入必须为有限数值: {value!r}")
+    result = v * factor
+    if not math.isfinite(result):
+        raise ValueError(f"units: {name} 换算结果非有限值: {value!r} * {factor!r} = {result!r}")
+    return result
 
 
 def modulus_pa_to_mpa(v): return _conv(v, 1e-6, "modulus")

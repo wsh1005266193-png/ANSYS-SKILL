@@ -7,9 +7,11 @@ from typing import Any
 
 from cae_auto.ansys.thermal_structural import ThermalStructuralSetup
 from cae_auto.contract.models import CaseSpec
+from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
     SelectionResolutionError,
+    assert_active_bodies_not_suppressed,
     resolve_body_selector,
     resolve_face_selector,
 )
@@ -59,17 +61,7 @@ def build_coupled_thermal_structural_from_case(
         raise UnsupportedCoupledThermalScope(
             "coupled_thermal_resolver 只处理 coupling='thermal_structural_one_way'"
         )
-    unsupported: list[str] = []
-    for name, value in (
-        ("loads", case.loads),
-        ("gravity", case.gravity),
-        ("bolts", case.bolts),
-        ("random_vibration", case.random_vibration),
-        ("shock", case.shock),
-        ("requested_metrics", case.requested_metrics),
-    ):
-        if value:
-            unsupported.append(name)
+    unsupported = unsupported_top_level_fields(case, {"thermal", "coupling"})
     if unsupported:
         raise UnsupportedCoupledThermalScope(
             "热-结构耦合原型不支持机械载荷/动态/螺栓/指标请求；收到 " + ", ".join(unsupported)
@@ -109,6 +101,7 @@ def build_coupled_thermal_structural_from_case(
         raise UnsupportedCoupledThermalScope(
             f"热-结构原型只支持单活动体；{material.target!r} -> {active_bodies}"
         )
+    assert_active_bodies_not_suppressed(inventory, active_bodies, material.target)
     fixed_ids, sink_audit = resolve_face_selector(case, case.supports[0].target, inventory)
     heat_ids, heat_audit = resolve_face_selector(case, source.target, inventory)
     owners = _face_owner(inventory)
@@ -119,8 +112,6 @@ def build_coupled_thermal_structural_from_case(
         raise UnsupportedCoupledThermalScope(f"fixed temperature 与 heat flow 面重叠: {overlap}")
     active_faces = sorted(i for i, owner in owners.items() if owner == active_bodies[0])
     insulated = tuple(i for i in active_faces if i not in set(fixed_ids) | set(heat_ids))
-    if not insulated and len(active_faces) > len(set(fixed_ids) | set(heat_ids)):
-        raise CoupledThermalMappingError("绝热面推导失败")
     setup = ThermalStructuralSetup(
         active_body_indices=tuple(active_bodies),
         temperature_face_ids=tuple(fixed_ids),

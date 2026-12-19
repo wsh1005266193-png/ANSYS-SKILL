@@ -1,0 +1,71 @@
+# v0.7.0 疲劳模板（StressLife）：Static Structural → Fatigue
+#
+# 运行（仓库根目录，使用 .venv；先 plan 再 inventory 取真实 ID）：
+#   $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
+#
+# 字段契约：src/cae_auto/contract/models.py 的 FatigueSpec；resolver：planning/fatigue_resolver.py。
+# 真机验证路径：workflow static_structural → fatigue（CHANGELOG [0.7.0] phase3_fatigue_chain）。
+#
+# 范围/限制（均会显式拒绝而不是静默忽略）：
+#   - 仅 static 上游；疲劳的 harmonic/transient/random-vibration 上游未接入；
+#   - loading_type 只接 fully_reversed / zero_based / ratio（history 仅振动疲劳，static 上游拒绝）；
+#     loading_ratio 只能且必须在 loading_type: ratio 时给，范围 (-1, 1)；
+#   - stress_component 取 signed_von_mises / von_mises / max_principal / abs_max_principal / max_shear；
+#   - S-N 曲线由用户提供（>=2 点，cycles 严格递增，stress_amplitude_Pa 为正）；
+#     软件不内置/不猜测材料 S-N 曲线；
+#   - exposure_duration_s / frequency_selection / spectral_method 仅振动疲劳使用，static 上游给即拒绝；
+#   - 单材料、单活动体、单个 fixed support、显式 E/ν/ρ（k/cp/强度字段不接受）；静态载荷仅 force/pressure/gravity；
+#   - 不要启用 thermal / bolts / shock / random_vibration / coupling / harmonic_response /
+#     transient_structural / topology_optimization / requested_metrics。
+#
+schema_version: "1.0"
+case_id: STATIC_FATIGUE_CASE
+title: "Static stress -> stress-life fatigue (user S-N curve)"
+model:
+  file: input/model.step
+  units: mm
+materials:
+  - target: "body:ALL_BODIES"
+    grade: "AL-6061"
+    properties:                 # 显式 E/ν/ρ；疲劳后处理不读取 k/cp 与强度字段
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+supports:
+  - type: fixed
+    target: "face:F_fixed"
+gravity:
+  direction: [0.0, 0.0, -1.0]
+  acceleration_m_s2: 9.80665
+loads:
+  - type: force
+    target: "face:F_load"
+    vector_N: [0.0, 0.0, -100.0]
+fatigue:
+  method: stress_life
+  loading_type: fully_reversed      # fully_reversed | zero_based | ratio；history 在 static 上游被拒绝
+  stress_component: signed_von_mises
+  scale_factor: 1.0
+  infinite_life_cycles: 1000000000.0
+  # loading_ratio: 0.1              # 仅 loading_type: ratio 时给，范围 (-1, 1)
+  sn_curve:                         # 用户实测/规范 S-N 曲线，>=2 点；cycles 严格递增
+    - {stress_amplitude_Pa: 400000000.0, cycles: 1000.0}
+    - {stress_amplitude_Pa: 200000000.0, cycles: 10000.0}
+    - {stress_amplitude_Pa: 100000000.0, cycles: 100000.0}
+    - {stress_amplitude_Pa: 50000000.0, cycles: 1000000.0}
+workflow:
+  - {id: static, kind: static_structural}
+  - {id: fatigue, kind: fatigue, depends_on: [static]}
+selection_rules:                # 占位别名；请用 inventory 输出的真实面 ID 替换
+  "body:ALL_BODIES":
+    mode: body_name
+    names: ["REPLACE_WITH_REAL_BODY_NAME"]
+  "face:F_fixed":
+    mode: face_ids
+    ids: [1]
+  "face:F_load":
+    mode: face_ids
+    ids: [2]

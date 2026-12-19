@@ -715,19 +715,22 @@ def record_states(prefix):
 
 
 def read_results(prefix):
-    solution = DATA["rv_solution"]
     if INCLUDE_DIRECTIONAL_DEFORMATION:
-        obj = result_of(solution, "DirectionalDeformation")
+        obj = DATA.get("directional_deformation")
         if obj is None:
-            raise Exception("DirectionalDeformation result object not found after solve")
+            raise Exception("saved DirectionalDeformation result object missing in setup state")
+        if kind_of(obj) != "DirectionalDeformation":
+            raise Exception("saved result object for directional_deformation has type %r, expected DirectionalDeformation" % (kind_of(obj),))
         require_solved(obj, prefix + " DirectionalDeformation")
         RES[prefix + "_rv_directional_deformation_maximum"] = clean(obj.Maximum)
         RES[prefix + "_rv_directional_deformation_minimum"] = clean(obj.Minimum)
         RES[prefix + "_rv_directional_deformation_state"] = state_of(obj)
     if INCLUDE_EQUIVALENT_STRESS:
-        obj = result_of(solution, "EquivalentStressPSD")
+        obj = DATA.get("equivalent_stress")
         if obj is None:
-            raise Exception("EquivalentStressPSD result object not found after solve")
+            raise Exception("saved EquivalentStressPSD result object missing in setup state")
+        if kind_of(obj) != "EquivalentStressPSD":
+            raise Exception("saved result object for equivalent_stress has type %r, expected EquivalentStressPSD" % (kind_of(obj),))
         require_solved(obj, prefix + " EquivalentStressPSD")
         RES["equivalent_stress_type"] = kind_of(obj)
         RES[prefix + "_rv_equivalent_stress_maximum"] = clean(obj.Maximum)
@@ -814,6 +817,7 @@ def main():
     if state_of(DATA["modal"]) != "Solved" or state_of(DATA["modal"].Solution) != "Solved":
         raise Exception("final modal state is not Solved")
     RES["setup_complete"] = "1"
+    RES["readback_status"] = "OK"
     write_json("results.json", RES)
     mlog("----- modal_random setup OK -----")
 
@@ -883,6 +887,8 @@ def main():
     model = ExtAPI.DataModel.Project.Model
     analyses = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
     OUT["analysis_count"] = str(len(analyses))
+    if not analyses:
+        raise Exception("no analysis found after update")
     bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
     OUT["body_count"] = str(len(bodies))
     OUT["body_suppressed"] = " | ".join(
@@ -891,13 +897,23 @@ def main():
             for index in range(len(bodies))
         ]
     )
+    modal_count = 0
+    rv_count = 0
+    result_checks = {}
     for analysis in analyses:
         analysis_type = clean(getattr(analysis, "AnalysisType", ""))
         prefix = analysis_type.lower() if analysis_type else kind_of(analysis).lower()
+        if analysis_type == "Modal":
+            modal_count += 1
+        elif prefix in ("spectrum", "randomvibration", "random_vibration"):
+            rv_count += 1
         OUT[prefix + "_analysis_name"] = clean(analysis.Name)
         OUT[prefix + "_analysis_type"] = analysis_type
         OUT[prefix + "_analysis_state"] = state_of(analysis)
         OUT[prefix + "_solution_state"] = state_of(analysis.Solution)
+        if prefix in ("spectrum", "randomvibration", "random_vibration"):
+            OUT["rv_analysis_state"] = OUT[prefix + "_analysis_state"]
+            OUT["rv_solution_state"] = OUT[prefix + "_solution_state"]
         try:
             OUT[prefix + "_solver_files_directory"] = clean(analysis.SolverFilesDirectory)
         except Exception:
@@ -937,6 +953,12 @@ def main():
         for child in analysis.Solution.Children:
             result_kind = kind_of(child)
             if result_kind in ("DirectionalDeformation", "EquivalentStressPSD"):
+                result_checks.setdefault(prefix, []).append({
+                    "kind": result_kind,
+                    "state": state_of(child),
+                    "maximum": clean(getattr(child, "Maximum", "")),
+                    "minimum": clean(getattr(child, "Minimum", "")),
+                })
                 OUT[prefix + "_result_" + result_kind + "_state"] = state_of(child)
                 try:
                     OUT[prefix + "_result_" + result_kind + "_maximum"] = clean(
@@ -950,6 +972,42 @@ def main():
                     )
                 except Exception:
                     pass
+    if modal_count != 1:
+        raise Exception("expected one Modal analysis after update, got %d" % modal_count)
+    if rv_count != 1:
+        raise Exception("expected one Random Vibration analysis after update, got %d" % rv_count)
+    if OUT.get("modal_analysis_state") != "Solved" or OUT.get("modal_solution_state") != "Solved":
+        raise Exception("modal state after update is %r/%r, expected Solved/Solved" % (
+            OUT.get("modal_analysis_state"), OUT.get("modal_solution_state")))
+    rv_prefix = None
+    for key in result_checks.keys():
+        if key in ("spectrum", "randomvibration", "random_vibration"):
+            rv_prefix = key
+    if rv_prefix is None:
+        for analysis in analyses:
+            analysis_type = clean(getattr(analysis, "AnalysisType", ""))
+            candidate = analysis_type.lower() if analysis_type else kind_of(analysis).lower()
+            if candidate in ("spectrum", "randomvibration", "random_vibration"):
+                rv_prefix = candidate
+                break
+    if rv_prefix is None:
+        raise Exception("Random Vibration analysis prefix not found after update")
+    if OUT.get(rv_prefix + "_analysis_state") != "Solved" or OUT.get(rv_prefix + "_solution_state") != "Solved":
+        raise Exception("random vibration state after update is %r/%r, expected Solved/Solved" % (
+            OUT.get(rv_prefix + "_analysis_state"), OUT.get(rv_prefix + "_solution_state")))
+    rv_results = result_checks.get(rv_prefix, [])
+    OUT["rv_result_count"] = str(len(rv_results))
+    if not rv_results:
+        raise Exception("no random vibration result objects after update")
+    for row in rv_results:
+        if row["state"] != "Solved":
+            raise Exception("random vibration result %s state after update is %r, expected Solved" % (
+                row["kind"], row["state"]))
+        for field in ("maximum", "minimum"):
+            value = clean(row.get(field, ""))
+            if not value or value.startswith("ERR"):
+                raise Exception("random vibration result %s %s is empty or unreadable after update" % (
+                    row["kind"], field))
     try:
         materials = list(
             model.Materials.GetChildren(DataModelObjectCategory.Material, True)
@@ -1086,6 +1144,8 @@ def _extract_frequency_table(
             text = lines[cursor].strip()
             cursor += 1
             if not text:
+                if values:
+                    break
                 continue
             match = re.fullmatch(rf"(\d+)\s+({_NUMBER})", text)
             if match is None:

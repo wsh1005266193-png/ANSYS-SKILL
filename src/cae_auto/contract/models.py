@@ -6,7 +6,6 @@ single solver unit system and record the conversion in the run manifest.
 
 from __future__ import annotations
 
-import math
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
@@ -221,8 +220,6 @@ class BoltSpec(StrictModel):
         if self.connection == "beam":
             if self.diameter_mm is None or self.grade is None:
                 raise ValueError("connection=beam 时必须给 diameter_mm 与 grade")
-            if self.preload_N is not None and self.grade is None:
-                raise ValueError("带预紧的螺栓必须给 grade")
         if self.preload_N is not None and self.connection != "beam":
             raise ValueError("preload_N 只允许用于 connection=beam 的线性等效梁连接")
         return self
@@ -410,9 +407,13 @@ class TransientExcitation(StrictModel):
 
 
 class TransientStructuralSpec(StrictModel):
-    """Linear elastic transient analysis (direct implicit or MSUP linked to Modal)."""
+    """Linear elastic transient analysis (v1: MSUP linked to Modal only)."""
 
-    method: Literal["direct", "msup"] = "direct"
+    # v252 probe: Transient Structural template exposes SolutionMethod read-only
+    # (ModeSuperposition), so the only usable method is MSUP.  The Literal still
+    # accepts "direct" so an explicit request reaches the resolver's detailed
+    # UnsupportedTransientScope message instead of a generic schema error.
+    method: Literal["direct", "msup"] = "msup"
     end_time_s: PositiveFinite
     time_step_s: PositiveFinite
     excitation: TransientExcitation
@@ -424,6 +425,12 @@ class TransientStructuralSpec(StrictModel):
             raise ValueError("transient.time_step_s 不能大于 end_time_s")
         if self.method == "msup" and self.damping_ratio is None:
             raise ValueError("transient.method=msup 需要显式 damping_ratio")
+        last_history_time = self.excitation.history[-1].time_s
+        if last_history_time > self.end_time_s:
+            raise ValueError(
+                "transient.excitation.history 末点 time_s 不能超过 end_time_s；"
+                f"收到末点 {last_history_time!r} > end_time_s {self.end_time_s!r}"
+            )
         return self
 
 
@@ -532,8 +539,6 @@ class CaseSpec(StrictModel):
         bolt_ids = [b.id for b in self.bolts]
         if len(bolt_ids) != len(set(bolt_ids)):
             raise ValueError("bolts.id 不能重复")
-        if any(math.isnan(p.diameter_mm or 1.0) for p in self.bolts):
-            raise ValueError("bolt.diameter_mm 不能为 NaN")
         return self
 
     @model_validator(mode="after")

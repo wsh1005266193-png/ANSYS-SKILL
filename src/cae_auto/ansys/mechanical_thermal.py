@@ -218,6 +218,25 @@ def clean_text(text):
         return str(text)
 
 
+def require_solved(obj, label):
+    try:
+        state = clean_text(obj.ObjectState)
+    except Exception as exc:
+        raise RuntimeError("%s ObjectState unreadable: %r" % (label, exc))
+    if state != "Solved":
+        raise RuntimeError("%s ObjectState is %r, expected Solved" % (label, state))
+
+
+def require_metric(obj, attr, label):
+    try:
+        text = clean_text(getattr(obj, attr))
+    except Exception as exc:
+        raise RuntimeError("%s.%s readback failed: %r" % (label, attr, exc))
+    if not text:
+        raise RuntimeError("%s.%s readback is empty" % (label, attr))
+    return text
+
+
 def make_selection(ids, selection_enum):
     selection = ExtAPI.SelectionManager.CreateSelectionInfo(selection_enum)
     selection.Ids = [int(item) for item in ids]
@@ -290,8 +309,14 @@ def select_analysis(model):
     if len(analyses) != 1:
         raise RuntimeError("expected exactly one analysis, got %d" % len(analyses))
     analysis = analyses[0]
-    if not hasattr(analysis, "AddHeatFlow") or not hasattr(analysis, "AddTemperature"):
-        raise RuntimeError("selected analysis is not thermal; use the Steady-State Thermal template")
+    physics = clean_text(getattr(analysis, "PhysicsType", "")).lower()
+    localized = clean_text(getattr(analysis, "LocalizedAnalysisType", "")).lower()
+    if not (physics == "thermal" or (not physics and "thermal" in localized)):
+        raise RuntimeError(
+            "selected analysis is not thermal: PhysicsType=%r LocalizedAnalysisType=%r"
+            % (clean_text(getattr(analysis, "PhysicsType", "")),
+               clean_text(getattr(analysis, "LocalizedAnalysisType", "")))
+        )
     return analysis
 
 
@@ -483,18 +508,28 @@ def main():
         pass
     probe_result = None
     if PROBE_FACE_IDS:
+        probe_result = solution.AddTemperature()
         try:
-            probe_result = solution.AddTemperature()
-            try:
-                probe_result.Name = RESULT_PREFIX + "_ProbeFace"
-            except Exception:
-                pass
-            probe_result.Location = make_selection(PROBE_FACE_IDS, selection_enum)
-        except Exception as exc:
-            probe_result = None
-            load_readback["probe_result_error"] = repr(exc)
+            probe_result.Name = RESULT_PREFIX + "_ProbeFace"
+        except Exception:
+            pass
+        probe_result.Location = make_selection(PROBE_FACE_IDS, selection_enum)
 
     model.Solve(True)
+    require_solved(analysis, "Thermal analysis")
+    require_solved(analysis.Solution, "Thermal Solution")
+    require_solved(temperature_result, "TemperatureResult")
+    max_temperature = require_metric(temperature_result, "Maximum", "TemperatureResult")
+    min_temperature = require_metric(temperature_result, "Minimum", "TemperatureResult")
+    avg_temperature = require_metric(temperature_result, "Average", "TemperatureResult")
+    probe_max_temperature = None
+    probe_min_temperature = None
+    probe_avg_temperature = None
+    if probe_result is not None:
+        require_solved(probe_result, "Probe TemperatureResult")
+        probe_max_temperature = require_metric(probe_result, "Maximum", "ProbeTemperatureResult")
+        probe_min_temperature = require_metric(probe_result, "Minimum", "ProbeTemperatureResult")
+        probe_avg_temperature = require_metric(probe_result, "Average", "ProbeTemperatureResult")
 
     first_body = bodies[int(ACTIVE_BODY_INDICES[0])]
     result = {
@@ -526,15 +561,19 @@ def main():
         "mesh_element_size_readback": mesh_info["mesh_element_size_readback"],
         "mesh_use_adaptive_sizing_readback": mesh_info["mesh_use_adaptive_sizing_readback"],
         "load_readback": load_readback,
-        "max_temperature": clean_text(temperature_result.Maximum),
-        "min_temperature": clean_text(temperature_result.Minimum),
-        "avg_temperature": read_result_attr(temperature_result, "Average"),
+        "analysis_state": clean_text(getattr(analysis, "ObjectState", "Unknown")),
+        "solution_state": clean_text(getattr(analysis.Solution, "ObjectState", "Unknown")),
+        "max_temperature": max_temperature,
+        "min_temperature": min_temperature,
+        "avg_temperature": avg_temperature,
         "temperature_is_solved": read_result_attr(temperature_result, "IsSolved"),
+        "setup_complete": "1",
+        "readback_status": "OK",
     }
     if probe_result is not None:
-        result["probe_max_temperature"] = clean_text(probe_result.Maximum)
-        result["probe_min_temperature"] = clean_text(probe_result.Minimum)
-        result["probe_avg_temperature"] = read_result_attr(probe_result, "Average")
+        result["probe_max_temperature"] = probe_max_temperature
+        result["probe_min_temperature"] = probe_min_temperature
+        result["probe_avg_temperature"] = probe_avg_temperature
     write_text(RESULT_PATH, json.dumps(result, ensure_ascii=True, sort_keys=True))
 
 
@@ -572,6 +611,7 @@ def result_record(kind, child):
     record = {
         "kind": kind,
         "name": clean(getattr(child, "Name", "")),
+        "state": clean(getattr(child, "ObjectState", "Unknown")),
         "maximum": clean(getattr(child, "Maximum", "")),
         "minimum": clean(getattr(child, "Minimum", "")),
     }
@@ -592,25 +632,49 @@ try:
     model = ExtAPI.DataModel.Project.Model
     analyses = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
     OUT["analysis_count"] = len(analyses)
+    if not analyses:
+        raise RuntimeError("no analysis found after update")
     try:
         OUT["temperature_unit"] = clean(ExtAPI.DataModel.CurrentUnitFromQuantityName("Temperature"))
     except Exception as exc:
         OUT["temperature_unit"] = "ERR " + repr(exc)
     for analysis in analyses:
-        try:
-            solution = analysis.Solution
-            for child in list(solution.Children):
-                kind = child.GetType().Name
-                if kind in ("TemperatureResult", "ThermalError", "TotalHeatFlux"):
-                    OUT["results"].append(result_record(kind, child))
-        except Exception as exc:
-            OUT["analysis_error"] = repr(exc)
-            OUT["error"] = repr(exc)
+        analysis_state = clean(getattr(analysis, "ObjectState", "Unknown"))
+        if OUT.get("analysis_state") is None:
+            OUT["analysis_state"] = analysis_state
+            OUT["solution_state"] = clean(getattr(analysis.Solution, "ObjectState", "Unknown"))
+            OUT["solution_status"] = clean(getattr(analysis.Solution, "Status", "Unknown"))
+            OUT["analysis_name"] = clean(getattr(analysis, "Name", ""))
+        if analysis_state != "Solved":
+            raise RuntimeError("analysis ObjectState after update is %r, expected Solved" % (analysis_state,))
+        solution_state = clean(getattr(analysis.Solution, "ObjectState", "Unknown"))
+        if solution_state != "Solved":
+            raise RuntimeError("solution ObjectState after update is %r, expected Solved" % (solution_state,))
+        for child in list(analysis.Solution.Children):
+            kind = child.GetType().Name
+            if kind in ("TemperatureResult", "ThermalError", "TotalHeatFlux"):
+                OUT["results"].append(result_record(kind, child))
+    OUT["result_count"] = len(OUT["results"])
+    if not OUT["results"]:
+        raise RuntimeError("no thermal result objects after update")
+    temperature_results = [row for row in OUT["results"] if row["kind"] == "TemperatureResult"]
+    if not temperature_results:
+        raise RuntimeError("TemperatureResult missing after update")
+    for row in OUT["results"]:
+        if row.get("state") != "Solved":
+            raise RuntimeError("result %s state after update is %r, expected Solved" % (row["name"], row.get("state")))
+    for row in temperature_results:
+        for key in ("maximum", "minimum", "average"):
+            value = clean(row.get(key, ""))
+            if not value or value.startswith("ERR"):
+                raise RuntimeError("TemperatureResult %s is empty or unreadable after update" % (key,))
 except Exception as exc:
     OUT["error"] = repr(exc)
 
 if OUT.get("error") or OUT.get("analysis_error"):
     OUT["readback_status"] = "FAIL"
+    if not OUT.get("error"):
+        OUT["error"] = OUT.get("analysis_error") or "readback validation failed"
 else:
     OUT["readback_status"] = "OK"
 

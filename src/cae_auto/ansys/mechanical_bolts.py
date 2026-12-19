@@ -244,6 +244,25 @@ def to_text(value, limit=2000):
     return text
 
 
+def require_solved(obj, label):
+    try:
+        state = unicode(obj.ObjectState).strip()
+    except Exception as exc:
+        raise RuntimeError("%s ObjectState unreadable: %r" % (label, exc))
+    if state != "Solved":
+        raise RuntimeError("%s ObjectState is %r, expected Solved" % (label, state))
+
+
+def require_metric(obj, attr, label):
+    try:
+        text = unicode(getattr(obj, attr)).replace(u"\x00", u"").strip()
+    except Exception as exc:
+        raise RuntimeError("%s.%s readback failed: %r" % (label, attr, exc))
+    if not text:
+        raise RuntimeError("%s.%s readback is empty" % (label, attr))
+    return text
+
+
 def obj_type(obj):
     try:
         return obj.GetType().Name
@@ -467,6 +486,19 @@ def main():
     reaction.BoundaryConditionSelection = fixed
 
     model.Solve(True)
+    require_solved(analysis, "Static analysis")
+    require_solved(analysis.Solution, "Static Solution")
+    require_solved(deformation, "TotalDeformation")
+    require_solved(stress, "EquivalentStress")
+    require_solved(reaction, "ForceReaction")
+    max_deformation = require_metric(deformation, "Maximum", "TotalDeformation")
+    min_deformation = require_metric(deformation, "Minimum", "TotalDeformation")
+    max_stress = require_metric(stress, "Maximum", "EquivalentStress")
+    min_stress = require_metric(stress, "Minimum", "EquivalentStress")
+    reaction_total = require_metric(reaction, "Total", "ForceReaction")
+    reaction_x = require_metric(reaction, "XAxis", "ForceReaction")
+    reaction_y = require_metric(reaction, "YAxis", "ForceReaction")
+    reaction_z = require_metric(reaction, "ZAxis", "ForceReaction")
 
     result = {
         "schema_version": "1.0",
@@ -486,14 +518,16 @@ def main():
         "mesh_use_adaptive_sizing_readback": mesh_info["mesh_use_adaptive_sizing_readback"],
         "bolt_count": len(bolt_records),
         "bolts": bolt_records,
-        "max_total_deformation": to_text(deformation.Maximum),
-        "min_total_deformation": to_text(deformation.Minimum),
-        "max_equivalent_stress": to_text(stress.Maximum),
-        "min_equivalent_stress": to_text(stress.Minimum),
-        "reaction_total": to_text(reaction.Total),
-        "reaction_x": to_text(reaction.XAxis),
-        "reaction_y": to_text(reaction.YAxis),
-        "reaction_z": to_text(reaction.ZAxis),
+        "max_total_deformation": max_deformation,
+        "min_total_deformation": min_deformation,
+        "max_equivalent_stress": max_stress,
+        "min_equivalent_stress": min_stress,
+        "reaction_total": reaction_total,
+        "reaction_x": reaction_x,
+        "reaction_y": reaction_y,
+        "reaction_z": reaction_z,
+        "setup_complete": "1",
+        "readback_status": "OK",
     }
     write_text(RESULT_PATH, json.dumps(result, ensure_ascii=True, sort_keys=True))
 
@@ -511,6 +545,7 @@ write_text(STATUS_PATH, status)
 
 
 _READBACK_TEMPLATE = r'''"""CAE-AUTO bolt-equivalent model readback after Workbench Update (IronPython 2.7)."""
+import json
 import os
 
 RD = os.path.normpath(r"@ROUND_DIR@")
@@ -575,24 +610,46 @@ try:
 
     anas = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
     OUT["analysis_count"] = len(anas)
-    if anas:
-        an = anas[0]
-        children = []
-        for ch in an.Children:
-            children.append({"name": clean(ch.Name), "type": kind_of(ch)})
-        OUT["analysis_children"] = children
-        sol = an.Solution
-        results = []
-        for ch in sol.Children:
-            entry = {"name": clean(ch.Name), "type": kind_of(ch)}
-            for prop in ("Maximum", "Minimum", "Total", "XAxis", "YAxis", "ZAxis"):
-                try:
-                    entry[prop] = clean(getattr(ch, prop))
-                except Exception:
-                    pass
-            results.append(entry)
-        OUT["solution_results"] = results
-        OUT["solution_status"] = clean(getattr(sol, "Status", "?"))
+    if not anas:
+        raise RuntimeError("no analysis found after update")
+    an = anas[0]
+    children = []
+    for ch in an.Children:
+        children.append({"name": clean(ch.Name), "type": kind_of(ch)})
+    OUT["analysis_children"] = children
+    OUT["analysis_state"] = clean(getattr(an, "ObjectState", "Unknown"))
+    sol = an.Solution
+    OUT["solution_state"] = clean(getattr(sol, "ObjectState", "Unknown"))
+    OUT["solution_status"] = clean(getattr(sol, "Status", "?"))
+    results = []
+    for ch in sol.Children:
+        entry = {"name": clean(ch.Name), "type": kind_of(ch),
+                 "state": clean(getattr(ch, "ObjectState", "Unknown"))}
+        for prop in ("Maximum", "Minimum", "Total", "XAxis", "YAxis", "ZAxis"):
+            try:
+                entry[prop] = clean(getattr(ch, prop))
+            except Exception:
+                pass
+        results.append(entry)
+    OUT["solution_results"] = results
+    OUT["result_count"] = len(results)
+    if OUT["analysis_state"] != "Solved":
+        raise RuntimeError("analysis ObjectState after update is %r, expected Solved" % (OUT["analysis_state"],))
+    if OUT["solution_state"] != "Solved":
+        raise RuntimeError("solution ObjectState after update is %r, expected Solved" % (OUT["solution_state"],))
+    if not results:
+        raise RuntimeError("no solution result objects after update")
+    for entry in results:
+        if entry["state"] != "Solved":
+            raise RuntimeError("result %s state after update is %r, expected Solved" % (entry["name"], entry["state"]))
+    by_type = {}
+    for entry in results:
+        by_type.setdefault(entry["type"], entry)
+    for required_type in ("TotalDeformation", "EquivalentStress"):
+        if required_type not in by_type:
+            raise RuntimeError("required result %s missing after update" % (required_type,))
+        if not by_type[required_type].get("Maximum", ""):
+            raise RuntimeError("required result %s Maximum is empty after update" % (required_type,))
     OUT["readback_status"] = "OK"
 except Exception as exc:
     OUT["readback_status"] = "FAIL"
@@ -600,29 +657,22 @@ except Exception as exc:
 
 if OUT.get("error") or OUT.get("analysis_error"):
     OUT["readback_status"] = "FAIL"
+    if not OUT.get("error"):
+        OUT["error"] = OUT.get("analysis_error") or "readback validation failed"
 
-def esc(s):
-    return clean(s).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", " ")
-
-
-def to_json(value):
-    if isinstance(value, dict):
-        parts = []
-        for k in sorted(value.keys()):
-            parts.append('"' + esc(k) + '": ' + to_json(value[k]))
-        return "{" + ", ".join(parts) + "}"
-    if isinstance(value, (list, tuple)):
-        return "[" + ", ".join(to_json(v) for v in value) + "]"
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return str(value)
-    return '"' + esc(value) + '"'
-
+try:
+    payload = json.dumps(OUT, ensure_ascii=True, sort_keys=True, allow_nan=False)
+except Exception as exc:
+    OUT = {
+        "analysis_count": OUT.get("analysis_count", 0),
+        "readback_status": "FAIL",
+        "error": "JSON encoding failed: " + repr(exc),
+    }
+    payload = json.dumps(OUT, ensure_ascii=True, sort_keys=True)
 
 fh = open(OUT_PATH, "wb")
 try:
-    fh.write(to_json(OUT).encode("utf-8"))
+    fh.write(payload.encode("utf-8"))
 finally:
     fh.close()
 '''

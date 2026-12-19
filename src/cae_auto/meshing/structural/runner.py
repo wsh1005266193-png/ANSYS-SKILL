@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
+from cae_auto.run_manifest import ManifestValidationError
+
 from ..backends.mechanical_study import run_mechanical_study
 from ..backends.mechanical_mesh import (
     MechanicalMeshPlan,
@@ -16,11 +18,18 @@ from ..backends.mechanical_mesh import (
     run_mechanical_mesh_batch,
 )
 from ..common.defaults import structural_defaults
-from ..common.quality import evaluate_quality_gates, normalize_mechanical_metrics
+from ..common.quality import (
+    evaluate_quality_gates,
+    mechanical_metric_errors,
+    normalize_mechanical_metrics,
+)
 from ..common.report import render_ansys_quality_stats, render_mesh_report
 from ..common.run_support import (
     DEFAULT_RUN_ROOT,
+    discard_partial_run_dir,
+    failed_manifest_info,
     finalize_manifest,
+    manifest_failure_reason,
     new_run_dir,
     snapshot_inputs,
     validate_run_id,
@@ -88,13 +97,19 @@ def run_structural_mesh(
     inventory_bytes = Path(spec.inventory_path).read_bytes() if spec.inventory_path else None
     run_dir = new_run_dir(run_root, spec.case_id, run_id)
     t0 = time.monotonic()
-    batch = run_mechanical_mesh_batch(
-        run_dir,
-        geometry_file=spec.model_path,
-        plan=plan,
-        timeout_s=timeout_s,
-        setup_timeout_s=setup_timeout_s,
-    )
+    try:
+        batch = run_mechanical_mesh_batch(
+            run_dir,
+            geometry_file=spec.model_path,
+            plan=plan,
+            timeout_s=timeout_s,
+            setup_timeout_s=setup_timeout_s,
+        )
+    except FileExistsError:
+        raise
+    except Exception:
+        discard_partial_run_dir(run_dir)
+        raise
     snapshot_inputs(
         run_dir,
         spec_source=spec.source_path,
@@ -126,18 +141,41 @@ def run_structural_mesh(
         error = "; ".join(details) or f"solver batch failed rc={batch.returncode} timed_out={batch.timed_out}"
 
     mesh_stats = normalized_mesh_stats(result) if result else {}
-    metrics = normalize_mechanical_metrics(result.get("metrics")) if result else {}
+    raw_metrics = result.get("metrics") if result else None
+    metric_errors = mechanical_metric_errors(raw_metrics) if result else {}
+    compute_warning = result.get("compute_metrics_warning") if result else None
+    metric_error: str | None = None
+    if compute_warning:
+        metric_error = f"质量指标计算失败 (ComputeMeshQualityMetrics): {compute_warning}"
+    elif metric_errors:
+        metric_error = "质量指标读取失败: " + "; ".join(
+            f"{name}: {message}" for name, message in metric_errors.items()
+        )
+    metrics = normalize_mechanical_metrics(raw_metrics) if result else {}
+    if metric_error:
+        metrics = {}
     quality = evaluate_quality_gates(spec.quality_gates, metrics, mesh_stats)
     controls = applied_control_checks(plan, result) if result else {
         "global_size_ok": False,
         "requested_global_size_mm": float(plan.global_size_mm),
         "readback_global_size_mm": None,
         "element_order_ok": False,
+        "element_order_setting_ok": False,
+        "element_order_mesh_ok": False,
         "requested_element_order": plan.element_order,
         "readback_element_order": None,
+        "readback_mesh_element_order": None,
+        "use_adaptive_sizing_ok": False,
+        "readback_use_adaptive_sizing": None,
         "capture_curvature_ok": False,
         "requested_capture_curvature": bool(plan.capture_curvature),
         "readback_capture_curvature": None,
+        "curvature_angle_ok": False,
+        "requested_curvature_normal_angle_deg": float(plan.curvature_normal_angle_deg),
+        "readback_curvature_normal_angle_deg": None,
+        "growth_rate_ok": False,
+        "requested_growth_rate": float(plan.growth_rate),
+        "readback_growth_rate": None,
         "refinements_ok": False,
         "refinement_details": [],
         "all_ok": False,
@@ -154,6 +192,9 @@ def run_structural_mesh(
         status = "failed"
         if error is None:
             error = "网格未生成或节点/单元数为 0"
+    elif metric_error:
+        status = "failed"
+        error = f"{error}; {metric_error}" if error else metric_error
     elif not controls["all_ok"]:
         status = "failed"
         error = error or "实际生效的控制项与计划不一致（见 applied_controls 回读核对）"
@@ -191,10 +232,14 @@ def run_structural_mesh(
             "preview_image": result.get("preview_image") if result else None,
             "preview_image_error": result.get("preview_image_error") if result else None,
             "generate_seconds": result.get("generate_seconds") if result else None,
+            "compute_metrics_warning": compute_warning,
         },
         "applied_controls": controls,
         "mesh_stats": mesh_stats,
         "metrics_normalized": metrics,
+        "metric_error": metric_error,
+        "metric_errors": metric_errors,
+        "compute_metrics_warning": compute_warning,
         "quality_gates": quality,
         "node_budget": budget,
         "assumptions": assumptions,
@@ -215,6 +260,7 @@ def run_structural_mesh(
         "GenerateMesh 耗时 s": result.get("generate_seconds") if result else None,
         "运行状态": status,
         "运行错误": error or "—",
+        "质量指标错误": metric_error or "—",
     }
     sizing_section = {
         "档位": level,
@@ -237,6 +283,8 @@ def run_structural_mesh(
     ]
     if preview_path.is_file():
         extra_sections.append(("网格预览（Mechanical 自动导出）", "![mesh preview](mesh_preview.png)"))
+    if metric_error:
+        extra_sections.append(("质量指标计算/解析错误", f"- {metric_error}"))
     ansys_stats_text = render_ansys_quality_stats(result.get("ansys_quality_stats")) if result else ""
     if ansys_stats_text:
         extra_sections.append(("ANSYS 自带网格质量统计（参考，不参与本工具门槛判定）", ansys_stats_text))
@@ -254,17 +302,25 @@ def run_structural_mesh(
     (run_dir / "mesh_report.md").write_text(report, encoding="utf-8")
 
     command = ("RunWB2.exe", "-B", "-R", str(run_dir / "journal.wbjn"))
-    manifest_info = finalize_manifest(
-        run_dir,
-        case_id=spec.case_id,
-        run_id=run_id,
-        stage_name="mesh-structural",
-        command=command,
-        stage_status=status,
-        returncode=batch.returncode,
-        timed_out=batch.timed_out,
-        evidence_names=_EVIDENCE_NAMES,
-    )
+    try:
+        manifest_info = finalize_manifest(
+            run_dir,
+            case_id=spec.case_id,
+            run_id=run_id,
+            stage_name="mesh-structural",
+            command=command,
+            stage_status=status,
+            returncode=batch.returncode,
+            timed_out=batch.timed_out,
+            evidence_names=_EVIDENCE_NAMES,
+        )
+    except ManifestValidationError as exc:
+        manifest_info = failed_manifest_info(run_dir, exc)
+    manifest_error = manifest_failure_reason(manifest_info)
+    if manifest_error:
+        status = "failed"
+        error = f"{error}; {manifest_error}" if error else manifest_error
+        metrics = {}
 
     outcome = {
         "schema_version": "1.0",
@@ -278,10 +334,11 @@ def run_structural_mesh(
         "mesh_generated": generated,
         "transport_ok": transport_ok,
         "controls_ok": bool(controls["all_ok"]),
-        "quality_gates_passed": bool(quality["passed"]),
+        "quality_gates_passed": bool(quality["passed"]) and not manifest_error,
         "failed_gate_count": int(quality["failed_count"]),
         "mesh_stats": mesh_stats,
         "metrics": metrics,
+        "metric_error": metric_error,
         "node_budget": budget,
         "duration_s": audit["duration_s"],
         "report_path": str(run_dir / "mesh_report.md"),

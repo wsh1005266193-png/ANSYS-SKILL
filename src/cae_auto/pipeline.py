@@ -68,6 +68,7 @@ from cae_auto.planning import (
     plan_workflow,
 )
 from cae_auto.run_manifest import (
+    atomic_write_json,
     begin_stage,
     capture_solver_environment,
     collect_evidence,
@@ -87,13 +88,32 @@ class UnsupportedPipelineCase(ValueError):
     """The contract parses, but this combined scope is not safely dispatched yet."""
 
 
+def _validate_positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} 必须为正整数，收到 {value!r}")
+    return value
+
+
+def _validate_element_size_mm(value: Any) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or float(value) <= 0
+    ):
+        raise ValueError(f"element_size_mm 必须为有限正数，收到 {value!r}")
+    return float(value)
+
+
 def preview_case(
     case_path: str | Path,
     *,
     inventory_path: str | Path | None = None,
     allow_unverified_inventory: bool = False,
+    element_size_mm: float = 2.0,
 ) -> dict[str, Any]:
     """Offline intake plan: list requested analyses, selectors and current blockers."""
+    element_size_mm = _validate_element_size_mm(element_size_mm)
     bundle = load_case_file(case_path, check_model_exists=False)
     case = bundle.case
     inv_path = Path(inventory_path) if inventory_path else bundle.source_path.parent / "observed_inventory.json"
@@ -183,7 +203,7 @@ def preview_case(
         and bundle.model_path.is_file()
     ):
         try:
-            _build_workflow_resolved(case, inventory_data, workflow_route, 2.0)
+            _build_workflow_resolved(case, inventory_data, workflow_route, element_size_mm)
         except Exception as exc:
             blockers.append(f"workflow resolver scope: {exc}")
     if case.requested_metrics:
@@ -261,107 +281,90 @@ class PipelineOutcome:
 
 def classify_case(case: CaseSpec) -> str:
     """Choose one verified route or reject mixed/unimplemented scopes explicitly."""
+    if case.bolts:
+        raise UnsupportedPipelineCase(
+            "螺栓连接已有显式面 ID 的原型，但 bolts 位置→孔面映射尚未接入统一流水线"
+        )
+    if case.requested_metrics:
+        raise UnsupportedPipelineCase(
+            "requested_metrics 非空但当前没有 resolver 消费；请留空（workflow 请按步骤声明输出）"
+        )
     if case.workflow is not None:
         try:
             return plan_workflow(case).route
         except ValueError as exc:
             raise UnsupportedPipelineCase(f"workflow 不受支持: {exc}") from exc
-    if case.harmonic_response is not None:
-        extra = [
-            name
-            for name, present in (
-                ("thermal", case.thermal is not None),
-                ("random_vibration", case.random_vibration is not None),
-                ("loads/gravity", bool(case.loads) or case.gravity is not None),
-                ("shock", case.shock is not None),
-                ("coupling", case.coupling is not None),
-                ("transient_structural", case.transient_structural is not None),
-                ("fatigue", case.fatigue is not None),
-                ("topology_optimization", case.topology_optimization is not None),
-            )
-            if present
-        ]
-        if extra:
-            raise UnsupportedPipelineCase(
-                "harmonic_response 单路由不能与其它分析族叠加；收到: " + ", ".join(extra)
-            )
-        return "harmonic_response"
-    if case.transient_structural is not None:
-        extra = [
-            name
-            for name, present in (
-                ("thermal", case.thermal is not None),
-                ("random_vibration", case.random_vibration is not None),
-                ("loads/gravity", bool(case.loads) or case.gravity is not None),
-                ("shock", case.shock is not None),
-                ("coupling", case.coupling is not None),
-                ("harmonic_response", case.harmonic_response is not None),
-                ("fatigue", case.fatigue is not None),
-                ("topology_optimization", case.topology_optimization is not None),
-            )
-            if present
-        ]
-        if extra:
-            raise UnsupportedPipelineCase(
-                "transient_structural 单路由不能与其它分析族叠加；收到: " + ", ".join(extra)
-            )
-        return "transient_structural"
-    if case.bolts:
-        raise UnsupportedPipelineCase(
-            "螺栓连接已有显式面 ID 的原型，但 bolts 位置→孔面映射尚未接入统一流水线"
-        )
+    present: set[str] = set()
+    if case.thermal is not None:
+        present.add("thermal")
+    if case.loads:
+        present.add("loads")
+    if case.gravity is not None:
+        present.add("gravity")
+    if case.random_vibration is not None:
+        present.add("random_vibration")
     if case.shock is not None:
+        present.add("shock")
+    if case.coupling is not None:
+        present.add("coupling")
+    if case.harmonic_response is not None:
+        present.add("harmonic_response")
+    if case.transient_structural is not None:
+        present.add("transient_structural")
+    if case.fatigue is not None:
+        present.add("fatigue")
+    if case.topology_optimization is not None:
+        present.add("topology_optimization")
+
+    consumed: set[str]
+    if case.harmonic_response is not None:
+        route, consumed = "harmonic_response", {"harmonic_response"}
+    elif case.transient_structural is not None:
+        route, consumed = "transient_structural", {"transient_structural"}
+    elif case.shock is not None:
         if getattr(case.shock, "kind", None) != "srs":
             raise UnsupportedPipelineCase(
                 f"统一流水线只接入 shock.kind='srs'；收到 {getattr(case.shock, 'kind', None)!r}"
             )
-        extra = []
-        if case.thermal is not None:
-            extra.append("thermal")
-        if case.random_vibration is not None:
-            extra.append("random_vibration")
-        if case.loads or case.gravity is not None:
-            extra.append("static")
-        if extra:
-            raise UnsupportedPipelineCase(
-                "SRS 响应谱已接入单族路由，但不能与其它分析族自动叠加；收到 shock + "
-                + " + ".join(extra)
-            )
-        return "response_spectrum_srs"
-    if case.coupling is not None:
+        route, consumed = "response_spectrum_srs", {"shock"}
+    elif case.coupling is not None:
         if case.thermal is None:
             raise UnsupportedPipelineCase("coupling 需要 thermal 输入")
-        extra = []
-        if case.loads or case.gravity is not None:
-            extra.append("static")
+        route, consumed = "thermal_structural_one_way", {"coupling", "thermal"}
+    else:
+        active: list[str] = []
+        if case.thermal is not None:
+            active.append("thermal")
         if case.random_vibration is not None:
-            extra.append("random_vibration")
-        if extra:
+            active.append("random_vibration")
+        if case.loads or case.gravity is not None:
+            active.append("static")
+        if not active:
+            raise UnsupportedPipelineCase("case 没有可调度的机械/热/随机振动输入")
+        if len(active) > 1:
             raise UnsupportedPipelineCase(
-                "热-结构单向耦合原型尚不支持叠加机械/动态输入: " + " + ".join(extra)
+                "一次 run_case 当前只支持单一分析族，不能把组合输入静默拆分或叠加；收到: "
+                + " + ".join(active)
+                + "。热-结构耦合已有原型但尚无完整组合契约调度，请先运行单一分析或等待集成"
             )
-        return "thermal_structural_one_way"
-    active: list[str] = []
-    if case.thermal is not None:
-        active.append("thermal")
-    if case.random_vibration is not None:
-        active.append("random_vibration")
-    if case.loads or case.gravity is not None:
-        active.append("static")
-    if not active:
-        raise UnsupportedPipelineCase("case 没有可调度的机械/热/随机振动输入")
-    if len(active) > 1:
+        family = active[0]
+        if family == "thermal":
+            route, consumed = "steady_thermal", {"thermal"}
+        elif family == "random_vibration":
+            route, consumed = "random_vibration", {"random_vibration"}
+        else:
+            route = (
+                "static_multimaterial"
+                if len(case.materials) > 1
+                else "static_loads"
+            )
+            consumed = {"loads", "gravity"}
+    extra = sorted(present - consumed)
+    if extra:
         raise UnsupportedPipelineCase(
-            "一次 run_case 当前只支持单一分析族，不能把组合输入静默拆分或叠加；收到: "
-            + " + ".join(active)
-            + "。热-结构耦合已有原型但尚无完整组合契约调度，请先运行单一分析或等待集成"
+            f"{route} 单路由不能与其它分析族或顶层分析块叠加；未消费: {', '.join(extra)}"
         )
-    family = active[0]
-    if family == "thermal":
-        return "steady_thermal"
-    if family == "random_vibration":
-        return "random_vibration"
-    return "static_multimaterial" if len(case.materials) > 1 else "static_loads"
+    return route
 
 
 # Mechanical Quantity strings look like "1.2E-02 [mm]" or "95.0 [Pa]"; bare
@@ -495,6 +498,14 @@ def _validate_readback(after: dict[str, Any]) -> str | None:
     for key in ("error", "analysis_error", "materials_error"):
         if after.get(key):
             return f"readback 含失败标记 {key}={after[key]!r}"
+    # Every analysis/solution state field that the readback actually emitted
+    # must be Solved; missing fields remain the script owner's responsibility.
+    for key, value in after.items():
+        if key in ("analysis_state", "solution_state") or key.endswith(
+            ("_analysis_state", "_solution_state")
+        ):
+            if value != "Solved":
+                return f"readback 状态 {key}={value!r} 不是 Solved"
     return None
 
 
@@ -543,11 +554,9 @@ def _validate_route_evidence(route: str, raw: dict[str, Any]) -> str | None:
 
     if not isinstance(raw, dict) or not raw:
         return "results.json 为空或不是 JSON 对象"
-    if "setup_complete" in raw and str(raw.get("setup_complete")) != "1":
+    if str(raw.get("setup_complete")) != "1":
         return f"setup_complete={raw.get('setup_complete')!r} 不是 '1'"
     if route in (ROUTE_PRESTRESSED_MODAL, ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION):
-        if str(raw.get("setup_complete")) != "1":
-            return f"setup_complete={raw.get('setup_complete')!r} 不是 '1'"
         prefixes = ("static", "modal")
         if route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION:
             prefixes = ("static", "modal", "rv")
@@ -556,13 +565,6 @@ def _validate_route_evidence(route: str, raw: dict[str, Any]) -> str | None:
                 key = f"final_{prefix}_{suffix}"
                 if raw.get(key) != "Solved":
                     return f"{key}={raw.get(key)!r} 不是 Solved"
-    if route in (
-        "thermal_static_chain",
-        "harmonic_response",
-        "transient_structural",
-        "static_topology_optimization",
-    ) and str(raw.get("setup_complete")) != "1":
-        return f"setup_complete={raw.get('setup_complete')!r} 不是 '1'"
     return None
 
 
@@ -629,23 +631,53 @@ def _source_file_changed(path: Path, frozen: bytes) -> bool:
         return True
 
 
+def _ensure_source_unchanged(path: Path, frozen: bytes, label: str) -> None:
+    """Fail closed if an input changed after its bytes were frozen."""
+
+    try:
+        current = path.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"{label} 输入在准备期间不可读: {path}: {exc}") from exc
+    if current != frozen:
+        raise ValueError(
+            f"{label} 输入在解析/准备期间被修改，拒绝继续执行: {path}"
+        )
+
+
+def _same_file_path(first: Path, second: Path) -> bool:
+    try:
+        if first.exists() and second.exists():
+            return first.samefile(second)
+    except OSError:
+        pass
+    return first.resolve() == second.resolve()
+
+
 def _summarize_metrics(route: str, raw: dict[str, Any], after: dict[str, Any] | None = None) -> dict[str, Any]:
     if route in ("static_loads", "static_multimaterial"):
-        return {
+        metrics = {
             "max_total_deformation_m": _parse_quantity(raw.get("max_total_deformation"), "length_m"),
             "max_equivalent_stress_Pa": _parse_quantity(raw.get("max_equivalent_stress"), "stress_pa"),
             "reaction_total_N": _parse_quantity(raw.get("reaction_total"), "force_n"),
             "material_mode": raw.get("material_mode"),
         }
+        for key in ("analysis_state", "solution_state"):
+            if key in raw:
+                metrics[key] = raw.get(key)
+        return metrics
     if route == "steady_thermal":
-        return {
+        metrics = {
             "min_temperature_C": _parse_quantity(raw.get("min_temperature"), "temperature_c"),
             "max_temperature_C": _parse_quantity(raw.get("max_temperature"), "temperature_c"),
             "avg_temperature_C": _parse_quantity(raw.get("avg_temperature"), "temperature_c"),
             "material": raw.get("material"),
         }
+        for key in ("analysis_state", "solution_state"):
+            if key in raw:
+                metrics[key] = raw.get(key)
+        return metrics
     if route == "random_vibration":
-        return {
+        metrics = {
             "random_1sigma_directional_deformation_m": _parse_quantity(
                 raw.get("baseline_rv_directional_deformation_maximum"), "length_m"
             ),
@@ -660,6 +692,15 @@ def _summarize_metrics(route: str, raw: dict[str, Any], after: dict[str, Any] | 
             ),
             "material_mode": raw.get("material_mode"),
         }
+        for raw_key, metric_key in (
+            ("final_modal_state", "modal_state"),
+            ("final_modal_solution_state", "modal_solution_state"),
+            ("final_rv_state", "rv_state"),
+            ("final_rv_solution_state", "rv_solution_state"),
+        ):
+            if raw_key in raw:
+                metrics[metric_key] = raw.get(raw_key)
+        return metrics
     if route == "response_spectrum_srs":
         return {
             "shock_directional_deformation_max_m": _parse_quantity(
@@ -786,23 +827,42 @@ def _summarize_metrics(route: str, raw: dict[str, Any], after: dict[str, Any] | 
             "fatigue_state": raw.get("fatigue_tool_state_after_solve"),
         }
     if route == "harmonic_response":
-        return {
-            "harmonic_total_deformation_max_m": _parse_quantity(
+        requested = raw.get("requested_outputs")
+        if isinstance(requested, str) and requested.strip():
+            requested_names = {
+                item.strip() for item in requested.split("|") if item.strip()
+            }
+            include_deformation = "total_deformation" in requested_names
+            include_stress = "equivalent_stress" in requested_names
+        else:
+            # Older results.json payloads predate requested_outputs; keep the
+            # historical both-results summary so they stay readable.
+            include_deformation = include_stress = True
+        metrics = {}
+        if include_deformation:
+            metrics["harmonic_total_deformation_max_m"] = _parse_quantity(
                 raw.get("harmonic_total_deformation_maximum"), "length_m"
-            ),
-            "harmonic_equivalent_stress_max_Pa": _parse_quantity(
-                raw.get("harmonic_equivalent_stress_maximum"), "stress_pa"
-            ),
-            "harmonic_peak_frequency_Hz": _parse_quantity(
+            )
+            metrics["harmonic_peak_frequency_Hz"] = _parse_quantity(
                 raw.get("harmonic_total_deformation_reported_frequency"), "frequency_hz"
-            ),
-            "harmonic_peak_stress_frequency_Hz": _parse_quantity(
+            )
+        if include_stress:
+            metrics["harmonic_equivalent_stress_max_Pa"] = _parse_quantity(
+                raw.get("harmonic_equivalent_stress_maximum"), "stress_pa"
+            )
+            metrics["harmonic_peak_stress_frequency_Hz"] = _parse_quantity(
                 raw.get("harmonic_equivalent_stress_reported_frequency"), "frequency_hz"
-            ),
-            "material_mode": raw.get("material_mode"),
-            "modal_state": raw.get("final_modal_state"),
-            "harmonic_state": raw.get("final_harmonic_state"),
-        }
+            )
+        metrics["material_mode"] = raw.get("material_mode")
+        metrics["modal_state"] = raw.get("final_modal_state")
+        metrics["harmonic_state"] = raw.get("final_harmonic_state")
+        for raw_key, metric_key in (
+            ("final_modal_solution_state", "modal_solution_state"),
+            ("final_harmonic_solution_state", "harmonic_solution_state"),
+        ):
+            if raw_key in raw:
+                metrics[metric_key] = raw.get(raw_key)
+        return metrics
     if route == "transient_structural":
         return {
             "transient_max_total_deformation_m": _parse_quantity(
@@ -873,9 +933,8 @@ def _prepare_route(
     element_size_mm: float,
     allow_model_default_material: bool,
 ) -> tuple[str, str, str, str, tuple[str, ...], dict[str, Any], Any]:
+    element_size_mm = _validate_element_size_mm(element_size_mm)
     route = classify_case(case)
-    if element_size_mm <= 0:
-        raise ValueError("element_size_mm 必须大于 0")
     if route == "thermal_structural_one_way":
         resolved = build_coupled_thermal_structural_from_case(
             case,
@@ -1077,19 +1136,39 @@ def run_case(
     """
     if not _RUN_ID.match(run_id):
         raise ValueError("run_id 必须匹配 [A-Za-z0-9][A-Za-z0-9_.-]{0,47}")
-    bundle = load_case_file(case_path)
+    timeout_s = _validate_positive_int(timeout_s, "timeout_s")
+    setup_timeout_s = _validate_positive_int(setup_timeout_s, "setup_timeout_s")
+    element_size_mm = _validate_element_size_mm(element_size_mm)
+    source_path = Path(case_path).expanduser().resolve()
+    if not source_path.is_file():
+        raise FileNotFoundError(f"case 文件不存在: {source_path}")
+    # Freeze the source bytes before parsing so the manifest snapshot and hash
+    # cannot silently switch to a later version of the file.
+    case_bytes = source_path.read_bytes()
+    bundle = load_case_file(source_path)
     case = bundle.case
-    inv_path = Path(inventory_path) if inventory_path else bundle.source_path.parent / "observed_inventory.json"
+    _ensure_source_unchanged(bundle.source_path, case_bytes, "case")
+    inv_path = (
+        Path(inventory_path).expanduser().resolve()
+        if inventory_path
+        else bundle.source_path.parent / "observed_inventory.json"
+    )
     if not inv_path.is_file():
         raise FileNotFoundError(f"inventory 不存在: {inv_path}；请先生成 inventory")
-    inventory = json.loads(inv_path.read_text(encoding="utf-8"))
+    inv_bytes = inv_path.read_bytes()
+    try:
+        inventory = json.loads(inv_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"inventory JSON 无法解析: {inv_path}: {exc}") from exc
     route, template, setup_script, readback_script, assumptions, resolution, resolved_obj = _prepare_route(
         case,
         inventory,
         element_size_mm=element_size_mm,
         allow_model_default_material=allow_model_default_material,
     )
-    run_dir = Path(run_root) / case.case_id / run_id
+    _ensure_source_unchanged(bundle.source_path, case_bytes, "case")
+    _ensure_source_unchanged(inv_path, inv_bytes, "inventory")
+    run_dir = (Path(run_root).expanduser() / case.case_id / run_id).resolve()
     if not str(run_dir).isascii():
         raise ValueError(f"run dir 必须为 ASCII: {run_dir}")
     if run_dir.exists():
@@ -1111,11 +1190,10 @@ def run_case(
             "已显式允许（--allow-unverified-inventory）；盘点与模型一致性未验证",
         )
 
-    # Freeze the exact input bytes before any solver may start.  Snapshots written
-    # after the run use these bytes, so a mid-run edit of the source YAML or
-    # inventory cannot silently change what the manifest claims was executed.
-    case_bytes = bundle.source_path.read_bytes()
-    inv_bytes = inv_path.read_bytes()
+    # Re-check immediately before launch; snapshots written after the run use
+    # the frozen bytes captured before parsing.
+    _ensure_source_unchanged(bundle.source_path, case_bytes, "case")
+    _ensure_source_unchanged(inv_path, inv_bytes, "inventory")
 
     if route == "response_spectrum_srs":
         batch = run_modal_shock_linked(
@@ -1273,6 +1351,10 @@ def run_case(
         "mech_log.txt",
         "solve_out_thermal.txt",
         "solve_out_structural.txt",
+        "solve_out_harmonic.txt",
+        "solve_out_transient.txt",
+        "solve_out_fatigue.txt",
+        "solve_out_topology.txt",
         "workbench_thermal_system.txt",
     ]
     existing_evidence = [name for name in evidence_candidates if (run_dir / name).is_file()]
@@ -1287,6 +1369,16 @@ def run_case(
     )
     manifest_path = write_manifest_atomic(run_dir, manifest)
     verification = verify_evidence_hashes(manifest, run_dir)
+    outcome_status = "succeeded" if transport_ok else "failed"
+    if not verification.ok:
+        failures = "; ".join(
+            f"{check.kind}:{check.path}:{check.owner}:{check.issue or 'failed'}"
+            for check in verification.failures
+        )
+        verify_error = f"manifest 校验失败: {failures or 'evidence 校验未通过'}"
+        error = f"{error}; {verify_error}" if error else verify_error
+        metrics = {}
+        outcome_status = "failed"
 
     # Keep resolution and transport alongside the immutable manifest; not included as its own evidence.
     audit_extra = {
@@ -1297,14 +1389,12 @@ def run_case(
         "inventory_model_binding": inventory_binding,
         "input_source_changed_during_run": source_changed,
     }
-    (run_dir / "pipeline_resolution.json").write_text(
-        json.dumps(audit_extra, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    atomic_write_json(run_dir / "pipeline_resolution.json", audit_extra)
     outcome = PipelineOutcome(
         case_id=case.case_id,
         run_id=run_id,
         analysis=route,
-        status="succeeded" if transport_ok else "failed",
+        status=outcome_status,
         run_dir=str(run_dir),
         manifest_path=str(manifest_path),
         manifest_verified=bool(verification.ok),
@@ -1314,9 +1404,7 @@ def run_case(
         assumptions=assumptions,
         error=error,
     )
-    (run_dir / "pipeline_result.json").write_text(
-        json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    atomic_write_json(run_dir / "pipeline_result.json", outcome.to_dict())
     return outcome
 
 
@@ -1331,9 +1419,25 @@ def run_inventory_for_case(
     if not _RUN_ID.match(run_id):
         raise ValueError("run_id 格式非法")
     bundle = load_case_file(case_path)
-    run_dir = Path(run_root) / bundle.case.case_id / f"inventory_{run_id}"
+    target = (
+        Path(output_path).expanduser()
+        if output_path
+        else bundle.source_path.parent / "observed_inventory.json"
+    ).resolve()
+    for label, protected in (("模型", bundle.model_path), ("case", bundle.source_path)):
+        if _same_file_path(target, protected):
+            raise ValueError(f"inventory --output 不能指向{label}文件: {target}")
+    if target.exists():
+        if target.is_dir():
+            raise ValueError(f"inventory --output 是目录: {target}")
+        if target.suffix.lower() != ".json":
+            raise FileExistsError(f"拒绝覆盖已有非 JSON 文件: {target}")
+    run_dir = (
+        Path(run_root).expanduser() / bundle.case.case_id / f"inventory_{run_id}"
+    ).resolve()
     if not str(run_dir).isascii():
         raise ValueError(f"run dir 必须为 ASCII: {run_dir}")
+    source_hash_before = sha256_file(bundle.model_path)
     batch = run_workbench_mechanical_batch(
         run_dir,
         template="Static Structural",
@@ -1346,11 +1450,33 @@ def run_inventory_for_case(
     )
     if not (batch.done and batch.returncode == 0 and not batch.timed_out and not batch.failed_marker):
         raise RuntimeError(f"geometry inventory failed; see {run_dir / 'journal_log.txt'}")
+    input_dir = run_dir / "input"
+    staged = (
+        sorted(path for path in input_dir.iterdir() if path.is_file())
+        if input_dir.is_dir()
+        else []
+    )
+    if not staged:
+        raise RuntimeError(f"inventory 缺少分阶段模型副本: {input_dir}")
+    staged_hashes = [sha256_file(path) for path in staged]
+    mismatched = [
+        str(path)
+        for path, digest in zip(staged, staged_hashes)
+        if digest != source_hash_before
+    ]
+    if mismatched:
+        raise RuntimeError(
+            "inventory 分阶段模型副本与启动前源模型 SHA-256 不一致，拒绝写入盘点绑定: "
+            + ", ".join(mismatched)
+        )
+    source_hash_after = sha256_file(bundle.model_path)
+    if source_hash_after != source_hash_before:
+        raise RuntimeError(
+            "源模型在 inventory 运行期间被修改，拒绝写入盘点绑定；请重新运行 inventory"
+        )
     data = read_inventory(run_dir)
-    # Bind the inventory to the exact model file it was produced from, so the mesh
-    # capability can reject a stale inventory paired with a changed CAD file.
-    data["model_sha256"] = sha256_file(bundle.model_path)
-    target = Path(output_path) if output_path else bundle.source_path.parent / "observed_inventory.json"
+    # Bind to the hash of the staged copy that actually fed the inventory run.
+    data["model_sha256"] = staged_hashes[0]
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+    atomic_write_json(target, data)
     return target

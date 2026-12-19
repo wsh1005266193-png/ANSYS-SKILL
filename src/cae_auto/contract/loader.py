@@ -21,15 +21,30 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 
 
 def _construct_mapping(loader: _UniqueKeyLoader, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
-    mapping: dict[Any, Any] = {}
+    # Explicit keys must be unique.  Merge keys (``<<: *anchor``) are handled
+    # separately: explicit keys may legitimately override merged keys, so the
+    # duplicate check runs over explicit keys only, then PyYAML's
+    # flatten_mapping applies standard merge precedence.
+    explicit_keys: dict[Any, Any] = {}
     for key_node, value_node in node.value:
+        if key_node.tag == "tag:yaml.org,2002:merge":
+            continue
         key = loader.construct_object(key_node, deep=deep)
         try:
-            duplicate = key in mapping
+            duplicate = key in explicit_keys
         except TypeError as exc:
             raise DuplicateKeyError(f"YAML 键不可哈希: {key!r}") from exc
         if duplicate:
             raise DuplicateKeyError(f"YAML 存在重复键: {key!r} (line {key_node.start_mark.line + 1})")
+        explicit_keys[key] = value_node
+    loader.flatten_mapping(node)
+    mapping: dict[Any, Any] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        try:
+            hash(key)
+        except TypeError as exc:
+            raise DuplicateKeyError(f"YAML 键不可哈希: {key!r}") from exc
         mapping[key] = loader.construct_object(value_node, deep=deep)
     return mapping
 

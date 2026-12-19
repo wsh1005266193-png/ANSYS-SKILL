@@ -16,16 +16,29 @@ class _UniqueKeyLoader(yaml.SafeLoader):
     pass
 
 
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
 def _construct_mapping(loader: _UniqueKeyLoader, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+    # ``<<`` merge keys must be expanded before keys are constructed; without
+    # flatten_mapping PyYAML has no constructor for the merge tag and raises a
+    # syntax error.  Explicit keys still override merged keys per YAML merge
+    # semantics, while duplicate explicit keys are rejected.
+    explicit_count = sum(1 for key_node, _ in node.value if key_node.tag != _MERGE_TAG)
+    loader.flatten_mapping(node)
+    merged_count = len(node.value) - explicit_count
     mapping: dict[Any, Any] = {}
-    for key_node, value_node in node.value:
+    explicit_keys: set[Any] = set()
+    for index, (key_node, value_node) in enumerate(node.value):
         key = loader.construct_object(key_node, deep=deep)
         try:
-            duplicate = key in mapping
+            hash(key)
         except TypeError as exc:
             raise DuplicateKeyError(f"YAML 键不可哈希: {key!r}") from exc
-        if duplicate:
-            raise DuplicateKeyError(f"YAML 存在重复键: {key!r} (line {key_node.start_mark.line + 1})")
+        if index >= merged_count:
+            if key in explicit_keys:
+                raise DuplicateKeyError(f"YAML 存在重复键: {key!r} (line {key_node.start_mark.line + 1})")
+            explicit_keys.add(key)
         mapping[key] = loader.construct_object(value_node, deep=deep)
     return mapping
 

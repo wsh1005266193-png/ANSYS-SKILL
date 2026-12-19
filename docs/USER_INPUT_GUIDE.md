@@ -1,8 +1,8 @@
-# 用户输入与统一流水线交接说明（Round 9）
+# 用户输入与统一流水线交接说明（v0.7.0）
 
 ## 当前可以一键运行的范围
 
-`python -m cae_auto.cli run-case` 目前接受“单一分析族”输入，或 v0.6.0 的 `workflow` 单链：
+`python -m cae_auto.cli run-case` 目前接受“单一分析族”输入（含 v0.7.0 新增单组），或 v0.7.0 的 `workflow` 声明式链（9 条，详见下文与 `docs/WORKFLOW_CHAINS.md`）：
 
 | 输入组合 | 路由 | 依赖/边界 |
 |---|---|---|
@@ -10,13 +10,17 @@
 | 多材料 + 单个 force + 单 fixed | `static_multimaterial` | MatML 导入；无 gravity/pressure |
 | thermal 一个热源 + 单 fixed 温度端 | `steady_thermal` | 默认材料需 `--allow-model-default-material`，或显式 k/cp 覆盖 |
 | random_vibration + 单材料 + 单 fixed | `random_vibration` | 正 X/Y/Z PSD；默认 1% 阻尼、6 阶；`damping_ratio` 非空拒绝 |
-| shock.kind=srs + 单 fixed | `response_spectrum_srs` | 正 X/Y/Z、单活动体、默认材料；显式材料属性拒绝 |
+| shock.kind=srs + 单 fixed | `response_spectrum_srs` | 正 X/Y/Z、单活动体；默认材料或显式单材料 E/ν/ρ override（k/cp、强度字段不接受） |
 | thermal（单面总热流）+ `coupling: thermal_structural_one_way` | `thermal_structural_one_way` | 单活动体、无机械载荷/重力/对流、默认材料需显式允许；输出热膨胀应力/位移 |
-| `workflow: static_structural → modal → random_vibration`（另加 `loads/gravity` 与 `random_vibration`） | `static_prestressed_modal_random_vibration` | 单链、单材料显式 E/ν/ρ、单活动体、单 fixed；仅 force/pressure/gravity；固定约束只加在 Static；不接 bolts/thermal/shock(SRS/时程/PSD)/requested_metrics |
+| `harmonic_response` 单组（或 `workflow: modal → harmonic_response`） | `harmonic_response` | MSUP；单谐波 force（沿 +Y）/pressure（仅 phase=0）；线性扫频 + 显式阻尼；单材料显式 E/ν/ρ、单活动体、单 fixed |
+| `transient_structural` 单组（或 `workflow: modal → transient_structural`） | `transient_structural` | v1 仅 `method: msup` + 显式 damping_ratio（direct 被 v252 只读 SolutionMethod 阻塞并拒绝）；时程 force/pressure；单材料显式 E/ν/ρ |
+| `workflow: static_structural → fatigue` | `static_fatigue` | StressLife；S-N 曲线由用户提供（≥2 点）；loading_type 仅 fully_reversed/zero_based/ratio；仅 static 上游 |
+| `workflow: static_structural → topology_optimization` | `static_topology_optimization` | TopologyDensity；真机仅验证 `minimize_compliance` + `volume_fraction_percent`；排除区仅面选择器；smoothing/export_stl WARN-only |
+| `workflow: steady_thermal → static_structural` | `thermal_static_chain` | 统一材料卡 E/ν/ρ/k/cp；1 个热源 + ambient_C + 至少一个机械载荷；单一 fixed 同时为定温面与结构固定面 |
 
-**不能自动一次运行**：带机械载荷/重力的热-静力组合、热+PSD、静力+PSD、随机+冲击、螺栓孔位映射等；`classify_case` 会显式拒绝，`plan` 会列出 blockers。无机械载荷的 `thermal_structural_one_way` 已可统一调度；更一般组合仍需 DAG。
+**多任务块链（v0.6.0 引入，v0.6.1 校验加固，v0.7.0 扩展为 9 条）**：`workflow` 字段声明；完整白名单：`static_structural→modal`、`static_structural→modal→random_vibration`、`modal→random_vibration`、`modal→response_spectrum_srs`、`modal→harmonic_response`、`modal→transient_structural`、`steady_thermal→static_structural`、`static_structural→fatigue`、`static_structural→topology_optimization`。v0.6.0 基线链 `static_structural → modal → random_vibration` 的缺省假设：模态 6 阶、模板默认阻尼 1%、PSD 4×→1× 线性度标定、网格 2.0 mm 可经 CLI 改且 v0.6.1 起强制生效并回读。详细语法、物理语义、扩展方式见 `docs/WORKFLOW_CHAINS.md`；模板索引见下文与 `templates/`。
 
-**多任务块链（v0.6.0 引入，v0.6.1 校验加固）**：目前只接通一条线性链 `static_structural → modal → random_vibration`（`workflow` 字段声明；缺省假设：模态 6 阶、模板默认阻尼 1%、PSD 4×→1× 线性度标定、网格 2.0 mm 可经 CLI 改且 v0.6.1 起强制生效并回读）。详细语法、物理语义、扩展方式与“工况描述→输入拟定”规则见 `docs/WORKFLOW_CHAINS.md`，模板见 `templates/prestressed_modal_rv_case.yaml`；真实测试文件在 `G:\测试文件\prestressed_rv_case\`。
+**不能自动一次运行（`classify_case`/resolver 显式拒绝，`plan` 列出 blockers）**：未列出的组合，如 `static→modal→SRS`、预应力 harmonic/transient、热-结构的下游动力学链、热+PSD、静力+PSD、随机+冲击、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、螺栓孔位映射、多材料动态、接触/非线性、并行/分支 DAG 等。
 
 **v0.6.1 输入/结果校验**：
 
@@ -28,8 +32,8 @@
 ## 建议用户交付的最小输入包
 
 1. `CAD`：STEP（`.step/.stp`）或可在 Workbench 导入的格式，单位声明（通常 mm）。
-2. 材料：每个体/体的物理名和目标牌号；若进入求解，当前静态至少需要 `E/Pa, ν, ρ`，稳态热需 `k` 或显式允许默认材料。
-3. 坐标系：清楚说明重力方向、载荷方向、固定面、发热体/面和功率 W、PSD/SRS 数据。
+2. 材料：每个体/体的物理名和目标牌号；显式 `properties`（E/ν/ρ）是 static、随机振动/谐响应/瞬态/疲劳/拓扑及全部 workflow 链的必需项；`steady_thermal` 可显式允许模型默认材料（`--allow-model-default-material`）或给 k/cp；SRS 可选显式单材料 E/ν/ρ override（k/cp、强度字段不接受）；`thermal_static_chain` 需统一材料卡 E/ν/ρ/k/cp。牌号库映射尚未实现，不会静默使用默认钢材。
+3. 坐标系：清楚说明重力方向、载荷方向、固定面、发热体/面和功率 W、PSD/SRS 数据、谐响应频率范围/阻尼、瞬态时程、疲劳 S-N 曲线（用户提供）。
 4. 如果只有几何位置/面描述：先 `inventory` 导出 body/face ID，再通过 `selection_rules` 指定；当前生产脚本不按“底面/安装孔”猜面。
 5. 验收：材料强度/许用值、变形/应力/温度限值、网格收敛/允许偏差；没有这些则只报告数值与假设，不签发合格结论。
 
@@ -46,7 +50,7 @@ $py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 READM
 & $py -X utf8 -m cae_auto.cli run-case G:\<case>\case.yaml --run-id r01 --run-root G:\ansys_work\cae_auto\cases
 ```
 
-模板：`templates/user_case_full_template.yaml`（含全部字段注释，不代表已支持全部组合）。
+模板：`templates/user_case_full_template.yaml`（全域字段参考，不是一键可跑组合；按 `plan` 选定单一路由/链后只启用对应块，互斥块保持注释）；各路由/链的合法模板索引见下文 §v0.7.0 与 `docs/WORKFLOW_CHAINS.md`。
 
 ## 已核实的用户模型阻断
 
@@ -56,6 +60,21 @@ $py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 READM
 
 ## v0.7.0 新增单组与组合链输入
 
-- 单组顶层字段：`harmonic_response`（method=msup；单个 force/pressure 激励；线性频率区间 + damping_ratio）、`transient_structural`（method=msup、damping_ratio、end_time_s/time_step_s、force/pressure 时间历程）、`fatigue`（StressLife、S-N 曲线 ≥2 点、loading_type/stress_component/scale_factor）、`topology_optimization`（TopologyDensity、design_region、exclude_regions、volume_fraction_percent 或 mass_fraction_percent 二选一、member_size_min/max_mm、max_iterations）。
-- workflow 链（plan 白名单）：`static_structural→modal`、`static_structural→modal→random_vibration`、`modal→random_vibration`、`modal→response_spectrum_srs`、`modal→harmonic_response`、`modal→transient_structural`、`steady_thermal→static_structural`、`static_structural→fatigue`、`static_structural→topology_optimization`。
-- 范围限制：transient 仅 MSUP（direct 被 v252 只读 SolutionMethod 阻塞）；harmonic pressure 仅 phase=0、force 默认 +Y；fatigue 当前只接 static 上游；topology 仅 static 上游 + minimize_compliance/volume_fraction 已真机验证，smoothing/export_stl WARN-only；thermal 链仅 `steady_thermal→static_structural`。未列出的组合被 `plan` 显式拒绝。详见 `CHANGELOG.md` `[0.7.0]`。
+- 单组/链顶层字段：`harmonic_response`（`method: msup`；单个 force/pressure 激励；线性频率区间 `start_Hz`/`end_Hz`/`points` + 显式 `damping_ratio`；pressure 仅 `phase_deg=0`，force 沿 +Y）、`transient_structural`（显式 `method: msup` + `damping_ratio`、`end_time_s`/`time_step_s`、force/pressure 时间历程 `history` ≥2 点且从 `time_s=0` 起严格递增；`direct` 被 v252 只读 `SolutionMethod` 阻塞并拒绝）、`fatigue`（StressLife、用户 S-N 曲线 ≥2 点、loading_type 仅 fully_reversed/zero_based/ratio〔history 被 static 上游拒绝〕、stress_component/scale_factor、可选 infinite_life_cycles）、`topology_optimization`（TopologyDensity、design_region、exclude_regions、`volume_fraction_percent` 或 `mass_fraction_percent` 二选一、`member_size_min_mm/max_mm`、`max_iterations`；真机仅验证 `minimize_compliance` + `volume_fraction_percent`）。
+- workflow 链（plan 白名单，9 条）：`static_structural→modal`、`static_structural→modal→random_vibration`、`modal→random_vibration`、`modal→response_spectrum_srs`、`modal→harmonic_response`、`modal→transient_structural`、`steady_thermal→static_structural`、`static_structural→fatigue`、`static_structural→topology_optimization`。全部为线性依赖（每步只依赖紧邻前一步，首步无依赖），并行/分支 DAG 被拒绝；top-level 输入必须与链完全匹配（未编排字段与缺输入都会拒绝），`bolts`/`requested_metrics`/`coupling` 在全部 workflow 模式下显式拒绝。
+- 范围限制：harmonic 仅 `msup`（`full` 未接入）、pressure 仅 `phase_deg=0`、force 默认 +Y；transient 仅 `msup`（`direct` 被 v252 只读 SolutionMethod 阻塞）；fatigue 当前只接 static 上游（harmonic/transient/RV 上游未接入，`exposure_duration_s`/`frequency_selection`/`spectral_method` 仅振动疲劳使用、static 上游给即拒绝）；topology 仅 static 上游 + `minimize_compliance`/volume fraction 已真机验证，`minimize_mass`/`minimize_volume` 与 `mass_fraction_percent` 仅 API 映射未真机验证，`smoothing`/`export_stl` WARN-only；thermal 链仅 `steady_thermal→static_structural`；未列出的组合被 `plan`/resolver 显式拒绝。详见 `CHANGELOG.md` `[0.7.0]`。
+
+### 模板索引
+
+| 模板 | 路由 / 链 | 说明 |
+|---|---|---|
+| `templates/user_case_full_template.yaml` | 全域字段参考 | 含新字段注释示例；**非一键可跑组合**，选定单一路由/链后只启用对应块 |
+| `templates/harmonic_response_template.yaml` | `modal → harmonic_response`（删去 `workflow` 可作单组） | force 沿 +Y；pressure 仅 phase=0；显式 `damping_ratio` |
+| `templates/transient_structural_template.yaml` | `modal → transient_structural`（删去 `workflow` 可作单组） | 显式 `method: msup` + `damping_ratio`；history 从 0 起递增 |
+| `templates/static_fatigue_template.yaml` | `static_structural → fatigue` | 用户 S-N 曲线；loading_type 仅 fully_reversed/zero_based/ratio |
+| `templates/static_topology_optimization_template.yaml` | `static_structural → topology_optimization` | 真机验证目标 `minimize_compliance` + `volume_fraction_percent`；smoothing/export_stl WARN-only |
+| `templates/thermal_static_chain_template.yaml` | `steady_thermal → static_structural` | 统一材料卡 E/ν/ρ/k/cp；1 热源 + `ambient_C` + 机械载荷；单一 fixed 同面定温/固定 |
+| `templates/prestressed_modal_rv_case.yaml` | `static_structural → modal → random_vibration` | v0.6.0 基线链模板 |
+| `templates/mesh_structural_template.yaml`、`templates/mesh_thermal_solid_template.yaml` | `mesh-structural` / `mesh-thermal` | 独立网格 spec（非 CaseSpec） |
+
+- 新增模板的 `selection_rules` 为占位别名（`REPLACE_WITH_REAL_BODY_NAME` / face ID 1、2），需先 `plan` 预检并 `inventory` 后替换为真实 body/face ID；模板只启用本路由/链允许的字段，其余互斥块保持注释。

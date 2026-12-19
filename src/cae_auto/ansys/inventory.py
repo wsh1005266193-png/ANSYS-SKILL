@@ -42,6 +42,8 @@ def vec3(value):
 try:
     model = ExtAPI.DataModel.Project.Model
     bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    if not bodies:
+        raise RuntimeError("no bodies in imported Mechanical model")
     records = []
     for index in range(len(bodies)):
         body = bodies[index]
@@ -115,4 +117,10 @@ def read_inventory(round_dir: str | Path) -> dict:
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("schema_version") != "1.0" or not isinstance(data.get("bodies"), list):
         raise ValueError("inventory.json schema 不符合 1.0")
+    if not data["bodies"]:
+        raise ValueError("inventory.json 的 bodies 为空，无法作为几何盘点使用")
+    if data.get("body_count") != len(data["bodies"]):
+        raise ValueError(
+            f"inventory.json body_count={data.get('body_count')!r} 与 bodies 长度 {len(data['bodies'])} 不一致"
+        )
     return data

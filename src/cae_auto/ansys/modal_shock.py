@@ -789,9 +789,10 @@ def set_rs_acceleration(rs, fixed):
     except Exception as exc:
         RES["rs_load_all_properties_error"] = clean(repr(exc))
     if state_of(load) != "FullyDefined":
-        RES["rs_load_state_warning"] = (
-            "RSAcceleration state after configuration is %s" % state_of(load)
+        RES["rs_load_state_error"] = (
+            "RSAcceleration state after configuration is %s, expected FullyDefined" % state_of(load)
         )
+        raise Exception(RES["rs_load_state_error"])
 
 
 def configure_mesh():
@@ -883,19 +884,22 @@ def record_states(prefix):
 
 
 def read_results(prefix):
-    solution = DATA["rs_solution"]
     if INCLUDE_DIRECTIONAL_DEFORMATION:
-        obj = result_of(solution, "DirectionalDeformation")
+        obj = DATA.get("directional_deformation")
         if obj is None:
-            raise Exception("DirectionalDeformation result object not found after solve")
+            raise Exception("saved DirectionalDeformation result object missing in setup state")
+        if kind_of(obj) != "DirectionalDeformation":
+            raise Exception("saved result object for directional_deformation has type %r, expected DirectionalDeformation" % (kind_of(obj),))
         require_solved(obj, prefix + " DirectionalDeformation")
         RES[prefix + "_rs_directional_deformation_maximum"] = clean(obj.Maximum)
         RES[prefix + "_rs_directional_deformation_minimum"] = clean(obj.Minimum)
         RES[prefix + "_rs_directional_deformation_state"] = state_of(obj)
     if INCLUDE_EQUIVALENT_STRESS:
-        obj = result_of(solution, "EquivalentStressRS")
+        obj = DATA.get("equivalent_stress")
         if obj is None:
-            raise Exception("EquivalentStressRS result object not found after solve")
+            raise Exception("saved EquivalentStressRS result object missing in setup state")
+        if kind_of(obj) != "EquivalentStressRS":
+            raise Exception("saved result object for equivalent_stress has type %r, expected EquivalentStressRS" % (kind_of(obj),))
         require_solved(obj, prefix + " EquivalentStressRS")
         RES["equivalent_stress_type"] = kind_of(obj)
         RES[prefix + "_rs_equivalent_stress_maximum"] = clean(obj.Maximum)
@@ -965,6 +969,7 @@ def main():
     read_results("final")
 
     RES["setup_complete"] = "1"
+    RES["readback_status"] = "OK"
     write_json("results.json", RES)
 
 
@@ -1033,6 +1038,8 @@ def main():
     model = ExtAPI.DataModel.Project.Model
     analyses = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
     OUT["analysis_count"] = str(len(analyses))
+    if not analyses:
+        raise Exception("no analysis found after update")
     bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
     OUT["body_count"] = str(len(bodies))
     OUT["body_suppressed"] = " | ".join(
@@ -1041,13 +1048,27 @@ def main():
             for index in range(len(bodies))
         ]
     )
+    modal_count = 0
+    rs_count = 0
+    modal_prefix = None
+    rs_prefix = None
+    result_checks = {}
     for analysis in analyses:
         atype = clean(getattr(analysis, "AnalysisType", ""))
         prefix = atype.lower().replace(" ", "_") if atype else kind_of(analysis).lower()
+        if clean(getattr(analysis, "AnalysisType", "")) == "Modal":
+            modal_count += 1
+            modal_prefix = prefix
+        elif "response" in atype.lower() or "spectrum" in atype.lower():
+            rs_count += 1
+            rs_prefix = prefix
         OUT[prefix + "_analysis_name"] = clean(analysis.Name)
         OUT[prefix + "_analysis_type"] = atype
         OUT[prefix + "_analysis_state"] = state_of(analysis)
         OUT[prefix + "_solution_state"] = state_of(analysis.Solution)
+        if "response" in atype.lower() or "spectrum" in atype.lower():
+            OUT["rs_analysis_state"] = OUT[prefix + "_analysis_state"]
+            OUT["rs_solution_state"] = OUT[prefix + "_solution_state"]
         try:
             OUT[prefix + "_solver_files_directory"] = clean(analysis.SolverFilesDirectory)
         except Exception:
@@ -1121,6 +1142,13 @@ def main():
                 "EquivalentStressRS",
                 "EquivalentStress",
             ):
+                if rs_prefix is not None and prefix == rs_prefix:
+                    result_checks.setdefault(prefix, []).append({
+                        "kind": result_kind,
+                        "state": state_of(child),
+                        "maximum": clean(getattr(child, "Maximum", "")),
+                        "minimum": clean(getattr(child, "Minimum", "")),
+                    })
                 OUT[prefix + "_result_" + result_kind + "_state"] = state_of(child)
                 for attr in ("Maximum", "Minimum", "NormalOrientation"):
                     try:
@@ -1129,6 +1157,29 @@ def main():
                         )
                     except Exception:
                         pass
+    if modal_count != 1:
+        raise Exception("expected one Modal analysis after update, got %d" % modal_count)
+    if rs_count != 1:
+        raise Exception("expected one Response Spectrum analysis after update, got %d" % rs_count)
+    for label, prefix in (("modal", modal_prefix), ("response_spectrum", rs_prefix)):
+        if prefix is None:
+            raise Exception("%s analysis prefix missing after update" % label)
+        if OUT.get(prefix + "_analysis_state") != "Solved" or OUT.get(prefix + "_solution_state") != "Solved":
+            raise Exception("%s state after update is %r/%r, expected Solved/Solved" % (
+                label, OUT.get(prefix + "_analysis_state"), OUT.get(prefix + "_solution_state")))
+    rs_results = result_checks.get(rs_prefix, [])
+    OUT["rs_result_count"] = str(len(rs_results))
+    if not rs_results:
+        raise Exception("no response spectrum result objects after update")
+    for row in rs_results:
+        if row["state"] != "Solved":
+            raise Exception("response spectrum result %s state after update is %r, expected Solved" % (
+                row["kind"], row["state"]))
+        for field in ("maximum", "minimum"):
+            value = clean(row.get(field, ""))
+            if not value or value.startswith("ERR"):
+                raise Exception("response spectrum result %s %s is empty or unreadable after update" % (
+                    row["kind"], field))
 
 
 try:

@@ -252,6 +252,12 @@ def require_solved(obj, label):
         raise Exception("%s is not Solved: %s" % (label, state))
 
 
+def amplitude_is_true(value):
+    if value is True:
+        return True
+    return clean(value).lower() in ("true", "1")
+
+
 def first_float(text):
     match = re.search(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?", clean(text))
     if not match:
@@ -758,19 +764,29 @@ def configure_results(harmonic):
         try:
             deformation.Amplitude = True
         except Exception as exc:
-            RES["total_deformation_amplitude_set_error"] = repr(exc)
+            raise Exception("cannot set TotalDeformation Amplitude=True: %r" % (exc,))
+        amplitude_read = getattr(deformation, "Amplitude", None)
+        if not amplitude_is_true(amplitude_read):
+            raise Exception(
+                "TotalDeformation Amplitude readback is %r, expected True" % (clean(amplitude_read),)
+            )
         DATA["total_deformation"] = deformation
         RES["total_deformation_type"] = kind_of(deformation)
-        RES["total_deformation_amplitude_read"] = clean(getattr(deformation, "Amplitude", ""))
+        RES["total_deformation_amplitude_read"] = clean(amplitude_read)
     if INCLUDE_EQUIVALENT_STRESS:
         stress = solution.AddEquivalentStress()
         try:
             stress.Amplitude = True
         except Exception as exc:
-            RES["equivalent_stress_amplitude_set_error"] = repr(exc)
+            raise Exception("cannot set EquivalentStress Amplitude=True: %r" % (exc,))
+        amplitude_read = getattr(stress, "Amplitude", None)
+        if not amplitude_is_true(amplitude_read):
+            raise Exception(
+                "EquivalentStress Amplitude readback is %r, expected True" % (clean(amplitude_read),)
+            )
         DATA["equivalent_stress"] = stress
         RES["equivalent_stress_type"] = kind_of(stress)
-        RES["equivalent_stress_amplitude_read"] = clean(getattr(stress, "Amplitude", ""))
+        RES["equivalent_stress_amplitude_read"] = clean(amplitude_read)
 
 
 def copy_solver_log(analysis, filename):
@@ -800,10 +816,21 @@ def record_states(prefix):
 
 
 def read_result_metrics(prefix, kind_name, key):
-    obj = result_of(DATA["harmonic_solution"], kind_name)
+    obj = DATA.get(key)
     if obj is None:
-        raise Exception("%s result object not found after solve" % kind_name)
+        raise Exception("saved %s result object missing in setup state" % kind_name)
+    actual_kind = kind_of(obj)
+    if actual_kind != kind_name:
+        raise Exception(
+            "saved result object for %s has type %r, expected %r" % (key, actual_kind, kind_name)
+        )
     require_solved(obj, prefix + " " + kind_name)
+    amplitude_read = getattr(obj, "Amplitude", None)
+    if not amplitude_is_true(amplitude_read):
+        raise Exception(
+            "%s Amplitude after solve is %r, expected True; refusing to treat Maximum as amplitude"
+            % (kind_name, clean(amplitude_read))
+        )
     RES[prefix + "_" + key + "_maximum"] = clean(obj.Maximum)
     RES[prefix + "_" + key + "_minimum"] = clean(obj.Minimum)
     try:
@@ -814,10 +841,7 @@ def read_result_metrics(prefix, kind_name, key):
         RES[prefix + "_" + key + "_frequency"] = clean(obj.Frequency)
     except Exception as exc:
         RES[prefix + "_" + key + "_frequency"] = "ERR:" + repr(exc)
-    try:
-        RES[prefix + "_" + key + "_amplitude"] = clean(obj.Amplitude)
-    except Exception as exc:
-        RES[prefix + "_" + key + "_amplitude"] = "ERR:" + repr(exc)
+    RES[prefix + "_" + key + "_amplitude"] = clean(amplitude_read)
     RES[prefix + "_" + key + "_state"] = state_of(obj)
     maximum = first_float(obj.Maximum)
     if maximum <= 0.0 or maximum == float("inf") or maximum == float("-inf") or maximum != maximum:
@@ -897,6 +921,7 @@ def main():
     if state_of(DATA["modal"]) != "Solved" or state_of(DATA["modal"].Solution) != "Solved":
         raise Exception("final modal state is not Solved")
     RES["setup_complete"] = "1"
+    RES["readback_status"] = "OK"
     write_json("results.json", RES)
     mlog("----- harmonic_response setup OK -----")
 
@@ -959,6 +984,10 @@ def state_of(obj):
         return "?"
 
 
+def amplitude_is_true(value):
+    return clean(value).lower() in ("true", "1")
+
+
 def write_json(name, data):
     path = os.path.join(RD, name)
     fh = open(path, "wb")
@@ -996,6 +1025,7 @@ def main():
 
     harmonic_count = 0
     modal_count = 0
+    result_counts = {}
     for analysis in analyses:
         analysis_type = clean(getattr(analysis, "AnalysisType", ""))
         if analysis_type == "Harmonic":
@@ -1083,6 +1113,7 @@ def main():
         for child in analysis.Solution.Children:
             result_kind = kind_of(child)
             if result_kind in RESULT_KINDS:
+                result_counts[prefix] = result_counts.get(prefix, 0) + 1
                 key = prefix + "_result_" + result_kind
                 OUT[key + "_state"] = state_of(child)
                 for prop in ("Maximum", "Minimum", "ReportedFrequency", "Frequency", "Amplitude"):
@@ -1103,10 +1134,48 @@ def main():
         OUT.setdefault("analysis_error", "modal analysis state is %r" % OUT.get("modal_analysis_state"))
     if OUT.get("modal_solution_state") != "Solved":
         OUT.setdefault("analysis_error", "modal solution state is %r" % OUT.get("modal_solution_state"))
-    if OUT.get("harmonic_result_TotalDeformation_state") != "Solved":
-        OUT.setdefault("analysis_error", "TotalDeformation result is not Solved")
-    if OUT.get("harmonic_result_EquivalentStress_state") != "Solved":
-        OUT.setdefault("analysis_error", "EquivalentStress result is not Solved")
+    OUT["harmonic_result_count"] = str(result_counts.get("harmonic", 0))
+    if result_counts.get("harmonic", 0) < 1:
+        OUT.setdefault("analysis_error", "harmonic has no result objects after update")
+    setup_path = os.path.join(RD, "results.json")
+    requested_outputs = []
+    if not os.path.isfile(setup_path):
+        OUT.setdefault("analysis_error", "setup results.json missing for requested_outputs check")
+    else:
+        fh = open(setup_path, "rb")
+        try:
+            setup_payload = fh.read().decode("utf-8")
+        finally:
+            fh.close()
+        setup_data = json.loads(setup_payload)
+        requested_text = clean(setup_data.get("requested_outputs", ""))
+        requested_outputs = [item.strip() for item in requested_text.split("|") if item.strip()]
+        if not requested_outputs:
+            OUT.setdefault("analysis_error", "setup results.json requested_outputs is empty")
+        for name in requested_outputs:
+            if name not in ("total_deformation", "equivalent_stress"):
+                OUT.setdefault("analysis_error", "unsupported requested output %r" % (name,))
+    OUT["requested_outputs"] = " | ".join(requested_outputs)
+    OUT["harmonic_requested_outputs"] = " | ".join(requested_outputs)
+    for output_name, result_kind in (
+        ("total_deformation", "TotalDeformation"),
+        ("equivalent_stress", "EquivalentStress"),
+    ):
+        if output_name not in requested_outputs:
+            continue
+        key = "harmonic_result_" + result_kind
+        if OUT.get(key + "_state") != "Solved":
+            OUT.setdefault("analysis_error", "%s result is not Solved" % (result_kind,))
+            continue
+        maximum_text = clean(OUT.get(key + "_Maximum", ""))
+        if not maximum_text or maximum_text.startswith("ERR"):
+            OUT.setdefault("analysis_error", "%s Maximum is empty or unreadable" % (result_kind,))
+        if not amplitude_is_true(OUT.get(key + "_Amplitude", "")):
+            OUT.setdefault(
+                "analysis_error",
+                "%s Amplitude readback is %r, expected True; refusing to treat Maximum as amplitude"
+                % (result_kind, clean(OUT.get(key + "_Amplitude", ""))),
+            )
 
     try:
         materials = list(

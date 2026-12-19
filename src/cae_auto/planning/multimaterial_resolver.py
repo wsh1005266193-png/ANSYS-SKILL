@@ -33,12 +33,14 @@ from typing import Any
 
 from cae_auto.ansys.materials_import import LinearElasticMaterial, MultiMaterialStaticSetup
 from cae_auto.contract.models import CaseSpec, MaterialSpec, StructuralProperties
+from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     MissingExplicitMaterialProperties,
     SelectionAudit,
     SelectionResolutionError,
     StaticMappingError,
     UnsupportedStaticScope,
+    assert_active_bodies_not_suppressed,
     resolve_body_selector,
     resolve_face_selector,
 )
@@ -53,7 +55,6 @@ _OPTIONAL_UNSUPPORTED_PROPERTIES = (
     "yield_strength_Pa",
     "ultimate_strength_Pa",
 )
-_SUPPORTED_STATIC_SCOPE_FIELDS = ("thermal", "gravity", "bolts", "random_vibration", "shock")
 
 
 class MultiMaterialMappingError(StaticMappingError):
@@ -288,13 +289,7 @@ def build_multimaterial_static_setup_from_case(
     All inputs outside the verified scope raise explicit subclasses of
     :class:`cae_auto.planning.static_resolver.StaticMappingError`.
     """
-    unsupported = []
-    if case.requested_metrics:
-        unsupported.append("requested_metrics")
-    for name in _SUPPORTED_STATIC_SCOPE_FIELDS:
-        value = getattr(case, name)
-        if value is not None and value != [] and value != ():
-            unsupported.append(name)
+    unsupported = unsupported_top_level_fields(case, {"loads"})
     if unsupported:
         raise UnsupportedStaticScope(
             "多材料静力映射不支持这些输入，不能静默忽略: " + ", ".join(unsupported)
@@ -356,6 +351,9 @@ def build_multimaterial_static_setup_from_case(
             body_material_pairs.append((body_id, model.name))
 
     active_ids = tuple(sorted(body_to_assignment))
+    assert_active_bodies_not_suppressed(
+        inventory, active_ids, ", ".join(m.target for m in case.materials)
+    )
     active_set = set(active_ids)
     body_materials = tuple(sorted(body_material_pairs, key=lambda pair: pair[0]))
 

@@ -180,6 +180,77 @@ def finalize_manifest(
     }
 
 
+def manifest_failure_reason(manifest_info: Mapping[str, Any]) -> str | None:
+    """Describe why manifest verification failed, or return None when verified."""
+    if manifest_info.get("manifest_verified"):
+        return None
+    failures = manifest_info.get("manifest_failures")
+    details: list[str] = []
+    if isinstance(failures, Sequence) and not isinstance(failures, (str, bytes)):
+        for item in failures:
+            if isinstance(item, Mapping):
+                details.append(
+                    "{kind}:{path} ({issue})".format(
+                        kind=item.get("kind", "check"),
+                        path=item.get("path", "?"),
+                        issue=item.get("issue", "unknown"),
+                    )
+                )
+    if not details:
+        details = ["unknown verification failure"]
+    return "RunManifest 证据验签失败: " + "; ".join(details[:5])
+
+
+def failed_manifest_info(run_dir: str | Path, exc: BaseException) -> dict[str, Any]:
+    """Manifest summary for a run whose manifest finalization raised."""
+    return {
+        "manifest_path": str(Path(run_dir) / "run_manifest.json"),
+        "manifest_verified": False,
+        "manifest_check_count": 0,
+        "manifest_failures": [
+            {
+                "kind": "manifest",
+                "owner": "",
+                "path": "run_manifest.json",
+                "ok": False,
+                "issue": f"{type(exc).__name__}: {exc}",
+            }
+        ],
+        "manifest_stage_status": "failed",
+    }
+
+
+def discard_partial_run_dir(run_dir: str | Path) -> bool:
+    """Remove a fresh run dir staged before launch when the solver never started.
+
+    Only directories holding this tool's pre-launch scaffolding and no
+    post-launch artifacts are removed, so an existing or real evidence run
+    directory is never deleted.
+    """
+    path = Path(run_dir)
+    try:
+        if not path.is_dir():
+            return False
+        if any(
+            (path / name).exists()
+            for name in (
+                "proj",
+                "DONE",
+                "FAILED",
+                "journal_log.txt",
+                "mesh_mechanical_result.json",
+                "mesh_study_mechanical.json",
+            )
+        ):
+            return False
+        if not ((path / "mech_setup.py").is_file() and (path / "journal.wbjn").is_file()):
+            return False
+        shutil.rmtree(path)
+        return True
+    except OSError:
+        return False
+
+
 def relative_artifact_urls(run_dir: str | Path, names: Mapping[str, str]) -> dict[str, str]:
     run = Path(run_dir)
     out: dict[str, str] = {}

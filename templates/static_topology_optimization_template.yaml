@@ -1,0 +1,72 @@
+# v0.7.0 拓扑优化模板（TopologyDensity / SIMP）：Static Structural → Topology Optimization
+#
+# 运行（仓库根目录，使用 .venv；先 plan 再 inventory 取真实 ID）：
+#   $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
+#
+# 字段契约：src/cae_auto/contract/models.py 的 TopologyOptimizationSpec；resolver：planning/topology_resolver.py。
+# 真机验证路径：workflow static_structural → topology_optimization（CHANGELOG [0.7.0] phase4_topology_chain）。
+#
+# 范围/限制（均会显式拒绝或 WARN，而不是静默忽略）：
+#   - 仅 static 上游（modal/harmonic/thermal 准则链与 Design Validation 下游链未接入）；
+#   - v1 真机只验证 objective: minimize_compliance + volume_fraction_percent；
+#     minimize_mass / minimize_volume 与 mass_fraction_percent 仅 API 映射、未真机验证；
+#   - volume_fraction_percent 与 mass_fraction_percent 必须且只能给一个（(0,100)）；
+#   - design_region 必须解析为唯一活动体；exclude_regions 仅支持面选择器（需在 selection_rules 中定义）；
+#   - member_size_max_mm 受 ANSYS 网格相关下限约束（约 4.4×最大单元半径；2 mm 网格基准需 >= 约 10.18 mm），
+#     调整网格尺寸后需复核；member_size_max_mm 不能小于 member_size_min_mm；
+#   - smoothing / export_stl 当前 WARN-only：不产出平滑几何/STL，不伪造预览；
+#   - 单材料、单活动体、单个 fixed support、显式 E/ν/ρ（k/cp/强度字段不接受）；静态载荷仅 force/pressure/gravity；
+#   - 不要启用 thermal / bolts / shock / random_vibration / coupling / harmonic_response /
+#     transient_structural / fatigue / requested_metrics。
+#
+schema_version: "1.0"
+case_id: STATIC_TOPOLOGY_OPTIMIZATION_CASE
+title: "Static load -> density-based topology optimization"
+model:
+  file: input/model.step
+  units: mm
+materials:
+  - target: "body:ALL_BODIES"
+    grade: "AL-6061"
+    properties:                 # 显式 E/ν/ρ；拓扑优化不读取 k/cp 与强度字段
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+supports:
+  - type: fixed
+    target: "face:F_fixed"
+gravity:
+  direction: [0.0, 0.0, -1.0]
+  acceleration_m_s2: 9.80665
+loads:
+  - type: force
+    target: "face:F_load"
+    vector_N: [0.0, 0.0, -100.0]
+topology_optimization:
+  optimization_type: topology_density
+  design_region: "body:ALL_BODIES"    # v1 必须解析为唯一活动体
+  exclude_regions: ["face:F_fixed"]   # 可选；v1 仅支持面选择器
+  objective: minimize_compliance      # v1 真机仅验证该目标
+  volume_fraction_percent: 40.0       # 与 mass_fraction_percent 二选一，必须且只能给一个
+  # mass_fraction_percent: 40.0       # 仅 API 映射、未真机验证；不要与 volume_fraction_percent 同时给
+  member_size_min_mm: 3.0
+  member_size_max_mm: 12.0            # 需满足网格相关下限（2 mm 网格基准 >= 约 10.18 mm）
+  smoothing: true                     # 当前 WARN-only
+  export_stl: true                    # 当前 WARN-only
+  max_iterations: 15
+workflow:
+  - {id: static, kind: static_structural}
+  - {id: topology, kind: topology_optimization, depends_on: [static]}
+selection_rules:                # 占位别名；请用 inventory 输出的真实面 ID 替换
+  "body:ALL_BODIES":
+    mode: body_name
+    names: ["REPLACE_WITH_REAL_BODY_NAME"]
+  "face:F_fixed":
+    mode: face_ids
+    ids: [1]
+  "face:F_load":
+    mode: face_ids
+    ids: [2]

@@ -880,9 +880,12 @@ def applied_control_checks(plan: MechanicalMeshPlan, result: Mapping[str, Any]) 
     if plan.element_order == "program_controlled":
         # The program is allowed to choose the actual order; the setting must
         # still read back as ProgramControlled and the mesh must report an order.
-        order_ok = readback_order == "ProgramControlled" and mesh_order_after in ("ProgramControlled", "Quadratic", "Linear")
+        setting_ok = readback_order == "ProgramControlled"
+        mesh_ok = mesh_order_after in ("ProgramControlled", "Quadratic", "Linear")
     else:
-        order_ok = readback_order == expected_order and mesh_order_after == expected_order
+        setting_ok = readback_order == expected_order
+        mesh_ok = mesh_order_after == expected_order
+    order_ok = setting_ok and mesh_ok
 
     adaptive_raw = applied.get("use_adaptive_sizing")
     # Explicit global ElementSize is only honored when adaptive sizing is off;
@@ -968,6 +971,8 @@ def applied_control_checks(plan: MechanicalMeshPlan, result: Mapping[str, Any]) 
         "requested_global_size_mm": float(plan.global_size_mm),
         "readback_global_size_mm": actual_global,
         "element_order_ok": bool(order_ok),
+        "element_order_setting_ok": bool(setting_ok),
+        "element_order_mesh_ok": bool(mesh_ok),
         "requested_element_order": plan.element_order,
         "readback_element_order": readback_order,
         "readback_mesh_element_order": mesh_order_after,

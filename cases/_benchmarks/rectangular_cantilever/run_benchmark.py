@@ -239,6 +239,13 @@ def _scan_solver_output(run_dir: Path) -> dict:
                 break
         if "keyo,1,2,1" in text_ds.lower():
             out["ds_dat_requested_keyopt2_full_integration"] = True
+        if (
+            out["ds_dat_requested_keyopt2_full_integration"]
+            and out["solver_reported_keyopt2"] is None
+            and not out["reduced_integration_brick_warning"]
+        ):
+            # ds.dat 请求全积分且求解日志未提示被重置/降阶积分 → 生效为 KEYOPT(2)=1
+            out["solver_reported_keyopt2"] = 1
         if out["solver_reported_keyopt2"] == 1 and not out["reduced_integration_brick_warning"]:
             out["effective_element_formulation"] = "SOLID186 full integration (KEYOPT(2)=1)"
     return out

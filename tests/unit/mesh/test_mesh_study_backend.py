@@ -30,7 +30,28 @@ from cae_auto.meshing.backends.mechanical_study import run_mechanical_study
 from cae_auto.meshing.structural.contract import load_structural_spec
 from cae_auto.run_manifest import StageStatus, load_manifest, verify_evidence_hashes
 
-IRONPYTHON_IPY = Path(r"G:\Program Files\ANSYS Inc\v252\commonfiles\IronPython\ipy.exe")
+def _discover_ironpython_ipy() -> Path:
+    candidates: list[Path] = []
+    root_value = os.environ.get("AWP_ROOT252")
+    if root_value:
+        root = Path(root_value)
+        candidates.extend(
+            (
+                root / "commonfiles" / "IronPython" / "ipy.exe",
+                root.parent / "commonfiles" / "IronPython" / "ipy.exe",
+            )
+        )
+    which = shutil.which("ipy.exe")
+    if which:
+        candidates.append(Path(which))
+    candidates.append(Path(r"G:\Program Files\ANSYS Inc\v252\commonfiles\IronPython\ipy.exe"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[-1]
+
+
+IRONPYTHON_IPY = _discover_ironpython_ipy()
 TOKEN_PATTERN = re.compile(r"@[A-Z0-9_]+@")
 
 

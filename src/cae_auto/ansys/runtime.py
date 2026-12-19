@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import time
@@ -61,11 +62,20 @@ class SolverLease:
         lock_path: str | Path = r"G:\ansys_work\.cae_auto_solver.lock",
         timeout_s: float = 600.0,
         poll_s: float = 1.0,
+        corrupt_stale_s: float = 600.0,
     ) -> None:
+        if (
+            isinstance(corrupt_stale_s, bool)
+            or not isinstance(corrupt_stale_s, (int, float))
+            or not math.isfinite(float(corrupt_stale_s))
+            or float(corrupt_stale_s) < 0.0
+        ):
+            raise ValueError(f"corrupt_stale_s 必须是非负有限数，实际 {corrupt_stale_s!r}")
         self.holder = holder
         self.lock_path = Path(lock_path)
         self.timeout_s = timeout_s
         self.poll_s = poll_s
+        self.corrupt_stale_s = float(corrupt_stale_s)
         self._owned = False
         self.token: str | None = None
 
@@ -106,34 +116,64 @@ class SolverLease:
             return
 
     def _reap_stale_lock(self, hostname: str) -> bool:
-        """Remove a lock only when it is still the same dead local-owner payload we read."""
+        """Remove a lock only when it is still the same stale content we read.
+
+        Corrupt/unparseable locks (e.g. a crash left a half-written JSON file)
+        are reclaimed only after their mtime is older than ``corrupt_stale_s``;
+        fresh corrupt locks are left alone so a live writer is never raced.
+        """
         try:
-            raw = self.lock_path.read_text(encoding="utf-8")
+            raw_bytes = self.lock_path.read_bytes()
         except FileNotFoundError:
             return True
-        except (OSError, UnicodeDecodeError):
+        except OSError:
             return False
         try:
+            raw = raw_bytes.decode("utf-8")
             payload = json.loads(raw)
-        except json.JSONDecodeError:
-            return False
+        except (UnicodeDecodeError, ValueError):
+            return self._reap_corrupt_lock(raw_bytes)
         if not isinstance(payload, dict):
+            return self._reap_corrupt_lock(raw_bytes)
+        host = payload.get("host")
+        if not isinstance(host, str) or not host:
+            return self._reap_corrupt_lock(raw_bytes)
+        if host != hostname:
             return False
         pid = payload.get("pid")
-        if payload.get("host") != hostname:
-            return False
         if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
-            return False
+            return self._reap_corrupt_lock(raw_bytes)
         if _pid_alive(pid):
             return False
-        # unlink 前确认锁仍是同一份陈旧内容，避免误删其他进程刚重建的新锁。
+        return self._unlink_if_unchanged(raw_bytes)
+
+    def _corrupt_lock_is_stale(self) -> bool:
         try:
-            current = self.lock_path.read_text(encoding="utf-8")
+            mtime = self.lock_path.stat().st_mtime
         except FileNotFoundError:
             return True
-        except (OSError, UnicodeDecodeError):
+        except OSError:
             return False
-        if current != raw:
+        return (time.time() - mtime) >= self.corrupt_stale_s
+
+    def _reap_corrupt_lock(self, raw_bytes: bytes) -> bool:
+        if not self._corrupt_lock_is_stale():
+            return False
+        return self._unlink_if_unchanged(raw_bytes)
+
+    def _unlink_if_unchanged(self, expected: bytes) -> bool:
+        """Unlink only if the lock still holds ``expected``.
+
+        Portable stdlib has no atomic compare-and-unlink, so the file is
+        re-read immediately before unlink to keep the TOCTOU window minimal.
+        """
+        try:
+            current = self.lock_path.read_bytes()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        if current != expected:
             return False
         try:
             self.lock_path.unlink()
@@ -148,15 +188,27 @@ class SolverLease:
             return
         try:
             try:
-                raw = self.lock_path.read_text(encoding="utf-8")
-            except FileNotFoundError:
+                raw_bytes = self.lock_path.read_bytes()
+            except (OSError, ValueError):
                 return
-            payload = json.loads(raw)
+            try:
+                raw = raw_bytes.decode("utf-8")
+                payload = json.loads(raw)
+            except (UnicodeDecodeError, ValueError):
+                return
             if not isinstance(payload, dict) or payload.get("token") != self.token:
+                return
+            try:
+                current = self.lock_path.read_bytes()
+            except (OSError, ValueError):
+                return
+            if current != raw_bytes:
                 return
             try:
                 self.lock_path.unlink()
             except FileNotFoundError:
+                return
+            except OSError:
                 return
         finally:
             self._owned = False

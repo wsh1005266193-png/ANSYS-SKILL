@@ -27,6 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     p_plan = sub.add_parser("plan", help="offline intake preview (no solver launch)")
     p_plan.add_argument("case_yaml")
     p_plan.add_argument("--inventory", default=None)
+    p_plan.add_argument("--element-size-mm", type=float, default=2.0)
     p_plan.add_argument(
         "--allow-unverified-inventory",
         action="store_true",
@@ -103,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
                         args.case_yaml,
                         inventory_path=args.inventory,
                         allow_unverified_inventory=args.allow_unverified_inventory,
+                        element_size_mm=args.element_size_mm,
                     ),
                     ensure_ascii=False,
                     indent=2,
@@ -125,6 +127,17 @@ def main(argv: list[str] | None = None) -> int:
     except (UnsupportedPipelineCase, ValueError, FileNotFoundError, FileExistsError) as exc:
         print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
         return 2
+    except (TimeoutError, RuntimeError, OSError) as exc:
+        # SolverBusyError, lease timeouts and solver-side RuntimeErrors must not
+        # escape as a traceback; callers need a structured failure and non-zero
+        # exit status.
+        print(
+            json.dumps(
+                {"status": "failed", "command": args.command, "error": str(exc)},
+                ensure_ascii=False,
+            )
+        )
+        return 1
 
 
 if __name__ == "__main__":

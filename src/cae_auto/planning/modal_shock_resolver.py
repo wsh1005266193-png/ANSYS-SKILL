@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
 from cae_auto.ansys.modal_shock import ModalShockSetup, SRSPoint
 from cae_auto.ansys.mechanical_static import SingleMaterialOverride
 from cae_auto.contract.models import CaseSpec, ShockSrsSpec
+from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     MissingSelectionRule,
     SelectionAudit,
     SelectionResolutionError,
+    assert_active_bodies_not_suppressed,
     resolve_body_selector,
     resolve_face_selector,
 )
@@ -69,19 +72,7 @@ def build_modal_shock_setup_from_case(
         raise UnsupportedModalShockScope(
             f"当前统一流水线只接入 shock.kind='srs'；收到 kind={getattr(shock, 'kind', None)!r}"
         )
-    unsupported: list[str] = []
-    if case.thermal is not None:
-        unsupported.append("thermal")
-    if case.random_vibration is not None:
-        unsupported.append("random_vibration")
-    if case.loads:
-        unsupported.append("loads")
-    if case.gravity is not None:
-        unsupported.append("gravity")
-    if case.bolts:
-        unsupported.append("bolts")
-    if case.requested_metrics:
-        unsupported.append("requested_metrics")
+    unsupported = unsupported_top_level_fields(case, {"shock"})
     if unsupported:
         raise UnsupportedModalShockScope(
             "当前 SRS 映射不支持这些输入，不能静默忽略: " + ", ".join(unsupported)
@@ -106,10 +97,13 @@ def build_modal_shock_setup_from_case(
             raise UnsupportedModalShockScope(
                 "SRS 只应用 E/nu/rho，不能静默忽略已给材料字段: " + ", ".join(unapplied)
             )
+        stem = re.sub(r"[^A-Za-z0-9_]", "_", case.case_id)
+        if not stem or not stem[0].isalnum():
+            stem = "case_" + stem
         label = (
             material.grade
             if material.grade and material.grade.isascii() and 0 < len(material.grade) <= 64
-            else f"{case.case_id[:59]}_mat1"
+            else stem[:59] + "_mat1"
         )
         material_override = SingleMaterialOverride(
             label=label,
@@ -133,6 +127,7 @@ def build_modal_shock_setup_from_case(
         raise UnsupportedModalShockScope(
             f"当前 SRS 映射只支持单个活动体；{material.target!r} 解析到 {active_bodies}"
         )
+    assert_active_bodies_not_suppressed(inventory, active_bodies, material.target)
     fixed_ids, fixed_audit = resolve_face_selector(case, case.supports[0].target, inventory)
     if not fixed_ids:
         raise SelectionResolutionError("SRS fixed support 未解析到面")

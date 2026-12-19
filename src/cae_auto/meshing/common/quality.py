@@ -106,7 +106,9 @@ def normalize_mechanical_metrics(raw_metrics: Any) -> dict[str, dict[str, float 
     If the script reports which Mechanical MeshMetric was actually active
     (``rec['metric']``) and it differs from the requested key, values are
     discarded (all None) so a silently un-switched metric can never satisfy a
-    gate under another name.
+    gate under another name.  A metric record carrying an ``error`` is also
+    discarded entirely (fail-closed) even if some numeric fields were read
+    before the error.
     """
     empty = {
         "minimum": None,
@@ -119,6 +121,9 @@ def normalize_mechanical_metrics(raw_metrics: Any) -> dict[str, dict[str, float 
         return result
     for name, rec in raw_metrics.items():
         if not isinstance(rec, Mapping):
+            result[str(name)] = dict(empty)
+            continue
+        if rec.get("error"):
             result[str(name)] = dict(empty)
             continue
         reported = rec.get("metric")
@@ -134,6 +139,16 @@ def normalize_mechanical_metrics(raw_metrics: Any) -> dict[str, dict[str, float 
             "standard_deviation": parse_metric_value(rec.get("standard_deviation")),
         }
     return result
+
+
+def mechanical_metric_errors(raw_metrics: Any) -> dict[str, str]:
+    """Return per-metric error strings recorded by the Mechanical script."""
+    errors: dict[str, str] = {}
+    if isinstance(raw_metrics, Mapping):
+        for name, rec in raw_metrics.items():
+            if isinstance(rec, Mapping) and rec.get("error"):
+                errors[str(name)] = str(rec.get("error"))
+    return errors
 
 
 def _mesh_count(value: Any) -> int | None:

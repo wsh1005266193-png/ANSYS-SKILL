@@ -367,6 +367,15 @@ def _max_angular_gap(samples: Sequence[float]) -> float:
     return max(gaps)
 
 
+# 圆柱面角采样步长约 0.04 rad（见 _cylinder_infos 的 sample_count）。整圈判定只应
+# 容忍 2~3 倍采样误差，而不是任意大缺口（0.22 rad ≈ 12.6° 会漏掉小缺口开口）。
+_FULL_CIRCLE_MAX_GAP_RAD = 0.12
+# 非整圈局部圆弧要按"圆角"删除，至少应覆盖可观的角度范围和轴向长度；避免把
+# 小半径的局部沟槽/凸筋碎圆柱面误当圆角。
+_MIN_PARTIAL_FILLET_ANGULAR_SPAN_RAD = 0.35
+_MIN_PARTIAL_FILLET_AXIAL_RADIUS_RATIO = 0.1
+
+
 def _classify_cylinder_groups(
     geometries: Sequence[FaceGeometry],
     rules: FeatureRules,
@@ -446,7 +455,8 @@ def _classify_cylinder_groups(
     for gpos, group in enumerate(groups):
         samples = group["samples"]
         assert isinstance(samples, list)
-        full_circle = _max_angular_gap(samples) <= 0.22
+        max_gap = _max_angular_gap(samples)
+        full_circle = max_gap <= _FULL_CIRCLE_MAX_GAP_RAD
         radius = float(group["radius"])
         concave = bool(group["concave"])
         axial_extent = float(group["axial_max"]) - float(group["axial_min"])
@@ -466,9 +476,14 @@ def _classify_cylinder_groups(
                     else None
                 )
         else:
+            angular_coverage = TWO_PI - max_gap
+            min_axial = max(1e-6, _MIN_PARTIAL_FILLET_AXIAL_RADIUS_RATIO * radius)
             decision = (
                 ("fillet", "fillet")
-                if rules.fillets and radius <= tolerances.small_fillet_radius
+                if rules.fillets
+                and radius <= tolerances.small_fillet_radius
+                and angular_coverage >= _MIN_PARTIAL_FILLET_ANGULAR_SPAN_RAD
+                and axial_extent >= min_axial
                 else None
             )
         for pos, owner in face_group.items():

@@ -5,11 +5,18 @@
 """
 import sys
 import traceback
+import re
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
 from logging_setup import setup  # noqa: E402
 from solver_lock import SolverLock  # noqa: E402
+
+
+def is_valid_sentinel(value: object) -> bool:
+    """ACT 脚本返回必须是 ``MECH-SMOKE-OK <版本号>``（整串精确匹配），
+    避免异常/回显文本里恰好包含哨兵子串时误判通过。"""
+    return isinstance(value, str) and re.fullmatch(r"MECH-SMOKE-OK \d+(?:\.\d+)+", value.strip()) is not None
 
 
 def main() -> int:
@@ -43,7 +50,7 @@ def main() -> int:
                     raise RuntimeError(f"Mechanical ACT 脚本通道执行失败: {e}") from e
                 probe_results["script_return"] = str(script_return)
                 probe_results["script_result"] = (
-                    "OK" if isinstance(script_return, str) and "MECH-SMOKE-OK" in script_return else "FAIL"
+                    "OK" if is_valid_sentinel(script_return) else "FAIL"
                 )
                 log.detail(f"探测结果: {probe_results}")
                 if probe_results["script_result"] != "OK":

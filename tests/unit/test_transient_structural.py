@@ -127,12 +127,22 @@ def test_contract_accepts_valid_msup_history(base_payload) -> None:
     assert [p.time_s for p in spec.excitation.history] == [0.0, 0.05, 0.1]
 
 
-def test_contract_defaults_to_direct(base_payload) -> None:
+def test_contract_defaults_to_msup(base_payload) -> None:
     payload = transient_payload()
     payload.pop("method")
-    payload.pop("damping_ratio")
     spec = make_case(base_payload, transient=payload).transient_structural
-    assert spec.method == "direct" and spec.damping_ratio is None
+    assert spec.method == "msup" and spec.damping_ratio == 0.02
+
+
+def test_contract_rejects_history_extending_past_end_time(base_payload) -> None:
+    payload = transient_payload()
+    payload["end_time_s"] = 0.05
+    payload["excitation"]["history"] = [
+        {"time_s": 0.0, "value": 0.0},
+        {"time_s": 0.1, "value": 10.0},
+    ]
+    with pytest.raises(ValidationError, match="不能超过 end_time_s"):
+        make_case(base_payload, transient=payload)
 
 
 @pytest.mark.parametrize(

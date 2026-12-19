@@ -1,6 +1,6 @@
-# 网格划分能力（v0.5.0）：结构网格与固体热网格
+# 网格划分能力（v0.7.0 文档；网格能力自 v0.5.0 引入，当前后端未变）：结构网格与固体热网格
 
-> 适用版本：`ANSYS-SKILL` 子仓库 v0.5.0；ANSYS 2025 R2（v252，第三方整合安装）。
+> 适用版本：`ANSYS-SKILL` 子仓库 v0.7.0（网格模块自 v0.5.0 引入，v0.6.x / v0.7.0 未改网格后端）；ANSYS 2025 R2（v252，第三方整合安装）。
 > 本文件描述当前已实现并经过真实验证的网格能力、输入契约、质量门槛、提速逻辑与边界。
 
 ## 1. 范围与结论
@@ -9,7 +9,7 @@
   - `mesh-structural`：结构类网格，ANSYS Mechanical（Static Structural 宿主模板），默认二次单元。
   - `mesh-thermal`：热网格的**固体导热分支**（`medium: solid`），ANSYS Mechanical（Steady-State Thermal 宿主模板），默认一次单元。
 - **不做 Fluent 流体/共轭传热网格**：你的常用分析（稳态/瞬态热、稳态/瞬态结构、模态、随机振动、功率谱 PSD、拓扑优化）都在 Mechanical 固体域完成；空气侧用对流换热系数边界，导热硅脂/导热垫/灌封胶按薄层实体、接触热阻或等效材料层处理。只有需要求空气流场本身（CFD/共轭传热）才需要 Fluent Meshing。`medium: fluid` 显式 `ValueError` 拒绝；Fluent 会话探测记录见 `docs/mesh_fluid_notes.md`。
-- 现有 `plan / run-case / optimize-geometry` 行为保持不变；`inventory` 输出新增 `model_sha256` 字段（模型文件 SHA-256，供网格绑定核对，纯新增）；`tests/unit` 现有测试继续通过（全量 2417 passed = 原 718 + 新增网格 1699）。
+- 现有 `plan / run-case / optimize-geometry` 行为保持不变；`inventory` 输出新增 `model_sha256` 字段（模型文件 SHA-256，供网格绑定核对，纯新增）；离线单测最新基线与结果见 `CHANGELOG.md` / 以仓库实际运行为准（v0.5.0 引入网格时的历史基线为 2417 passed = 原 718 + 新增网格 1699，见 §7.1）。
 
 ### 你的分析类型怎么用
 
@@ -140,7 +140,7 @@ reports/mesh_structural.md, reports/mesh_thermal_solid.md
 ### 7.1 离线回归
 
 - 环境：Windows；ANSYS 2025 R2 v252（第三方整合安装）；仓库 `.venv` Python 3.12。
-- 离线单测：`tests/unit` 全量 **2417 passed, 2 warnings**（原 718 + 网格新增 1699，其中单会话多档研究测试 32 个；IronPython 2.7.4 `ipy.exe` 编译新增研究脚本通过）。
+- 离线单测：`tests/unit` 全量 **2417 passed, 2 warnings**（**v0.5.0 当时基线**；当前全量基线见 `CHANGELOG.md`）（原 718 + 网格新增 1699，其中单会话多档研究测试 32 个；IronPython 2.7.4 `ipy.exe` 编译新增研究脚本通过）。
 - 生产端指纹实测：`inventory` 对 `thermal_case` 真实盘点（`meshinv01`）写出文件含 `model_sha256=a2397cbe...c975`，与模型一致。
 
 复跑命令：

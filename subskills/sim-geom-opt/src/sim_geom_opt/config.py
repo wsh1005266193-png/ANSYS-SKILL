@@ -426,16 +426,21 @@ def config_from_mapping(data: Mapping[str, Any] | None, *, cli_mode: str | None 
         tolerance_values[key] = float(value)
     tolerances = Tolerances(**tolerance_values)
 
-    raw_regions = raw.get("protected_regions", []) or []
+    # 不能用 `raw.get(...) or []`：会把 false/{} 静默吞成"未提供保护区"
+    raw_regions = raw["protected_regions"] if "protected_regions" in raw else []
     if not isinstance(raw_regions, list):
-        raise ValueError(f"protected_regions 必须是数组，收到 {type(raw_regions).__name__}")
+        raise ValueError(
+            f"protected_regions 必须是数组（list），收到 {type(raw_regions).__name__}: {raw_regions!r}"
+        )
     regions = tuple(
         _parse_region(item, idx, profile.allowed_region_kinds) for idx, item in enumerate(raw_regions)
     )
 
-    raw_solids = raw.get("protected_solids", []) or []
+    raw_solids = raw["protected_solids"] if "protected_solids" in raw else []
     if not isinstance(raw_solids, list):
-        raise ValueError("protected_solids 必须是整数数组")
+        raise ValueError(
+            f"protected_solids 必须是整数数组（list），收到 {type(raw_solids).__name__}: {raw_solids!r}"
+        )
     solids: list[int] = []
     for item in raw_solids:
         if isinstance(item, bool) or not isinstance(item, int) or item <= 0:

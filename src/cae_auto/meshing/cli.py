@@ -13,6 +13,7 @@ from typing import Any
 from .common.run_support import DEFAULT_RUN_ROOT
 from .common.sizing import LEVELS
 from cae_auto.ansys.runtime import SolverBusyError
+from cae_auto.run_manifest import ManifestValidationError
 
 
 def register_mesh_subcommands(sub: argparse._SubParsersAction) -> None:
@@ -23,7 +24,7 @@ def register_mesh_subcommands(sub: argparse._SubParsersAction) -> None:
     p_struct.add_argument("spec_yaml", help="structural mesh spec YAML")
     p_struct.add_argument("--run-id", required=True, help="ASCII run id prefix")
     p_struct.add_argument("--run-root", default=str(DEFAULT_RUN_ROOT))
-    p_struct.add_argument("--level", default="medium", choices=list(LEVELS))
+    p_struct.add_argument("--level", default=None, choices=list(LEVELS))
     p_struct.add_argument("--all-levels", action="store_true", help="run coarse, medium, fine in ONE Workbench/Mechanical session (one cold start)")
     p_struct.add_argument("--timeout-s", type=int, default=900)
     p_struct.add_argument("--setup-timeout-s", type=int, default=600)
@@ -35,7 +36,7 @@ def register_mesh_subcommands(sub: argparse._SubParsersAction) -> None:
     p_thermal.add_argument("spec_yaml", help="thermal mesh spec YAML (kind: thermal, medium: solid)")
     p_thermal.add_argument("--run-id", required=True, help="ASCII run id prefix")
     p_thermal.add_argument("--run-root", default=str(DEFAULT_RUN_ROOT))
-    p_thermal.add_argument("--level", default="medium", choices=list(LEVELS))
+    p_thermal.add_argument("--level", default=None, choices=list(LEVELS))
     p_thermal.add_argument("--all-levels", action="store_true", help="run coarse, medium, fine in ONE Workbench/Mechanical session (one cold start)")
     p_thermal.add_argument("--timeout-s", type=int, default=900)
     p_thermal.add_argument("--setup-timeout-s", type=int, default=600)
@@ -47,6 +48,9 @@ def _print_json(payload: Any) -> None:
 
 def dispatch_mesh_command(args: argparse.Namespace) -> int:
     try:
+        if getattr(args, "all_levels", False) and getattr(args, "level", None) is not None:
+            raise ValueError("--all-levels 与 --level 不能同时给出（--all-levels 固定运行 coarse/medium/fine）")
+        level = args.level if getattr(args, "level", None) is not None else "medium"
         if args.command == "mesh-structural":
             from .structural.runner import run_structural_mesh, run_structural_study
 
@@ -64,7 +68,7 @@ def dispatch_mesh_command(args: argparse.Namespace) -> int:
                     args.spec_yaml,
                     run_id=args.run_id,
                     run_root=args.run_root,
-                    level=args.level,
+                    level=level,
                     timeout_s=args.timeout_s,
                     setup_timeout_s=args.setup_timeout_s,
                 )
@@ -92,15 +96,25 @@ def dispatch_mesh_command(args: argparse.Namespace) -> int:
                     args.spec_yaml,
                     run_id=args.run_id,
                     run_root=args.run_root,
-                    level=args.level,
+                    level=level,
                     timeout_s=args.timeout_s,
                     setup_timeout_s=args.setup_timeout_s,
                 )
         else:  # pragma: no cover - dispatch is only called for mesh commands
             _print_json({"status": "rejected", "error": f"未知 mesh 子命令: {args.command!r}"})
             return 2
-    except (ValueError, FileNotFoundError, FileExistsError, SolverBusyError) as exc:
+    except ManifestValidationError as exc:
+        # Post-run manifest validation is a runtime failure, not bad input.
+        _print_json({"status": "failed", "error": str(exc)})
+        return 1
+    except (SolverBusyError, TimeoutError) as exc:
+        _print_json({"status": "failed", "error": str(exc)})
+        return 1
+    except (ValueError, FileNotFoundError, FileExistsError) as exc:
         _print_json({"status": "rejected", "error": str(exc)})
         return 2
+    except OSError as exc:
+        _print_json({"status": "failed", "error": str(exc)})
+        return 1
     _print_json(result)
     return 0 if result.get("status") == "succeeded" else 1

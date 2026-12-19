@@ -61,6 +61,7 @@ def render_workbench_journal(
     readback_name = _iron_string(readback_script_name) if readback_script_name else "None"
     finalize_literal = "True" if finalize_update else "False"
     return f'''# CAE-AUTO generated Workbench journal. ASCII only for IronPython 2.7.
+import json
 import os
 import time
 import traceback
@@ -180,6 +181,24 @@ def main():
             model.Exit()
             log("[OK] readback sent and model exited")
             Save(FilePath=PROJ, Overwrite=True)
+            readback_path = os.path.join(ROUND_DIR, "results_after_update.json")
+            try:
+                readback_fh = open(readback_path, "rb")
+                try:
+                    readback_payload = readback_fh.read()
+                finally:
+                    readback_fh.close()
+                readback_data = json.loads(readback_payload.decode("utf-8"))
+            except Exception as exc:
+                raise RuntimeError("readback results_after_update.json unreadable: %r" % (exc,))
+            if not isinstance(readback_data, dict):
+                raise RuntimeError("readback results_after_update.json is not a JSON object")
+            if readback_data.get("readback_status") != "OK":
+                raise RuntimeError("readback_status is %r, expected OK" % (readback_data.get("readback_status"),))
+            for flag in ("error", "analysis_error", "materials_error"):
+                if readback_data.get(flag):
+                    raise RuntimeError("readback failure flag %s=%r" % (flag, readback_data.get(flag)))
+            log("[OK] readback results_after_update.json verified OK")
 
     write_text(os.path.join(ROUND_DIR, "DONE"), "ok")
     log("----- journal DONE in %.1fs -----" % (time.time() - t0))
@@ -272,26 +291,45 @@ def run_workbench_mechanical_batch(
                 stderr=stderr,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            returncode = None
+            cleaned = False
             try:
-                returncode = proc.wait(timeout=remaining)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                subprocess.run(
-                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
                 try:
-                    returncode = proc.wait(timeout=30)
+                    returncode = proc.wait(timeout=remaining)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
+                    timed_out = True
+                    subprocess.run(
+                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                    )
                     try:
-                        returncode = proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired as exc:
-                        raise RuntimeError(
-                            f"Workbench 进程 {proc.pid} 在 taskkill/kill 后仍未退出"
-                        ) from exc
+                        returncode = proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        try:
+                            returncode = proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired as exc:
+                            cleaned = True
+                            raise RuntimeError(
+                                f"Workbench 进程 {proc.pid} 在 taskkill/kill 后仍未退出"
+                            ) from exc
+                    cleaned = True
+            finally:
+                if not cleaned and returncode is None:
+                    try:
+                        subprocess.run(
+                            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            check=False,
+                        )
+                    finally:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
     log_path = run_dir / "journal_log.txt"
     journal_log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
     return WorkbenchBatchResult(

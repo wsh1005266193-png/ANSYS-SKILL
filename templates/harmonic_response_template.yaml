@@ -1,0 +1,60 @@
+# v0.7.0 谐响应模板（MSUP）：Modal → Harmonic Response
+#
+# 运行（仓库根目录，使用 .venv；先 plan 再 inventory 取真实 ID）：
+#   $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
+#
+# 字段契约：src/cae_auto/contract/models.py 的 HarmonicResponseSpec；resolver：planning/harmonic_resolver.py。
+# 本模板走已真机验证的 workflow 包装：modal → harmonic_response（CHANGELOG [0.7.0] phase1_harmonic_pipeline）。
+# 若只需单组 harmonic_response：删去下面的 workflow 块即可（同一 resolver 处理单组输入，workflow 必须缺省）。
+#
+# 范围/限制（v1，均会显式拒绝而不是静默忽略）：
+#   - 单材料、单活动体、单个 fixed support 条目；必须显式 E/ν/ρ，k/cp/强度字段不接受；
+#   - 不要同时启用 loads / gravity / thermal / bolts / random_vibration / shock / coupling /
+#     transient_structural / fatigue / topology_optimization / requested_metrics；
+#   - 仅 method: msup；仅单个谐波激励：force（沿 +Y 施加）或 pressure（phase_deg 必须为 0）；
+#   - 频率范围必须为正且 start_Hz < end_Hz（线性扫频），points 为 2..1000 的整数；damping_ratio 显式给在 (0,1)。
+#
+schema_version: "1.0"
+case_id: HARMONIC_RESPONSE_CASE
+title: "Harmonic response: modal basis + single harmonic force + linear frequency sweep"
+model:
+  file: input/model.step
+  units: mm
+materials:
+  - target: "body:ALL_BODIES"
+    grade: "AL-6061"
+    properties:                 # 显式 E/ν/ρ；谐响应不使用 k/cp 与强度字段
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+supports:
+  - type: fixed
+    target: "face:F_fixed"
+harmonic_response:
+  method: msup
+  excitation:
+    type: force                 # force 或 pressure；pressure 时 amplitude 单位为 Pa 且 phase_deg 必须为 0
+    target: "face:F_load"
+    amplitude: 100.0            # N（force）或 Pa（pressure），必须为正
+    phase_deg: 0.0
+  frequency_range:
+    start_Hz: 20.0
+    end_Hz: 2000.0
+    points: 20                  # 2..1000 的整数
+  damping_ratio: 0.02           # 显式阻尼，(0, 1)
+workflow:
+  - {id: modal, kind: modal}
+  - {id: harmonic, kind: harmonic_response, depends_on: [modal]}
+selection_rules:                # 占位别名；请用 inventory 输出的真实面 ID 替换
+  "body:ALL_BODIES":
+    mode: body_name
+    names: ["REPLACE_WITH_REAL_BODY_NAME"]
+  "face:F_fixed":
+    mode: face_ids
+    ids: [1]
+  "face:F_load":
+    mode: face_ids
+    ids: [2]

@@ -76,19 +76,34 @@ class BBox3:
 
 @contextmanager
 def suppress_native_stdout() -> Iterator[None]:
-    """Silence C++ stdout chatter from OpenCascade STEP statistics."""
-    sys.stdout.flush()
+    """Silence C++ stdout chatter from OpenCascade STEP statistics.
+
+    Note: os.dup2 redirects the process-global fd 1, so this context is not
+    thread-safe; concurrent exporters in one process must be serialized.
+    """
+    try:
+        sys.stdout.flush()
+    except Exception:  # noqa: BLE001 —— flush 失败不影响重定向
+        pass
     stdout_fd = 1
     saved = os.dup(stdout_fd)
-    devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    devnull_fd: int | None = None
     try:
+        devnull_fd = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull_fd, stdout_fd)
         yield
     finally:
-        sys.stdout.flush()
-        os.dup2(saved, stdout_fd)
-        os.close(devnull_fd)
-        os.close(saved)
+        # 先无条件恢复 fd1；任何 flush 异常都不能阻止恢复，否则后续 stdout 永久丢失
+        try:
+            try:
+                sys.stdout.flush()
+            except Exception:  # noqa: BLE001
+                pass
+            os.dup2(saved, stdout_fd)
+        finally:
+            os.close(saved)
+            if devnull_fd is not None:
+                os.close(devnull_fd)
 
 
 def _bbox_raw(shape: TopoDS_Shape, *, label: str) -> tuple[float, float, float, float, float, float]:
@@ -108,14 +123,15 @@ def shape_bbox(shape: TopoDS_Shape, *, label: str = "shape") -> BBox3:
 
 
 def extract_solids(shape: TopoDS_Shape) -> list[TopoDS_Solid]:
+    """Return unique solids in model order (IndexedMap dedups shared TShapes)."""
+    shape_map = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_SOLID, shape_map)
     solids: list[TopoDS_Solid] = []
-    explorer = TopExp_Explorer(shape, TopAbs_SOLID)
-    while explorer.More():
-        current = explorer.Current()
+    for index in range(1, shape_map.Extent() + 1):
+        current = shape_map.FindKey(index)
         if current.IsNull():
             raise GeometryError("模型包含空实体")
         solids.append(TopoDS.Solid_s(current))
-        explorer.Next()
     return solids
 
 
@@ -143,11 +159,12 @@ def load_shape(path: str | Path) -> TopoDS_Shape:
             f"当前支持 STEP/STP 输入，收到 {suffix or '<无后缀>'}；请从 SpaceClaim/DesignModeler 导出为 STEP 后再运行"
         )
     reader = STEPControl_Reader()
-    status = reader.ReadFile(str(model_path))
-    if status != IFSelect_RetDone:
-        raise GeometryError(f"STEP 读取失败（status={status}）: {model_path}")
-    reader.TransferRoots()
-    shape = reader.OneShape()
+    with suppress_native_stdout():
+        status = reader.ReadFile(str(model_path))
+        if status != IFSelect_RetDone:
+            raise GeometryError(f"STEP 读取失败（status={status}）: {model_path}")
+        reader.TransferRoots()
+        shape = reader.OneShape()
     if shape.IsNull():
         raise GeometryError(f"STEP 未返回有效几何: {model_path}")
     if not extract_solids(shape):
@@ -223,4 +240,3 @@ def model_size(shape: TopoDS_Shape) -> ModelSize:
         surface_area=shape_surface_area(shape),
         solid_count=len(extract_solids(shape)),
     )
-

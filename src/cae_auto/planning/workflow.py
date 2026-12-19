@@ -1,12 +1,17 @@
 """Workflow planning for declarative multi-stage analysis chains.
 
-v0.6.0 accepts one linear chain with an explicit static prestress step:
-
-    static_structural -> modal -> random_vibration
+Supported v0.7.0 topology is a single linear chain selected from the routes in
+``_SUPPORTED_CHAINS`` (v0.6.0 baseline: static_structural -> modal ->
+random_vibration; v0.7.0 adds modal-only/prestressed combinations, thermal ->
+static, static -> fatigue and static -> topology).  Parallel branches, DAG
+shapes and un-routed combinations are rejected.
 
 The planner is pure: it performs no I/O and never launches a solver.  Every
 unsupported shape or un-routed top-level input is rejected explicitly so that
-mixed physics can never be silently dropped.  The physical link semantics are
+mixed physics can never be silently dropped.  Field-level scope checks that do
+not need the geometry inventory are performed here as well, so an input that is
+provably outside a chain's scope is rejected by ``plan``/``preview`` rather
+than only after the inventory is loaded.  The physical link semantics are
 implemented by the workflow resolver and the Mechanical script generator.
 """
 
@@ -15,11 +20,17 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from cae_auto.contract.models import CaseSpec, WorkflowStep
+from cae_auto.contract.models import (
+    CaseSpec,
+    FatigueSpec,
+    HarmonicResponseSpec,
+    ShockSrsSpec,
+    TransientStructuralSpec,
+    WorkflowStep,
+)
 
 ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION = "static_prestressed_modal_random_vibration"
 ROUTE_PRESTRESSED_MODAL = "static_prestressed_modal"
-SUPPORTED_ROUTES = (ROUTE_PRESTRESSED_MODAL, ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION)
 
 _SUPPORTED_CHAINS: dict[tuple[str, ...], str] = {
     ("static_structural", "modal"): ROUTE_PRESTRESSED_MODAL,
@@ -34,10 +45,23 @@ _SUPPORTED_CHAINS: dict[tuple[str, ...], str] = {
     ("modal", "transient_structural"): "transient_structural",
     ("static_structural", "topology_optimization"): "static_topology_optimization",
 }
+SUPPORTED_ROUTES = tuple(_SUPPORTED_CHAINS.values())
 
 
 class UnsupportedWorkflow(ValueError):
-    """The declared workflow is outside the verified v0.6.0 scope."""
+    """The declared workflow is outside the verified route set."""
+
+
+def _validated_block(value: object, model: type, label: str) -> object:
+    """Return a typed block, re-validating raw dicts left by ``model_copy(update=...)``."""
+    if isinstance(value, model):
+        return value
+    if isinstance(value, dict):
+        try:
+            return model.model_validate(value)
+        except Exception as exc:
+            raise UnsupportedWorkflow(f"{label} 字段非法: {exc}") from exc
+    raise UnsupportedWorkflow(f"{label} 类型非法: {type(value).__name__}")
 
 
 @dataclass(frozen=True)
@@ -136,7 +160,10 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
         raise UnsupportedWorkflow(
             f"workflow 当前仅支持单材料；收到 {len(case.materials)} 条 materials"
         )
-    if case.materials[0].properties is None:
+    # SRS v0.7.0 can run on the imported model's default material (no explicit
+    # properties); every other routed chain requires explicit E/nu/rho.
+    requires_explicit_properties = route != "response_spectrum_srs"
+    if requires_explicit_properties and case.materials[0].properties is None:
         raise UnsupportedWorkflow(
             "workflow 当前需要单条 material.properties（E/nu/rho）；"
             "牌号库映射尚未实现，不会静默使用默认钢材"
@@ -151,19 +178,36 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
         )
 
     props = case.materials[0].properties
-    assert props is not None
     thermal_chain = "steady_thermal" in kinds
+    if thermal_chain:
+        if props is None:
+            raise UnsupportedWorkflow(
+                "workflow 的 steady_thermal 链需要显式单材料 E/nu/rho + k/cp；"
+                "workflow 入口不支持 allow_model_default_material 回退"
+            )
+        missing_kcp = [
+            name
+            for name in ("thermal_conductivity_W_mK", "specific_heat_J_kgK")
+            if getattr(props, name) is None
+        ]
+        if missing_kcp:
+            raise UnsupportedWorkflow(
+                "workflow 的 steady_thermal 链统一材料卡需要同时给出 k/cp；缺少 "
+                + ", ".join(missing_kcp)
+            )
     allowed_optional_material = {"thermal_conductivity_W_mK", "specific_heat_J_kgK"} if thermal_chain else set()
-    unapplied_material_fields = [
-        name
-        for name in (
-            "thermal_conductivity_W_mK",
-            "specific_heat_J_kgK",
-            "yield_strength_Pa",
-            "ultimate_strength_Pa",
-        )
-        if getattr(props, name) is not None and name not in allowed_optional_material
-    ]
+    unapplied_material_fields = []
+    if props is not None:
+        unapplied_material_fields = [
+            name
+            for name in (
+                "thermal_conductivity_W_mK",
+                "specific_heat_J_kgK",
+                "yield_strength_Pa",
+                "ultimate_strength_Pa",
+            )
+            if getattr(props, name) is not None and name not in allowed_optional_material
+        ]
     if unapplied_material_fields:
         raise UnsupportedWorkflow(
             "workflow 不能静默忽略已给材料字段: "
@@ -199,6 +243,22 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
     # ---- thermal inputs ----
     if thermal_chain and case.thermal is None:
         raise UnsupportedWorkflow("workflow 含 steady_thermal 步骤，但 case.thermal 未提供")
+    if thermal_chain and case.thermal is not None:
+        thermal = case.thermal
+        if len(thermal.sources) != 1:
+            raise UnsupportedWorkflow(
+                f"workflow 的 steady_thermal 链只支持恰好一个热源；收到 {len(thermal.sources)} 个"
+            )
+        if thermal.ambient_C is None:
+            raise UnsupportedWorkflow(
+                "workflow 的 steady_thermal 链需要显式 thermal.ambient_C"
+                "（supports 定温面温度/对流环境温度）"
+            )
+        if thermal.convection_W_m2K is not None and not thermal.convection_targets:
+            raise UnsupportedWorkflow(
+                "thermal.convection_W_m2K 已给出但 convection_targets 为空；"
+                "默认全部外表面规则尚未验证，必须显式给出对流面选择器"
+            )
     if not thermal_chain and case.thermal is not None:
         raise UnsupportedWorkflow(
             "case.thermal 已提供，但 workflow 未编排 steady_thermal 步骤"
@@ -241,6 +301,13 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
             raise UnsupportedWorkflow(
                 f"workflow 仅支持 shock.kind='srs'；收到 {getattr(case.shock, 'kind', None)!r}"
             )
+        shock_srs = _validated_block(case.shock, ShockSrsSpec, "shock")
+        if getattr(shock_srs, "direction", None) not in ("X", "Y", "Z"):
+            raise UnsupportedWorkflow(
+                f"workflow 的 SRS 仅支持正 X/Y/Z 基础激励；收到 direction={getattr(shock_srs, 'direction', None)!r}"
+            )
+        if any(point.acceleration_g <= 0.0 for point in shock_srs.spectrum):
+            raise UnsupportedWorkflow("workflow 的 SRS 谱值 acceleration_g 必须严格大于 0")
     elif case.shock is not None:
         raise UnsupportedWorkflow("case.shock 已提供，但 workflow 未编排 response_spectrum_srs 步骤")
 
@@ -250,6 +317,15 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
         raise UnsupportedWorkflow("workflow 含 harmonic_response 步骤，但 case.harmonic_response 未提供")
     if not has_harmonic_block and case.harmonic_response is not None:
         raise UnsupportedWorkflow("case.harmonic_response 已提供，但 workflow 未编排 harmonic_response 步骤")
+    if has_harmonic_block and case.harmonic_response is not None:
+        harmonic = _validated_block(
+            case.harmonic_response, HarmonicResponseSpec, "harmonic_response"
+        )
+        if harmonic.excitation.type == "pressure" and abs(harmonic.excitation.phase_deg) > 1.0e-12:
+            raise UnsupportedWorkflow(
+                "workflow 的 harmonic pressure 激励仅支持 phase_deg=0；"
+                f"收到 {harmonic.excitation.phase_deg!r}"
+            )
 
     # ---- transient structural inputs ----
     has_transient_block = "transient_structural" in kinds
@@ -257,6 +333,23 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
         raise UnsupportedWorkflow("workflow 含 transient_structural 步骤，但 case.transient_structural 未提供")
     if not has_transient_block and case.transient_structural is not None:
         raise UnsupportedWorkflow("case.transient_structural 已提供，但 workflow 未编排 transient_structural 步骤")
+    if has_transient_block and case.transient_structural is not None:
+        transient = _validated_block(
+            case.transient_structural, TransientStructuralSpec, "transient_structural"
+        )
+        if transient.method != "msup":
+            raise UnsupportedWorkflow(
+                f"workflow 的 transient_structural 仅支持 method='msup'；收到 {transient.method!r}"
+            )
+        if transient.damping_ratio is None:
+            raise UnsupportedWorkflow(
+                "workflow 的 transient_structural.method='msup' 需要显式 damping_ratio"
+            )
+        if transient.excitation.history[-1].time_s > transient.end_time_s:
+            raise UnsupportedWorkflow(
+                "workflow 的 transient excitation.history 末点不能超过 end_time_s："
+                f"{transient.excitation.history[-1].time_s!r} > {transient.end_time_s!r}"
+            )
 
     # ---- fatigue inputs ----
     has_fatigue_block = "fatigue" in kinds
@@ -264,6 +357,18 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
         raise UnsupportedWorkflow("workflow 含 fatigue 步骤，但 case.fatigue 未提供")
     if not has_fatigue_block and case.fatigue is not None:
         raise UnsupportedWorkflow("case.fatigue 已提供，但 workflow 未编排 fatigue 步骤")
+    if has_fatigue_block and case.fatigue is not None:
+        fatigue = _validated_block(case.fatigue, FatigueSpec, "fatigue")
+        if fatigue.loading_type == "history":
+            raise UnsupportedWorkflow(
+                "workflow 的 static -> fatigue 不支持 loading_type=history（无载荷历程输入）"
+            )
+        for name in ("exposure_duration_s", "frequency_selection", "spectral_method"):
+            if getattr(fatigue, name) is not None:
+                raise UnsupportedWorkflow(
+                    f"workflow 的 static -> fatigue 不消费 fatigue.{name}"
+                    f"={getattr(fatigue, name)!r}（仅振动疲劳使用）"
+                )
 
     # ---- topology optimization inputs ----
     has_topology_block = "topology_optimization" in kinds

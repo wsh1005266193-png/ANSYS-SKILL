@@ -9,10 +9,21 @@
 """
 import datetime
 import logging
+import os
+import re
 import sys
 from pathlib import Path
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[2]  # ansys-automation/
+
+
+def _sanitize_component(value: str, fallback: str = "unknown") -> str:
+    """把 stage/name 限制为单级安全文件名片段，阻止路径分隔符与 .. 逃逸。"""
+    cleaned = re.sub(r"[^0-9A-Za-z_.-]", "_", str(value))
+    while ".." in cleaned:
+        cleaned = cleaned.replace("..", "_")
+    cleaned = cleaned.strip("._")
+    return cleaned or fallback
 
 
 def setup(stage: str, name: str, logs_root: Path | None = None) -> logging.Logger:
@@ -23,11 +34,15 @@ def setup(stage: str, name: str, logs_root: Path | None = None) -> logging.Logge
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, OSError):
         pass
+    stage = _sanitize_component(stage, "stage")
+    name = _sanitize_component(name, "run")
     root = Path(logs_root) if logs_root else _PACKAGE_ROOT / "logs"
     d = root / stage
     d.mkdir(parents=True, exist_ok=True)
-    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    path = d / f"{name}_{ts}.log"
+    # 毫秒 + pid：同秒重入或并发进程不会写进同一个文件
+    now = datetime.datetime.now()
+    ts = now.strftime("%Y%m%d_%H%M%S_%f")[:-3]
+    path = d / f"{name}_{ts}_{os.getpid()}.log"
 
     lg = logging.getLogger(f"{stage}.{name}")
     lg.setLevel(logging.DEBUG)
@@ -35,6 +50,10 @@ def setup(stage: str, name: str, logs_root: Path | None = None) -> logging.Logge
     if lg.handlers:  # 防重复初始化
         for h in list(lg.handlers):
             lg.removeHandler(h)
+            try:
+                h.close()
+            except Exception:  # noqa: BLE001 —— 关闭旧句柄失败不阻塞新日志
+                pass
 
     fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
     fh = logging.FileHandler(path, encoding="utf-8")

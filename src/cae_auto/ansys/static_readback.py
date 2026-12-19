@@ -36,6 +36,7 @@ def main(out):
     analysis = analyses[0]
     solution = analysis.Solution
     out["solution_status"] = clean(getattr(solution, "Status", "Unknown"))
+    out["solution_state"] = clean(getattr(solution, "ObjectState", "Unknown"))
     out["analysis_state"] = clean(getattr(analysis, "ObjectState", "Unknown"))
     for child in analysis.Children:
         out["children"].append({"kind": kind_of(child), "name": clean(child.Name),
@@ -55,6 +56,24 @@ def main(out):
                 except Exception:
                     pass
         out["results"].append(row)
+    out["result_count"] = len(out["results"])
+    if out["analysis_state"] != "Solved":
+        raise RuntimeError("analysis ObjectState after update is %r, expected Solved" % (out["analysis_state"],))
+    if out["solution_state"] != "Solved":
+        raise RuntimeError("solution ObjectState after update is %r, expected Solved" % (out["solution_state"],))
+    if not out["results"]:
+        raise RuntimeError("no solution result objects after update")
+    for row in out["results"]:
+        if row["state"] != "Solved":
+            raise RuntimeError("result %s state after update is %r, expected Solved" % (row["name"], row["state"]))
+    kinds = {}
+    for row in out["results"]:
+        kinds.setdefault(row["kind"], row)
+    for required_kind in ("TotalDeformation", "EquivalentStress"):
+        if required_kind not in kinds:
+            raise RuntimeError("required result %s missing after update" % (required_kind,))
+        if not clean(kinds[required_kind].get("maximum", "")):
+            raise RuntimeError("required result %s maximum is empty after update" % (required_kind,))
 
 
 OUT = {"analysis_count": 0, "results": [], "children": []}
@@ -77,6 +96,8 @@ except Exception as exc:
 
 if OUT.get("error") or OUT.get("analysis_error"):
     OUT["readback_status"] = "FAIL"
+    if not OUT.get("error"):
+        OUT["error"] = OUT.get("analysis_error") or "readback validation failed"
 
 fh = open(OUT_PATH, "wb")
 try:

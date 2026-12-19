@@ -7,6 +7,7 @@ verified is rejected explicitly rather than silently ignored.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -19,6 +20,7 @@ from cae_auto.contract.models import (
     FaceIdsRule,
     SelectionRule,
 )
+from cae_auto.planning.scope_guard import unsupported_top_level_fields
 
 
 class StaticMappingError(ValueError):
@@ -60,6 +62,67 @@ class ResolvedStaticCase:
     setup: MechanicalStaticSetup
     active_body_ids: tuple[int, ...]
     audits: tuple[SelectionAudit, ...]
+
+
+def _static_material_label(case: CaseSpec) -> str:
+    """Return an ASCII label of at most 64 characters for the material override."""
+    grade = case.materials[0].grade
+    if grade and grade.isascii() and 1 <= len(grade) <= 64:
+        return grade
+    stem = re.sub(r"[^A-Za-z0-9_]", "_", case.case_id)
+    if not stem or not stem[0].isalnum():
+        stem = "case_" + stem
+    return stem[:59] + "_mat1"
+
+
+def _assert_faces_on_active_bodies(
+    face_ids: tuple[int, ...] | list[int],
+    active_body_ids: tuple[int, ...] | list[int],
+    inventory: dict[str, Any],
+    selector: str,
+) -> None:
+    """Reject selections on suppressed/non-active bodies instead of letting Mechanical drop them."""
+    owners: dict[int, int] = {}
+    for body in inventory.get("bodies", []) or []:
+        if not isinstance(body, dict):
+            continue
+        for face in body.get("faces", []) or []:
+            if isinstance(face, dict) and isinstance(face.get("id"), int):
+                owners[face["id"]] = body.get("index")
+    active = set(active_body_ids)
+    foreign = [face_id for face_id in face_ids if owners.get(face_id) not in active]
+    if foreign:
+        raise SelectionResolutionError(
+            f"{selector} 选中了未激活实体上的面: {foreign}；active_bodies={sorted(active)}"
+        )
+
+
+def assert_active_bodies_not_suppressed(
+    inventory: dict[str, Any],
+    active_body_ids: tuple[int, ...] | list[int],
+    selector: str,
+) -> None:
+    """Reject an active body that the inventory already marks as suppressed.
+
+    The generated solver scripts suppress the *inactive* bodies and never
+    unsuppress a body selected as active; if such a body were already
+    suppressed in the imported model, every load/constraint on it could be
+    silently ignored by Mechanical.
+    """
+    by_index: dict[int, dict[str, Any]] = {}
+    for body in inventory.get("bodies", []) or []:
+        if isinstance(body, dict) and isinstance(body.get("index"), int):
+            by_index[body["index"]] = body
+    suppressed = [
+        int(index)
+        for index in active_body_ids
+        if bool(by_index.get(index, {}).get("suppressed", False))
+    ]
+    if suppressed:
+        raise SelectionResolutionError(
+            f"{selector} 选中的活动体在 inventory 中标记为 suppressed: {sorted(suppressed)}；"
+            "抑制体上的载荷/约束会被 Mechanical 忽略，当前不支持直接以抑制体作为活动体"
+        )
 
 
 def _index_inventory(inventory: dict[str, Any]) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]]]:
@@ -182,17 +245,7 @@ def build_static_setup_from_case(
     result_prefix: str = "static",
 ) -> ResolvedStaticCase:
     """Map only the verified static scope; fail explicitly on everything else."""
-    unsupported = []
-    if case.thermal is not None:
-        unsupported.append("thermal")
-    if case.gravity is not None:
-        unsupported.append("gravity")
-    if case.bolts:
-        unsupported.append("bolts")
-    if case.random_vibration is not None:
-        unsupported.append("random_vibration")
-    if case.shock is not None:
-        unsupported.append("shock")
+    unsupported = unsupported_top_level_fields(case, {"loads"})
     if unsupported:
         raise UnsupportedStaticScope(
             "当前已验证的静力映射不支持这些输入，不能静默忽略: " + ", ".join(unsupported)
@@ -208,24 +261,30 @@ def build_static_setup_from_case(
         )
     props = material.properties
     active_bodies, body_audit = resolve_body_selector(case, material.target, inventory)
+    if not active_bodies:
+        raise SelectionResolutionError(f"{material.target} 未解析到任何实体")
+    assert_active_bodies_not_suppressed(inventory, active_bodies, material.target)
 
     if len(case.supports) != 1:
         raise UnsupportedStaticScope("当前只支持一个固定支撑条目")
     fixed_ids, fixed_audit = resolve_face_selector(case, case.supports[0].target, inventory)
+    _assert_faces_on_active_bodies(fixed_ids, active_bodies, inventory, case.supports[0].target)
 
     if len(case.loads) != 1 or case.loads[0].type != "force":
         raise UnsupportedStaticScope("当前静力映射只支持单个 force 载荷；pressure/moment/多载荷尚未实现")
     load = case.loads[0]
     assert load.type == "force"
     force_ids, force_audit = resolve_face_selector(case, load.target, inventory)
+    _assert_faces_on_active_bodies(force_ids, active_bodies, inventory, load.target)
 
-    label = material.grade if material.grade and material.grade.isascii() and len(material.grade) <= 64 else f"{case.case_id}_mat1"
+    label = _static_material_label(case)
     override = SingleMaterialOverride(
         label=label,
         youngs_modulus_Pa=props.youngs_modulus_Pa,
         poisson_ratio=props.poisson_ratio,
         density_kg_m3=props.density_kg_m3,
     )
+    override.validate()
     setup = MechanicalStaticSetup(
         active_body_indices=tuple(active_bodies),
         fixed_face_ids=tuple(fixed_ids),
@@ -235,6 +294,7 @@ def build_static_setup_from_case(
         result_prefix=result_prefix,
         material=override,
     )
+    setup.validate()
     return ResolvedStaticCase(
         setup=setup,
         active_body_ids=tuple(active_bodies),

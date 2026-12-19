@@ -382,6 +382,25 @@ def write_text(path, text):
         fh.close()
 
 
+def require_solved(obj, label):
+    try:
+        state = unicode(obj.ObjectState).strip()
+    except Exception as exc:
+        raise RuntimeError("%s ObjectState unreadable: %r" % (label, exc))
+    if state != "Solved":
+        raise RuntimeError("%s ObjectState is %r, expected Solved" % (label, state))
+
+
+def require_metric(obj, attr, label):
+    try:
+        text = unicode(getattr(obj, attr)).replace(u"\x00", u"").strip()
+    except Exception as exc:
+        raise RuntimeError("%s.%s readback failed: %r" % (label, attr, exc))
+    if not text:
+        raise RuntimeError("%s.%s readback is empty" % (label, attr))
+    return text
+
+
 def write_json(path, data):
     write_text(path, json.dumps(data, ensure_ascii=True, sort_keys=True, indent=1))
 
@@ -687,6 +706,19 @@ def main():
     reaction.BoundaryConditionSelection = fixed
 
     model.Solve(True)
+    require_solved(analysis, "Static analysis")
+    require_solved(analysis.Solution, "Static Solution")
+    require_solved(deformation, "TotalDeformation")
+    require_solved(stress, "EquivalentStress")
+    require_solved(reaction, "ForceReaction")
+    max_deformation = require_metric(deformation, "Maximum", "TotalDeformation")
+    max_stress = require_metric(stress, "Maximum", "EquivalentStress")
+    reaction_total = require_metric(reaction, "Total", "ForceReaction")
+    reaction_x = require_metric(reaction, "XAxis", "ForceReaction")
+    reaction_y = require_metric(reaction, "YAxis", "ForceReaction")
+    reaction_z = require_metric(reaction, "ZAxis", "ForceReaction")
+    deformation_min = require_metric(deformation, "Minimum", "TotalDeformation")
+    stress_min = require_metric(stress, "Minimum", "EquivalentStress")
 
     imported_records = []
     for exp in EXPECTED_MATERIALS:
@@ -727,14 +759,16 @@ def main():
         "mesh_element_size_requested_mm": mesh_info["mesh_element_size_requested_mm"],
         "mesh_element_size_readback": mesh_info["mesh_element_size_readback"],
         "mesh_use_adaptive_sizing_readback": mesh_info["mesh_use_adaptive_sizing_readback"],
-        "max_total_deformation": str(deformation.Maximum),
-        "max_equivalent_stress": str(stress.Maximum),
-        "reaction_total": str(reaction.Total),
-        "reaction_x": str(reaction.XAxis),
-        "reaction_y": str(reaction.YAxis),
-        "reaction_z": str(reaction.ZAxis),
-        "deformation_min": str(deformation.Minimum),
-        "stress_min": str(stress.Minimum),
+        "max_total_deformation": max_deformation,
+        "max_equivalent_stress": max_stress,
+        "reaction_total": reaction_total,
+        "reaction_x": reaction_x,
+        "reaction_y": reaction_y,
+        "reaction_z": reaction_z,
+        "deformation_min": deformation_min,
+        "stress_min": stress_min,
+        "setup_complete": "1",
+        "readback_status": "OK",
         "setup_seconds": time.time() - t0,
     }
     write_text(RESULT_PATH, json.dumps(result, ensure_ascii=True, sort_keys=True))
@@ -840,14 +874,20 @@ try:
         OUT["materials"].append(key_state(mat))
     anas = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
     OUT["analysis_count"] = len(anas)
+    if not anas:
+        raise RuntimeError("no analysis found after update")
     an = anas[0]
+    OUT["analysis_state"] = clean(getattr(an, "ObjectState", "Unknown"))
+    OUT["solution_state"] = clean(getattr(an.Solution, "ObjectState", "Unknown"))
+    OUT["solution_status"] = clean(getattr(an.Solution, "Status", "Unknown"))
     OUT["solution_results"] = []
     for ch in an.Solution.Children:
         try:
             kind = ch.GetType().Name
         except Exception:
             kind = "Object"
-        rec = {"kind": clean(kind), "name": clean(ch.Name)}
+        rec = {"kind": clean(kind), "name": clean(ch.Name),
+               "state": clean(getattr(ch, "ObjectState", "Unknown"))}
         try:
             rec["maximum"] = clean(ch.Maximum)
             rec["minimum"] = clean(ch.Minimum)
@@ -862,6 +902,22 @@ try:
             except Exception as exc:
                 rec["reaction_error"] = repr(exc)
         OUT["solution_results"].append(rec)
+    if OUT["analysis_state"] != "Solved":
+        raise RuntimeError("analysis ObjectState after update is %r, expected Solved" % (OUT["analysis_state"],))
+    if OUT["solution_state"] != "Solved":
+        raise RuntimeError("solution ObjectState after update is %r, expected Solved" % (OUT["solution_state"],))
+    if not OUT["solution_results"]:
+        raise RuntimeError("no solution result objects after update")
+    by_kind = {}
+    for rec in OUT["solution_results"]:
+        if rec["state"] != "Solved":
+            raise RuntimeError("result %s state after update is %r, expected Solved" % (rec["name"], rec["state"]))
+        by_kind.setdefault(rec["kind"], rec)
+    for required_kind in ("TotalDeformation", "EquivalentStress"):
+        if required_kind not in by_kind:
+            raise RuntimeError("required result %s missing after update" % (required_kind,))
+        if not clean(by_kind[required_kind].get("maximum", "")):
+            raise RuntimeError("required result %s maximum is empty after update" % (required_kind,))
 except Exception as exc:
     OUT["readback_status"] = "FAIL"
     OUT["error"] = repr(exc)

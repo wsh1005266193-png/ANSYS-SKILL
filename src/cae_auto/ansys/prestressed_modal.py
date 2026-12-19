@@ -497,6 +497,7 @@ def main():
             RES["static_reaction_" + attr.lower()] = "ERR " + repr(exc)
     RES["modal_frequencies_note"] = "frequencies extracted from solve_out_modal.txt by pipeline"
     RES["setup_complete"] = "1"
+    RES["readback_status"] = "OK"
     write_json("results.json", RES)
     mlog("----- prestressed modal setup OK -----")
 

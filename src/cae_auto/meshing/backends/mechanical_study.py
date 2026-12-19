@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from cae_auto.run_manifest import ManifestValidationError
+
 from .mechanical_mesh import (
     MechanicalMeshPlan,
     applied_control_checks,
@@ -21,11 +23,18 @@ from .mechanical_mesh import (
     read_mechanical_mesh_study_result,
     run_mechanical_mesh_study_batch,
 )
-from ..common.quality import evaluate_quality_gates, normalize_mechanical_metrics
+from ..common.quality import (
+    evaluate_quality_gates,
+    mechanical_metric_errors,
+    normalize_mechanical_metrics,
+)
 from ..common.report import render_ansys_quality_stats, render_mesh_report
 from ..common.run_support import (
     DEFAULT_RUN_ROOT,
+    discard_partial_run_dir,
+    failed_manifest_info,
     finalize_manifest,
+    manifest_failure_reason,
     new_run_dir,
     snapshot_inputs,
     validate_run_id,
@@ -44,6 +53,8 @@ def _empty_controls(plan: MechanicalMeshPlan) -> dict[str, Any]:
         "requested_global_size_mm": float(plan.global_size_mm),
         "readback_global_size_mm": None,
         "element_order_ok": False,
+        "element_order_setting_ok": False,
+        "element_order_mesh_ok": False,
         "requested_element_order": plan.element_order,
         "readback_element_order": None,
         "readback_mesh_element_order": None,
@@ -90,13 +101,19 @@ def run_mechanical_study(
     inventory_bytes = Path(spec.inventory_path).read_bytes() if spec.inventory_path else None
     run_dir = new_run_dir(run_root, spec.case_id, run_id)
     t0 = time.monotonic()
-    batch = run_mechanical_mesh_study_batch(
-        run_dir,
-        geometry_file=spec.model_path,
-        plans=items,
-        timeout_s=timeout_s,
-        setup_timeout_s=setup_timeout_s,
-    )
+    try:
+        batch = run_mechanical_mesh_study_batch(
+            run_dir,
+            geometry_file=spec.model_path,
+            plans=items,
+            timeout_s=timeout_s,
+            setup_timeout_s=setup_timeout_s,
+        )
+    except FileExistsError:
+        raise
+    except Exception:
+        discard_partial_run_dir(run_dir)
+        raise
     snapshot_inputs(
         run_dir,
         spec_source=spec.source_path,
@@ -125,8 +142,21 @@ def run_mechanical_study(
     for index, (level, plan) in enumerate(items):
         rec = raw_by_level.get(level)
         rec_data: Mapping[str, Any] = rec if isinstance(rec, Mapping) else {}
+        has_rec = bool(rec_data)
         mesh_stats = normalized_mesh_stats(rec_data) if rec_data else {}
-        metrics = normalize_mechanical_metrics(rec_data.get("metrics")) if rec_data else {}
+        raw_metrics = rec_data.get("metrics") if has_rec else None
+        metric_errors = mechanical_metric_errors(raw_metrics) if has_rec else {}
+        compute_warning = rec_data.get("compute_metrics_warning") if has_rec else None
+        metric_error: str | None = None
+        if compute_warning:
+            metric_error = f"质量指标计算失败 (ComputeMeshQualityMetrics): {compute_warning}"
+        elif metric_errors:
+            metric_error = "质量指标读取失败: " + "; ".join(
+                f"{name}: {message}" for name, message in metric_errors.items()
+            )
+        metrics = normalize_mechanical_metrics(raw_metrics) if has_rec else {}
+        if metric_error:
+            metrics = {}
         quality = evaluate_quality_gates(spec.quality_gates, metrics, mesh_stats)
         controls = applied_control_checks(plan, rec_data) if rec_data else _empty_controls(plan)
         nodes = mesh_stats.get("nodes")
@@ -139,7 +169,8 @@ def run_mechanical_study(
         # the previous mesh) fail closed: stale controls could otherwise
         # contaminate this level's mesh while the readback only sees new ones.
         generated = bool(
-            rec is not None
+            transport_ok
+            and rec is not None
             and rec_data.get("error") is None
             and not rec_errors
             and isinstance(nodes, int)
@@ -153,7 +184,13 @@ def run_mechanical_study(
             "within_budget": bool(isinstance(nodes, int) and nodes <= int(plan.node_budget)),
         }
         level_error: str | None = None
-        if not generated:
+        if not transport_ok:
+            level_status = "failed"
+            level_error = (
+                f"Workbench 批处理失败 rc={batch.returncode} timed_out={batch.timed_out} "
+                f"failed_marker={batch.failed_marker} done={batch.done}"
+            )
+        elif not generated:
             level_status = "failed"
             if rec_errors:
                 level_error = f"档位 {level} 清理/设置控制项出现错误: {'; '.join(str(x) for x in rec_errors[:3])}"
@@ -163,10 +200,11 @@ def run_mechanical_study(
                 level_error = f"Mechanical 脚本致命错误: {fatal}"
             elif read_error:
                 level_error = read_error
-            elif not transport_ok:
-                level_error = f"Workbench 批处理失败 rc={batch.returncode} timed_out={batch.timed_out}"
             else:
                 level_error = f"档位 {level} 未生成有效网格或节点/单元为 0"
+        elif metric_error:
+            level_status = "failed"
+            level_error = f"档位 {level} {metric_error}"
         elif not controls["all_ok"]:
             level_status = "failed"
             level_error = f"档位 {level} 实际生效的控制项与计划不一致（见 applied_controls 回读核对）"
@@ -188,6 +226,7 @@ def run_mechanical_study(
             "failed_gate_count": int(quality["failed_count"]),
             "mesh_stats": mesh_stats,
             "metrics": metrics,
+            "metric_error": metric_error,
             "node_budget": budget,
             "generate_seconds": rec_data.get("generate_seconds") if rec_data else None,
             "level_total_seconds": rec_data.get("level_total_seconds") if rec_data else None,
@@ -204,6 +243,9 @@ def run_mechanical_study(
                 "applied_controls": controls,
                 "mesh_stats": mesh_stats,
                 "metrics_normalized": metrics,
+                "metric_error": metric_error,
+                "metric_errors": metric_errors,
+                "compute_metrics_warning": compute_warning,
                 "quality_gates": quality,
                 "node_budget": budget,
                 "mechanical_raw_readback": {
@@ -217,12 +259,15 @@ def run_mechanical_study(
                     "preview_image": rec_data.get("preview_image") if rec_data else None,
                     "preview_image_error": rec_data.get("preview_image_error") if rec_data else None,
                     "generate_seconds": rec_data.get("generate_seconds") if rec_data else None,
+                    "compute_metrics_warning": compute_warning,
                     "errors": rec_data.get("errors") if rec_data else None,
                 },
             }
         )
 
-    if all(r["status"] == "succeeded" for r in runs):
+    if not transport_ok:
+        overall_status = "failed"
+    elif all(r["status"] == "succeeded" for r in runs):
         overall_status = "succeeded"
     elif all(r["status"] in ("succeeded", "quality_failed") for r in runs):
         overall_status = "quality_failed"
@@ -259,7 +304,7 @@ def run_mechanical_study(
         progression_ok = bool(
             nodes_ok
             and all(isinstance(v, int) for v in values)
-            and all(values[i] <= values[i + 1] for i in range(len(values) - 1))
+            and all(values[i] < values[i + 1] for i in range(len(values) - 1))
         )
 
     duration_s = round(time.monotonic() - t0, 3)
@@ -277,6 +322,7 @@ def run_mechanical_study(
         "levels": levels,
         "plans": audits,
         "assumptions": list(assumptions),
+        "transport_ok": transport_ok,
         "transport": json.loads(batch.to_json()),
         "session_timings": {
             "session_total_seconds": raw.get("session_total_seconds") if isinstance(raw, dict) else None,
@@ -320,7 +366,7 @@ def run_mechanical_study(
         )
     summary_lines += [
         "",
-        f"- 总体状态：**{overall_status}**；节点计数随档位单调增加：**{progression_ok}**（仅当全部档位实际生成网格且节点数非递减时为 true；不代表质量门槛或数值收敛通过）。",
+        f"- 总体状态：**{overall_status}**；节点计数随档位严格递增：**{progression_ok}**（仅当全部档位实际生成网格且节点数逐档严格增加时为 true；不代表质量门槛或数值收敛通过）。",
         f"- {_STUDY_CONVERGENCE_NOTE}",
         "",
     ]
@@ -343,6 +389,7 @@ def run_mechanical_study(
             "档位总耗时 s": r.get("level_total_seconds"),
             "运行状态": r["status"],
             "运行错误": r["error"] or "—",
+            "质量指标错误": r.get("metric_error") or "—",
         }
         sizing_section = {
             "档位": level,
@@ -362,6 +409,8 @@ def run_mechanical_study(
         ]
         if r["preview_image_path"]:
             extra_sections.append((f"网格预览（Mechanical 自动导出，{level}）", f"![mesh preview](mesh_preview_{level}.png)"))
+        if r.get("metric_error"):
+            extra_sections.append(("质量指标计算/解析错误", f"- {r['metric_error']}"))
         stats_text = render_ansys_quality_stats(a["mechanical_raw_readback"].get("ansys_quality_stats"))
         if stats_text:
             extra_sections.append(("ANSYS 自带网格质量统计（参考，不参与本工具门槛判定）", stats_text))
@@ -395,17 +444,24 @@ def run_mechanical_study(
         "workbench_stdout.log",
         "workbench_stderr.log",
     ]
-    manifest_info = finalize_manifest(
-        run_dir,
-        case_id=spec.case_id,
-        run_id=run_id,
-        stage_name=stage_name,
-        command=("RunWB2.exe", "-B", "-R", str(run_dir / "journal.wbjn")),
-        stage_status=overall_status,
-        returncode=batch.returncode,
-        timed_out=batch.timed_out,
-        evidence_names=evidence_names,
-    )
+    try:
+        manifest_info = finalize_manifest(
+            run_dir,
+            case_id=spec.case_id,
+            run_id=run_id,
+            stage_name=stage_name,
+            command=("RunWB2.exe", "-B", "-R", str(run_dir / "journal.wbjn")),
+            stage_status=overall_status,
+            returncode=batch.returncode,
+            timed_out=batch.timed_out,
+            evidence_names=evidence_names,
+        )
+    except ManifestValidationError as exc:
+        manifest_info = failed_manifest_info(run_dir, exc)
+    manifest_error = manifest_failure_reason(manifest_info)
+    if manifest_error:
+        overall_status = "failed"
+        error = f"{error}; {manifest_error}" if error else manifest_error
 
     outcome_runs = []
     for r in runs:
@@ -415,10 +471,11 @@ def run_mechanical_study(
                 "status": r["status"],
                 "mesh_generated": r["mesh_generated"],
                 "controls_ok": r["controls_ok"],
-                "quality_gates_passed": r["quality_gates_passed"],
+                "quality_gates_passed": bool(r["quality_gates_passed"]) and not manifest_error,
                 "failed_gate_count": r["failed_gate_count"],
                 "mesh_stats": r["mesh_stats"],
-                "metrics": r["metrics"],
+                "metrics": {} if manifest_error else r["metrics"],
+                "metric_error": r.get("metric_error"),
                 "node_budget": r["node_budget"],
                 "generate_seconds": r["generate_seconds"],
                 "preview_image_path": r["preview_image_path"],
@@ -437,6 +494,7 @@ def run_mechanical_study(
         "model_path": str(spec.model_path),
         "duration_s": duration_s,
         "session_total_seconds": raw.get("session_total_seconds") if isinstance(raw, dict) else None,
+        "transport_ok": transport_ok,
         "runs": outcome_runs,
         "node_progression": [{"level": lv, "nodes": v} for lv, v in nodes_seq],
         "element_progression": [{"level": lv, "elements": v} for lv, v in elements_seq],

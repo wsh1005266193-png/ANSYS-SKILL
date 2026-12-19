@@ -537,6 +537,7 @@ def result_record(kind, child):
     record = {
         "kind": kind,
         "name": clean(getattr(child, "Name", "")),
+        "state": clean(getattr(child, "ObjectState", "Unknown")),
         "maximum": clean(getattr(child, "Maximum", "")),
         "minimum": clean(getattr(child, "Minimum", "")),
     }
@@ -586,11 +587,22 @@ try:
     model = ExtAPI.DataModel.Project.Model
     analyses = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
     OUT["analysis_count"] = len(analyses)
+    if not analyses:
+        raise RuntimeError("no analysis found after update")
     try:
         OUT["temperature_unit"] = clean(ExtAPI.DataModel.CurrentUnitFromQuantityName("Temperature"))
     except Exception as exc:
         OUT["temperature_unit"] = "ERR " + repr(exc)
     for analysis in analyses:
+        a_state = clean(getattr(analysis, "ObjectState", "Unknown"))
+        s_state = clean(getattr(analysis.Solution, "ObjectState", "Unknown"))
+        if OUT.get("analysis_state") is None:
+            OUT["analysis_state"] = a_state
+            OUT["solution_state"] = s_state
+            OUT["solution_status"] = clean(getattr(analysis.Solution, "Status", "Unknown"))
+        if a_state != "Solved" or s_state != "Solved":
+            raise RuntimeError("analysis %s state after update is %r/%r, expected Solved/Solved" % (
+                clean(getattr(analysis, "Name", "")), a_state, s_state))
         try:
             solution = analysis.Solution
             for child in list(solution.Children):
@@ -600,6 +612,22 @@ try:
         except Exception as exc:
             OUT["analysis_error"] = repr(exc)
             OUT["error"] = repr(exc)
+            raise
+    OUT["result_count"] = len(OUT["results"])
+    if not OUT["results"]:
+        raise RuntimeError("no thermal result objects after update")
+    temperature_results = [row for row in OUT["results"] if row["kind"] == "TemperatureResult"]
+    if not temperature_results:
+        raise RuntimeError("TemperatureResult missing after update")
+    for row in OUT["results"]:
+        if row.get("state") != "Solved":
+            raise RuntimeError("result %s state after update is %r, expected Solved" % (
+                row.get("name"), row.get("state")))
+    for row in temperature_results:
+        for key in ("maximum", "minimum", "average"):
+            value = clean(row.get(key, ""))
+            if not value or value.startswith("ERR"):
+                raise RuntimeError("TemperatureResult %s is empty or unreadable after update" % (key,))
     for mat in list(model.Materials.GetChildren(DataModelObjectCategory.Material, True)):
         OUT["materials"].append(material_record(mat))
 except Exception as exc:

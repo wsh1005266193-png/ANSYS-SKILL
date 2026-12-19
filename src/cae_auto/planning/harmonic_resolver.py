@@ -27,6 +27,7 @@ from cae_auto.ansys.mechanical_static import SingleMaterialOverride
 from cae_auto.contract.models import CaseSpec
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
+    assert_active_bodies_not_suppressed,
     resolve_body_selector,
     resolve_face_selector,
 )
@@ -126,7 +127,10 @@ def _unsupported_fields(case: CaseSpec) -> list[str]:
 def _material_label(case: CaseSpec, grade: str | None) -> str:
     if grade and grade.isascii() and 0 < len(grade) <= 64:
         return grade
-    return f"{case.case_id[:59]}_mat1"
+    stem = re.sub(r"[^A-Za-z0-9_]", "_", case.case_id)
+    if not stem or not stem[0].isalnum():
+        stem = "case_" + stem
+    return stem[:59] + "_mat1"
 
 
 def _default_result_prefix(case_id: str) -> str:
@@ -250,9 +254,9 @@ def build_harmonic_response_setup_from_case(
         raise UnsupportedHarmonicScope(
             f"频率范围必须为正：start_Hz={start_hz!r}, end_Hz={end_hz!r}"
         )
-    if end_hz < start_hz:
+    if end_hz <= start_hz:
         raise UnsupportedHarmonicScope(
-            f"end_Hz 不能小于 start_Hz：{end_hz!r} < {start_hz!r}"
+            f"end_Hz 必须大于 start_Hz（零宽扫频未验证）：{end_hz!r} <= {start_hz!r}"
         )
     if isinstance(freq.points, bool) or not isinstance(freq.points, int) or not (2 <= freq.points <= 1000):
         raise UnsupportedHarmonicScope(
@@ -272,6 +276,7 @@ def build_harmonic_response_setup_from_case(
             f"当前只支持单个活动体；selector {material.target!r} 解析到 "
             f"{len(active_bodies)} 个实体 {active_bodies}"
         )
+    assert_active_bodies_not_suppressed(inventory, active_bodies, material.target)
 
     fixed_ids, fixed_audit = resolve_face_selector(
         case, case.supports[0].target, inventory

@@ -471,6 +471,8 @@ def find_analyses(model):
     analyses = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
     thermal = None
     structural = None
+    thermal_count = 0
+    structural_count = 0
     inventory = []
     for a in analyses:
         info = {
@@ -500,11 +502,19 @@ def find_analyses(model):
         is_structural = (physics == "mechanical") or (
             not physics and ("structural" in localized and "thermal" not in localized)
         )
-        if is_thermal and thermal is None:
-            thermal = a
-        elif is_structural and structural is None:
-            structural = a
+        if is_thermal:
+            thermal_count += 1
+            if thermal is None:
+                thermal = a
+        elif is_structural:
+            structural_count += 1
+            if structural is None:
+                structural = a
     RES["analyses_inventory"] = inventory
+    if thermal_count > 1:
+        raise RuntimeError("expected one thermal analysis, got %d" % thermal_count)
+    if structural_count > 1:
+        raise RuntimeError("expected one structural analysis, got %d" % structural_count)
     if thermal is None:
         raise RuntimeError("no thermal analysis with AddHeatFlow found in shared model")
     if structural is None:
@@ -815,6 +825,7 @@ def main():
         "structural": child_snapshot(structural, False),
     }
     RES["setup_complete"] = "1"
+    RES["readback_status"] = "OK"
     write_json("results.json", RES)
     mlog("----- thermal_structural setup OK -----")
 
@@ -1046,6 +1057,10 @@ def main():
     OUT["body_suppressed"] = " | ".join(
         ["%d:%s" % (index, clean(bodies[index].Suppressed)) for index in range(len(bodies))]
     )
+    seen_prefixes = {}
+    seen_global = {}
+    probe_results = []
+    probe_counts = {}
     for analysis in analyses:
         a_kind = clean(getattr(analysis, "AnalysisType", ""))
         physics = clean(getattr(analysis, "PhysicsType", "")).lower()
@@ -1056,6 +1071,10 @@ def main():
             prefix = "structural"
         else:
             prefix = physics or kind_of(analysis).lower()
+        if prefix in seen_prefixes:
+            raise RuntimeError("duplicate analysis prefix %r after update" % (prefix,))
+        seen_prefixes[prefix] = analysis
+        seen_global[prefix] = {}
         rec = {
             "prefix": prefix,
             "analysis_name": clean(analysis.Name),
@@ -1103,12 +1122,62 @@ def main():
                     OUT[tag + "_all_properties"] = sub.get("all_properties")
         for result in rec["results"]:
             k = result["kind"]
-            OUT[prefix + "_result_" + k + "_state"] = result["state"]
+            name = result.get("name", "")
+            is_probe = name.endswith("_TipUX") or name.endswith("_TipTemperature")
+            if not is_probe and k in seen_global[prefix]:
+                is_probe = True
+            if is_probe:
+                probe_counts[(prefix, k)] = probe_counts.get((prefix, k), 0) + 1
+                probe_index = probe_counts[(prefix, k)]
+                if probe_index == 1:
+                    tag = prefix + "_probe_result_" + k
+                else:
+                    tag = prefix + "_probe%d_result_" % probe_index + k
+                probe_results.append((prefix, k, result))
+            else:
+                seen_global[prefix][k] = result
+                tag = prefix + "_result_" + k
+            OUT[tag + "_state"] = result["state"]
             for field in ("maximum", "minimum", "average", "total", "x_axis", "y_axis", "z_axis", "is_solved"):
                 if field in result:
-                    OUT[prefix + "_result_" + k + "_" + field] = result[field]
+                    OUT[tag + "_" + field] = result[field]
             if result.get("name"):
-                OUT[prefix + "_result_" + k + "_name"] = result["name"]
+                OUT[tag + "_name"] = result["name"]
+    required = {
+        "thermal": [("TemperatureResult", ("maximum", "minimum", "average"))],
+        "structural": [
+            ("DirectionalDeformation", ("maximum", "average")),
+            ("EquivalentStress", ("maximum",)),
+            ("TotalDeformation", ("maximum",)),
+        ],
+    }
+    for prefix in ("thermal", "structural"):
+        if prefix not in seen_prefixes:
+            raise RuntimeError("required %s analysis missing after update" % (prefix,))
+        if OUT.get(prefix + "_analysis_state") != "Solved":
+            raise RuntimeError("%s analysis state after update is %r, expected Solved" % (
+                prefix, OUT.get(prefix + "_analysis_state")))
+        if OUT.get(prefix + "_solution_state") != "Solved":
+            raise RuntimeError("%s solution state after update is %r, expected Solved" % (
+                prefix, OUT.get(prefix + "_solution_state")))
+        for kind, fields in required[prefix]:
+            if kind not in seen_global[prefix]:
+                raise RuntimeError("required global result %s missing in %s after update" % (kind, prefix))
+            result = seen_global[prefix][kind]
+            if result.get("state") != "Solved":
+                raise RuntimeError("global result %s state after update is %r, expected Solved" % (
+                    kind, result.get("state")))
+            for field in fields:
+                value = clean(result.get(field, ""))
+                if not value or value.startswith("ERR"):
+                    raise RuntimeError("global result %s %s is empty or unreadable after update" % (kind, field))
+    for prefix, kind, result in probe_results:
+        if result.get("state") != "Solved":
+            raise RuntimeError("probe result %s state after update is %r, expected Solved" % (
+                kind, result.get("state")))
+        value = clean(result.get("maximum", ""))
+        if not value or value.startswith("ERR"):
+            raise RuntimeError("probe result %s maximum is empty or unreadable after update" % (kind,))
     try:
         OUT["temperature_unit"] = clean(ExtAPI.DataModel.CurrentUnitFromQuantityName("Temperature"))
     except Exception as exc:

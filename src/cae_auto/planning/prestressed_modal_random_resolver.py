@@ -5,9 +5,10 @@
         -> random_vibration (base PSD)
 
 The resolver reuses the verified narrow static-loads and modal-random mapping
-functions on filtered copies of the case, then verifies that both stages agree
-on the active body, fixed faces, element size and material properties.  It is
-pure: no solver launch and no file I/O.
+functions on filtered copies of the case, then checks that both stages resolve
+the same active body and fixed faces (element size is the same argument passed
+to both stages; material properties are read from the same single material).
+It is pure: no solver launch and no file I/O.
 """
 
 from __future__ import annotations
@@ -135,11 +136,30 @@ def build_prestressed_modal_random_setup_from_case(
         "modal_basis: 预应力模态，maximum_modes="
         f"{rv_setup.maximum_modes}；超过该阶数的模态未计算",
     )
-    assumptions = tuple(rv_resolved.assumptions) + extra_assumptions
+    # The standalone RV resolver states that static loads are rejected because
+    # a lone random-vibration step must not silently stack loads.  In this
+    # chain the static loads are explicit inputs of the static_structural step,
+    # so replace that wording instead of emitting both statements side by side.
+    rv_assumptions = tuple(
+        item for item in rv_resolved.assumptions if "静力/工作载荷被显式拒绝" not in item
+    )
+    chain_assumptions = (
+        "random_vibration_stage: 单组 random_vibration 不叠加额外静力/工作载荷；"
+        "本链的静力载荷由 static_structural 段显式给出并经 Modal 预应力传递",
+    )
+    assumptions = rv_assumptions + chain_assumptions + extra_assumptions
+    seen_audits: set[tuple[Any, ...]] = set()
+    audits: list[SelectionAudit] = []
+    for audit in tuple(static_resolved.audits) + tuple(rv_resolved.audits):
+        key = (audit.selector, audit.mode, audit.resolved_ids)
+        if key in seen_audits:
+            continue
+        seen_audits.add(key)
+        audits.append(audit)
     return ResolvedPrestressedModalRandomCase(
         setup=setup,
         active_body_ids=tuple(rv_resolved.active_body_ids),
-        audits=tuple(static_resolved.audits) + tuple(rv_resolved.audits),
+        audits=tuple(audits),
         assumptions=assumptions,
         workflow=tuple(
             {"id": step.id, "kind": step.kind, "depends_on": list(step.depends_on)}

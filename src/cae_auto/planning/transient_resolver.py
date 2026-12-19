@@ -33,6 +33,7 @@ from cae_auto.ansys.transient_structural import (
 from cae_auto.contract.models import CaseSpec
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
+    assert_active_bodies_not_suppressed,
     resolve_body_selector,
     resolve_face_selector,
 )
@@ -323,6 +324,11 @@ def build_transient_structural_setup_from_case(
                 "excitation.history.time_s 必须严格递增："
                 f"{previous.time_s!r} -> {current.time_s!r}"
             )
+    if history_points[-1].time_s > float(spec.end_time_s):
+        raise InvalidTransientHistory(
+            f"excitation.history 末点 time_s={history_points[-1].time_s!r} 超过 "
+            f"end_time_s={spec.end_time_s!r}；载荷历程超出求解时长的截断/外推语义未验证"
+        )
 
     active_bodies, body_audit = resolve_body_selector(
         case, material.target, inventory
@@ -332,6 +338,7 @@ def build_transient_structural_setup_from_case(
             f"当前只支持单个活动体；selector {material.target!r} 解析到 "
             f"{len(active_bodies)} 个实体 {active_bodies}"
         )
+    assert_active_bodies_not_suppressed(inventory, active_bodies, material.target)
     active_body_id = int(active_bodies[0])
 
     fixed_ids, fixed_audit = resolve_face_selector(
