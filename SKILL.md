@@ -38,6 +38,18 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 - 网格能力不含 Fluent 流体/共轭传热网格（`medium: fluid` 拒绝）；`MeshOptimization/TargetQuality` 已评估但暂缓、不在默认中；不自动识别热源/接触/螺栓孔、不做壳体/梁、不自动求解或自动评估数值收敛、未把网格回灌 `run-case`；
 - 真实用户 CAD/边界/材料未提供时没有最终产品结果。
 
+## 步骤 0：可选几何前处理（模型/STEP 到位后、盘点与求解之前；不进入 `run-case`）
+
+```powershell
+$env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"; $py = "$PWD\.venv\Scripts\python.exe"
+& $py -X utf8 -m cae_auto.cli optimize-geometry input.step `
+  --mode structural --config geom.yaml --output optimized.step
+```
+
+- 仅当需要时由独立命令调用；必须在模型到位后、`inventory` / 网格 / 求解之前完成。执行后把 `case.yaml` 的 `model.file` 指向优化后的 STEP。
+- 几何删除会改变 body/face ID；因此优化后要重新 `inventory` 并更新 case 选择器，再 `plan` / `run-case`。
+- 不依赖 ANSYS-SKILL `.venv` 中的新包，不会改动现有 OCP/VTK/PyANSYS 环境；详见 `docs/GEOMETRY_OPTIMIZATION.md`。
+
 ## 统一入口（优先使用）
 
 以下命令在 ANSYS-SKILL 仓库根目录执行。干净克隆若没有根 `.venv`，先创建并安装依赖（本机已有可跳过）：
@@ -52,6 +64,7 @@ $env:PYTHONUTF8='1'
 $env:PYTHONPATH="$PWD\src"
 $py = "$PWD\.venv\Scripts\python.exe"
 
+# 若执行了几何清理（步骤 0），先更新 case.yaml 的 model.file 并重新 inventory；再执行下面标准流程。
 # 1. 离线输入预检（不启动 ANSYS）
 & $py -X utf8 -m cae_auto.cli plan <case.yaml> [--inventory observed_inventory.json]
 
@@ -139,17 +152,6 @@ workflow:
 - 输入：`global_size_mm: auto` 或显式 mm；`auto` 或给出 `refinements` 时必须给 `inventory`（含 `model_sha256`；缺失或不匹配当前模型默认拒绝，旧盘点需显式 `allow_unverified_inventory: true` 才接受并标记未验证）；`raw_length_unit` 默认 `mm`；`refinements`: `target: body` + `body_indices`（0-based）或 `target: face` + `face_ids`，重叠/越界/未知 ID 启动前拒绝。宿主模板固定 `Static Structural` / `Steady-State Thermal`（网格规则适用于同类其他分析，但未在各分析系统自动生成/求解）。
 - **你的分析不包含 Fluent 流体网格**：稳态/瞬态热、结构/模态/PSD、导热垫/硅脂/灌封胶都在 Mechanical 固体域里。`medium: fluid` 显式报错；探测记录见 `docs/mesh_fluid_notes.md`。
 - 使用指南/证据/边界：`docs/MESHING.md`；报告 `reports/mesh_structural.md`、`reports/mesh_thermal_solid.md`；模板 `templates/mesh_structural_template.yaml`、`templates/mesh_thermal_solid_template.yaml`；真实参考件交付 `G:\能力\网格划分结果\`。
-
-## 可选几何前处理（不进入 `run-case`）
-
-```powershell
-& $py -X utf8 -m cae_auto.cli optimize-geometry input.step `
-  --mode structural --config geom.yaml --output optimized.step
-```
-
-- 仅当需要时由独立命令调用；`plan` / `run-case` / `optimize-geometry` 参数和行为保持不变；`inventory` 自 v0.5.0 起输出新增 `model_sha256` 字段（纯新增，其余行为不变）。
-- 几何删除会改变 body/face ID；应在优化后的 STEP 上重新 `inventory` 并更新 case 选择器，再运行 `run-case`。
-- 不依赖 ANSYS-SKILL `.venv` 中的新包，不会改动现有 OCP/VTK/PyANSYS 环境；详见 `docs/GEOMETRY_OPTIMIZATION.md`。
 
 ## 输入与文档
 

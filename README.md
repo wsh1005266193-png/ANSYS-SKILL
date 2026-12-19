@@ -56,13 +56,17 @@ $env:PYTHONUTF8='1'
 $env:PYTHONPATH="$PWD\src"
 $py = "$PWD\.venv\Scripts\python.exe"
 & $py -m pytest -q tests\unit        # 离线单测；部分测试依赖本机真实运行目录
+
+# 步骤 0（可选，模型/STEP 到位后先做）：结构几何清理；如执行，先把 case.yaml 的 model.file 指向优化后的 STEP
+& $py -X utf8 -m cae_auto.cli optimize-geometry input.step --mode structural --config geom.yaml --output optimized.step
+
+# 标准流程：离线预检 -> 真实几何盘点（导入 STEP 后拿 body/face ID）-> 求解
 & $py -X utf8 -m cae_auto.cli plan <case.yaml>
 & $py -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
 & $py -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
-# 可选：先用子技能 subskills/sim-geom-opt 做几何简化，再用优化后的 STEP 更新 case 并重新 inventory
-& $py -X utf8 -m cae_auto.cli optimize-geometry input.step --mode structural --config geom.yaml --output optimized.step
 
 # 仅划分网格（不求解）：结构 / 固体热；--all-levels 在单次 Workbench/Mechanical 会话内完成三档
+# 独立命令，不接入 run-case；需要先对当前模型 inventory
 & $py -X utf8 -m cae_auto.cli mesh-structural cases\mesh\structural_beam_refined\mesh_spec.yaml --run-id m01 --level medium
 & $py -X utf8 -m cae_auto.cli mesh-thermal cases\mesh\thermal_solid_beam\mesh_spec.yaml --run-id t01 --level medium
 

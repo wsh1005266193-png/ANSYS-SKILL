@@ -44,6 +44,9 @@
 $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
 $py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 README 的说明安装
 
+# 0.（可选，模型/STEP 到位后先做）结构几何清理：输出优化后的 STEP，并把 case.yaml 的 model.file 指向它
+# & $py -X utf8 -m cae_auto.cli optimize-geometry input.step --mode structural --config geom.yaml --output optimized.step
+
 & $py -X utf8 -m cae_auto.cli plan G:\<case>\case.yaml
 & $py -X utf8 -m cae_auto.cli inventory G:\<case>\case.yaml --run-id inv01 --run-root G:\ansys_work\cae_auto\cases
 # 用 inventory.json 的真实实体/面 ID 填写或修正 case.yaml 的 selection_rules
