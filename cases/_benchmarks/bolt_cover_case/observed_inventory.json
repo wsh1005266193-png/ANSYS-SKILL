@@ -1,0 +1,487 @@
+{
+  "active_units": {
+    "Force": "N",
+    "Length": "m",
+    "Stress": "Pa"
+  },
+  "bodies": [
+    {
+      "face_count": 10,
+      "faces": [
+        {
+          "area_raw": 400.0,
+          "centroid_raw": [
+            0.0,
+            20.0,
+            5.0
+          ],
+          "id": 39,
+          "surface_type": "GeoSurfacePlane"
+        },
+        {
+          "area_raw": 600.0,
+          "centroid_raw": [
+            30.000000000000004,
+            0.0,
+            5.0
+          ],
+          "id": 40,
+          "surface_type": "GeoSurfacePlane"
+        },
+        {
+          "area_raw": 2366.007434397936,
+          "centroid_raw": [
+            29.99999994206207,
+            19.99999999811383,
+            10.0
+          ],
+          "id": 41,
+          "surface_type": "GeoSurfacePlane"
+        },
+        {
+          "area_raw": 600.0,
+          "centroid_raw": [
+            30.000000000000004,
+            40.0,
+            5.0
+          ],
+          "id": 42,
+          "surface_type": "GeoSurfacePlane"
+        },
+        {
+          "area_raw": 2366.007434397936,
+          "centroid_raw": [
+            29.99999994206207,
+            19.99999999811383,
+            0.0
+          ],
+          "id": 43,
+          "surface_type": "GeoSurfacePlane"
+        },
+        {
+          "area_raw": 400.0,
+          "centroid_raw": [
+            60.0,
+            20.0,
+            5.0
+          ],
+          "id": 44,
+          "surface_type": "GeoSurfacePlane"
+        },
+        {
+          "area_raw": 103.50610160827637,
+          "axis_direction_raw": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "axis_point_raw": [
+            15.000000040453626,
+            15.000000040453626,
+            5.0000000000000036
+          ],
+          "centroid_raw": [
+            15.000000040453626,
+            15.000000040453626,
+            5.0000000000000036
+          ],
+          "id": 45,
+          "radius_raw": 1.65,
+          "surface_type": "GeoSurfaceCylinder"
+        },
+        {
+          "area_raw": 103.50612926483154,
+          "axis_direction_raw": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "axis_point_raw": [
+            45.00000000000003,
+            15.000000040452967,
+            5.0000000000000036
+          ],
+          "centroid_raw": [
+            45.00000000000003,
+            15.000000040452967,
+            5.0000000000000036
+          ],
+          "id": 46,
+          "radius_raw": 1.65,
+          "surface_type": "GeoSurfaceCylinder"
+        },
+        {
+          "area_raw": 103.50610446929932,
+          "axis_direction_raw": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "axis_point_raw": [
+            15.000000040453685,
+            24.999999999999996,
+            5.0
+          ],
+          "centroid_raw": [
+            15.000000040453685,
+            24.999999999999996,
+            5.0
+          ],
+          "id": 47,
+          "radius_raw": 1.65,
+          "surface_type": "GeoSurfaceCylinder"
+        },
+        {
+          "area_raw": 103.50613212585449,
+          "axis_direction_raw": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "axis_point_raw": [
+            45.0,
+            24.999999999999993,
+            5.000000000000001
+          ],
+          "centroid_raw": [
+            45.0,
+            24.999999999999993,
+            5.000000000000001
+          ],
+          "id": 48,
+          "radius_raw": 1.65,
+          "surface_type": "GeoSurfaceCylinder"
+        }
+      ],
+      "index": 0,
+      "mass": "0.18573158476968141 [kg]",
+      "name": "Open CASCADE STEP translator 7.8 1.1|Solid",
+      "suppressed": false,
+      "vertex_count": 16,
+      "vertices_raw": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          10.0
+        ],
+        [
+          0.0,
+          40.0,
+          10.0
+        ],
+        [
+          0.0,
+          40.0,
+          0.0
+        ],
+        [
+          60.0,
+          0.0,
+          0.0
+        ],
+        [
+          60.0,
+          0.0,
+          10.0
+        ],
+        [
+          60.0,
+          40.0,
+          10.0
+        ],
+        [
+          16.65,
+          15.0,
+          10.0
+        ],
+        [
+          46.65,
+          15.0,
+          10.0
+        ],
+        [
+          16.65,
+          25.0,
+          10.0
+        ],
+        [
+          46.65,
+          25.0,
+          10.0
+        ],
+        [
+          60.0,
+          40.0,
+          0.0
+        ],
+        [
+          16.65,
+          15.0,
+          0.0
+        ],
+        [
+          46.65,
+          15.0,
+          0.0
+        ],
+        [
+          16.65,
+          25.0,
+          0.0
+        ],
+        [
+          46.65,
+          25.0,
+          0.0
+        ]
+      ],
+      "volume_raw": 23660.07449295305
+    },
+    {
+      "face_count": 10,
+      "faces": [
+        {
+          "area_raw": 160.0,
+          "centroid_raw": [
+            0.0,
+            20.0,
+            12.0
+          ],
+          "id": 90,
+          "surface_type": "GeoSurfacePlane"
+        },
+        {
+          "area_raw": 240.0,
+          "centroid_raw": [
+            30.0,
+            0.0,
+            12.0
+          ],
+          "id": 91,
+          "surface_type": "GeoSurfacePlane"
+        },
+        {
+          "area_raw": 2336.7907499074936,
+          "centroid_raw": [
+            29.99999991659575,
+            20.000000004216016,
+            13.999999999999998
+          ],
+          "id": 92,
+          "surface_type": "GeoSurfacePlane"
+        },
+        {
+          "area_raw": 240.0,
+          "centroid_raw": [
+            30.0,
+            40.0,
+            12.0
+          ],
+          "id": 93,
+          "surface_type": "GeoSurfacePlane"
+        },
+        {
+          "area_raw": 2336.7907499074936,
+          "centroid_raw": [
+            29.99999991659575,
+            20.000000004216016,
+            9.999999999999998
+          ],
+          "id": 94,
+          "surface_type": "GeoSurfacePlane"
+        },
+        {
+          "area_raw": 160.0,
+          "centroid_raw": [
+            60.0,
+            20.0,
+            12.0
+          ],
+          "id": 95,
+          "surface_type": "GeoSurfacePlane"
+        },
+        {
+          "area_raw": 56.45786809921265,
+          "axis_direction_raw": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "axis_point_raw": [
+            14.999999867995243,
+            14.99999986799524,
+            12.000000000000002
+          ],
+          "centroid_raw": [
+            14.999999867995243,
+            14.99999986799524,
+            12.000000000000002
+          ],
+          "id": 96,
+          "radius_raw": 2.25,
+          "surface_type": "GeoSurfaceCylinder"
+        },
+        {
+          "area_raw": 56.457879304885864,
+          "axis_direction_raw": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "axis_point_raw": [
+            45.0,
+            14.999999867995305,
+            11.999999999999998
+          ],
+          "centroid_raw": [
+            45.0,
+            14.999999867995305,
+            11.999999999999998
+          ],
+          "id": 97,
+          "radius_raw": 2.25,
+          "surface_type": "GeoSurfaceCylinder"
+        },
+        {
+          "area_raw": 56.45786714553833,
+          "axis_direction_raw": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "axis_point_raw": [
+            14.999999867996634,
+            25.000000000000018,
+            12.000000000000005
+          ],
+          "centroid_raw": [
+            14.999999867996634,
+            25.000000000000018,
+            12.000000000000005
+          ],
+          "id": 98,
+          "radius_raw": 2.25,
+          "surface_type": "GeoSurfaceCylinder"
+        },
+        {
+          "area_raw": 56.45787858963013,
+          "axis_direction_raw": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "axis_point_raw": [
+            45.0,
+            25.000000000000007,
+            12.000000000000004
+          ],
+          "centroid_raw": [
+            45.0,
+            25.000000000000007,
+            12.000000000000004
+          ],
+          "id": 99,
+          "radius_raw": 2.25,
+          "surface_type": "GeoSurfaceCylinder"
+        }
+      ],
+      "index": 1,
+      "mass": "0.073375229042702064 [kg]",
+      "name": "Open CASCADE STEP translator 7.8 1.2|Solid",
+      "suppressed": false,
+      "vertex_count": 16,
+      "vertices_raw": [
+        [
+          0.0,
+          0.0,
+          10.0
+        ],
+        [
+          0.0,
+          0.0,
+          14.0
+        ],
+        [
+          0.0,
+          40.0,
+          14.0
+        ],
+        [
+          0.0,
+          40.0,
+          10.0
+        ],
+        [
+          60.0,
+          0.0,
+          10.0
+        ],
+        [
+          60.0,
+          0.0,
+          14.0
+        ],
+        [
+          60.0,
+          40.0,
+          14.0
+        ],
+        [
+          17.25,
+          15.0,
+          14.0
+        ],
+        [
+          47.25,
+          15.0,
+          14.0
+        ],
+        [
+          17.25,
+          25.0,
+          14.0
+        ],
+        [
+          47.25,
+          25.0,
+          14.0
+        ],
+        [
+          60.0,
+          40.0,
+          10.0
+        ],
+        [
+          17.25,
+          15.0,
+          10.0
+        ],
+        [
+          47.25,
+          15.0,
+          10.0
+        ],
+        [
+          17.25,
+          25.0,
+          10.0
+        ],
+        [
+          47.25,
+          25.0,
+          10.0
+        ]
+      ],
+      "volume_raw": 9347.16293537606
+    }
+  ],
+  "body_count": 2,
+  "model_sha256": "b54282087059c2f58a909ea3ed748d4b105ac7e4f3b5f6096b5d7cd966423b66",
+  "raw_coordinate_note": "vertices/centroids/areas/volume are raw geometry-interface numbers; infer CAD unit before mapping selectors",
+  "schema_version": "1.0"
+}

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +67,7 @@ from cae_auto.planning import (
     build_thermal_setup_from_case,
     plan_workflow,
 )
+from cae_auto.planning.bolts_resolver import build_bolt_connection_from_case
 from cae_auto.run_manifest import (
     atomic_write_json,
     begin_stage,
@@ -174,13 +175,12 @@ def preview_case(
                 blockers.append("inventory 不是 JSON 对象")
     if workflow_error is not None:
         blockers.append(f"workflow: {workflow_error}")
-    if case.bolts:
-        blockers.append("bolts.position_mm/axis -> hole/face stable mapping not integrated")
+    non_bolt_families = [f for f in families if f != "bolt_connections"]
     if case.workflow is None:
-        if len(families) > 1 and not (len(families) == 2 and families[0] in ("steady_thermal", "static") and "bolt_connections" in families):
-            if any(f.startswith("steady_thermal") for f in families) and "static" in families:
+        if len(non_bolt_families) > 1:
+            if any(f.startswith("steady_thermal") for f in non_bolt_families) and "static" in non_bolt_families:
                 blockers.append("thermal + static coupled prototype exists but is not exposed through the unified case DAG")
-            elif len([f for f in families if f != "bolt_connections"]) > 1:
+            else:
                 blockers.append("multi-physics analysis families are not one-shot composable yet")
         if case.thermal is not None and len(case.thermal.sources) != 1:
             blockers.append("steady_thermal resolver currently accepts exactly one heat source")
@@ -223,6 +223,11 @@ def preview_case(
     if case.topology_optimization is not None:
         required.append(case.topology_optimization.design_region)
         required += list(case.topology_optimization.exclude_regions)
+    for bolt in case.bolts:
+        if bolt.reference_body is not None:
+            required.append(bolt.reference_body)
+        if bolt.mobile_body is not None:
+            required.append(bolt.mobile_body)
     missing_rules = sorted(set(required) - rules)
     if missing_rules:
         blockers.append("missing selection_rules: " + ", ".join(missing_rules))
@@ -232,11 +237,26 @@ def preview_case(
         single_route = classify_case(case)
     except Exception as exc:  # plan should return rejection reason, not crash
         route_error = str(exc)
+    bolt_resolution_info: dict[str, Any] | None = None
+    if (
+        case.bolts
+        and route_error is None
+        and single_route == "static_loads"
+        and inventory_data is not None
+        and bundle.model_path.is_file()
+    ):
+        try:
+            base_resolved, bolt_resolved, _combined = _resolve_static_loads_for_case(
+                case, inventory_data, element_size_mm=element_size_mm
+            )
+        except Exception as exc:
+            blockers.append(f"bolts: {exc}")
+        else:
+            bolt_resolution_info = bolt_resolved.to_dict() if bolt_resolved is not None else None
     one_shot = bool(
         route_error is None
         and single_route is not None
         and not case.requested_metrics
-        and not case.bolts
         and not missing_rules
         and not blockers
         and bundle.model_path.is_file()
@@ -257,6 +277,7 @@ def preview_case(
         "route_error": route_error,
         "blockers": blockers,
         "workflow_plan": workflow_dict,
+        "bolt_resolution": bolt_resolution_info,
     }
 
 
@@ -281,10 +302,12 @@ class PipelineOutcome:
 
 def classify_case(case: CaseSpec) -> str:
     """Choose one verified route or reject mixed/unimplemented scopes explicitly."""
-    if case.bolts:
-        raise UnsupportedPipelineCase(
-            "螺栓连接已有显式面 ID 的原型，但 bolts 位置→孔面映射尚未接入统一流水线"
-        )
+    for bolt in case.bolts:
+        if bolt.connection != "beam":
+            raise UnsupportedPipelineCase(
+                f"螺栓 {bolt.id!r} 的 connection={bolt.connection!r} 尚未接入统一流水线；"
+                "当前仅支持 connection='beam' 的简化等效梁连接"
+            )
     if case.requested_metrics:
         raise UnsupportedPipelineCase(
             "requested_metrics 非空但当前没有 resolver 消费；请留空（workflow 请按步骤声明输出）"
@@ -364,7 +387,54 @@ def classify_case(case: CaseSpec) -> str:
         raise UnsupportedPipelineCase(
             f"{route} 单路由不能与其它分析族或顶层分析块叠加；未消费: {', '.join(extra)}"
         )
+    if case.bolts and route != "static_loads":
+        raise UnsupportedPipelineCase(
+            f"螺栓简化等效梁连接当前只支持单材料 static_loads 静态路由；"
+            f"收到路由 {route!r}，尚未支持该组合"
+        )
     return route
+
+
+def _resolve_static_loads_for_case(
+    case: CaseSpec,
+    inventory: dict[str, Any],
+    *,
+    element_size_mm: float,
+):
+    """Resolve static_loads, optionally adding simplified beam bolt connections."""
+
+    if not case.bolts:
+        base = build_static_loads_setup_from_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
+        return base, None, base.setup
+    base_case = case.model_copy(update={"bolts": []})
+    base = build_static_loads_setup_from_case(
+        base_case, inventory, element_size_mm=element_size_mm
+    )
+    bolt_resolved = build_bolt_connection_from_case(case, inventory)
+    bolt_bodies = {
+        hole.reference_body_index for hole in bolt_resolved.holes
+    } | {hole.mobile_body_index for hole in bolt_resolved.holes}
+    missing = sorted(bolt_bodies - set(base.active_body_ids))
+    if missing:
+        raise UnsupportedPipelineCase(
+            "螺栓连接的参考/移动实体索引 "
+            f"{missing} 不在 static_loads 的材料目标活动体 {list(base.active_body_ids)} 中；"
+            "请让 materials.target 同时覆盖腔体与盖板等被连接零件"
+        )
+    pairs = tuple(
+        (hole.reference_body_index, hole.mobile_body_index)
+        for hole in bolt_resolved.holes
+    )
+    combined = replace(
+        base.setup,
+        bolts=bolt_resolved.bolts,
+        bolt_materials=bolt_resolved.materials,
+        bolt_body_pairs=pairs,
+    )
+    combined.validate()
+    return base, bolt_resolved, combined
 
 
 # Mechanical Quantity strings look like "1.2E-02 [mm]" or "95.0 [Pa]"; bare
@@ -556,6 +626,17 @@ def _validate_route_evidence(route: str, raw: dict[str, Any]) -> str | None:
         return "results.json 为空或不是 JSON 对象"
     if str(raw.get("setup_complete")) != "1":
         return f"setup_complete={raw.get('setup_complete')!r} 不是 '1'"
+    if "bolts" in raw:
+        bolts = raw.get("bolts")
+        if not isinstance(bolts, list):
+            return f"bolts={type(bolts).__name__} 不是列表"
+        if raw.get("bolt_count") != len(bolts):
+            return (
+                f"bolt_count={raw.get('bolt_count')!r} 与 bolts 数量 {len(bolts)} 不一致"
+            )
+        for bolt in bolts:
+            if not isinstance(bolt, dict) or not bolt.get("bolt_id"):
+                return f"bolts 记录非法: {bolt!r}"
     if route in (ROUTE_PRESTRESSED_MODAL, ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION):
         prefixes = ("static", "modal")
         if route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION:
@@ -664,6 +745,10 @@ def _summarize_metrics(route: str, raw: dict[str, Any], after: dict[str, Any] | 
         for key in ("analysis_state", "solution_state"):
             if key in raw:
                 metrics[key] = raw.get(key)
+        if "bolts" in raw or "bolt_count" in raw:
+            metrics["bolt_count"] = raw.get(
+                "bolt_count", len(raw.get("bolts") or [])
+            )
         return metrics
     if route == "steady_thermal":
         metrics = {
@@ -950,14 +1035,26 @@ def _prepare_route(
         assumptions = tuple(resolved.assumptions)
         resolution = {"active_body_ids": list(resolved.active_body_ids), "audits": [a.to_dict() for a in resolved.audits]}
     elif route == "static_loads":
-        resolved = build_static_loads_setup_from_case(case, inventory, element_size_mm=element_size_mm)
+        resolved, bolt_resolved, setup_config = _resolve_static_loads_for_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
         setup, readback = (
-            render_mechanical_static_loads_setup(resolved.setup),
+            render_mechanical_static_loads_setup(setup_config),
             render_mechanical_static_readback(),
         )
         template = "Static Structural"
-        assumptions: tuple[str, ...] = ()
-        resolution = {"active_body_ids": list(resolved.active_body_ids), "audits": [a.to_dict() for a in resolved.audits]}
+        assumptions: tuple[str, ...] = (
+            tuple(bolt_resolved.assumptions) if bolt_resolved is not None else ()
+        )
+        resolution = {
+            "active_body_ids": list(resolved.active_body_ids),
+            "audits": [a.to_dict() for a in resolved.audits],
+            "bolts": bolt_resolved.to_dict() if bolt_resolved is not None else None,
+        }
+        if bolt_resolved is not None:
+            resolution["audits"] = [
+                a.to_dict() for a in (*resolved.audits, *bolt_resolved.audits)
+            ]
     elif route == "static_multimaterial":
         resolved = build_multimaterial_static_setup_from_case(
             case, inventory, element_size_mm=element_size_mm
@@ -1335,6 +1432,7 @@ def run_case(
         "mech_setup.py",
         "mech_readback.py",
         "mech_status.txt",
+        "bolt_materials.xml",
         "results.json",
         "results_after_update.json",
         "DONE",

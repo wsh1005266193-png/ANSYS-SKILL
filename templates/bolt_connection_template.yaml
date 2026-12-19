@@ -1,0 +1,71 @@
+# Simplified beam bolt connection template (v0.8.0)
+# Replace body IDs / face IDs / bolt coordinates with real values from inventory.
+# `plan` and `run-case` (single-material static_loads route) are the entry points.
+# The two parts are NOT bonded at their mating faces; each bolt is one circular
+# equivalent beam between a hole face on the reference body and a coaxial hole
+# face on the mobile body.  Default bolt material: 304 stainless steel
+# (E=193 GPa, nu=0.30, rho=7930 kg/m^3); change `material` or add
+# `material_properties` at any time.  See docs/BOLT_CONNECTIONS.md.
+schema_version: "1.0"
+case_id: bolt_connection_template
+title: "Cavity + cover simplified beam bolt connection template"
+model:
+  file: input/model.step
+  units: mm
+
+materials:
+  # Material target must cover BOTH connected bodies (here body ids 0 and 1).
+  - target: body:all
+    grade: AL-6061
+    properties:
+      youngs_modulus_Pa: 69000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+
+supports:
+  - type: fixed
+    target: face:F_fixed
+
+loads:
+  - type: force
+    target: face:F_load
+    vector_N: [0.0, 0.0, -1000.0]
+
+bolts:
+  - id: B1
+    # Point on the bolt axis in global coordinates (mm); any axial height works.
+    position_mm: [15.0, 15.0, 10.0]
+    axis: [0.0, 0.0, 1.0]
+    diameter_mm: 4.0
+    # effective_diameter_mm: 4.0          # optional: beam diameter override
+    connection: beam
+    reference_body: body:cavity
+    mobile_body: body:cover
+    scoping: direct
+    material: "304不锈钢"                  # default; aliases 304 / SUS304 / 304SS
+    # material_properties:                # optional custom material (SI)
+    #   youngs_modulus_Pa: 114000000000.0
+    #   poisson_ratio: 0.34
+    #   density_kg_m3: 4430.0
+    # Manual fallback when auto hole matching is ambiguous:
+    # reference_face_ids: [45]
+    # mobile_face_ids: [96]
+
+# Add one entry per bolt at each bolt location (distinct hole faces).
+# selection_rules below are placeholders; replace with real inventory IDs/names.
+selection_rules:
+  body:all:
+    mode: body_ids
+    ids: [0, 1]
+  body:cavity:
+    mode: body_ids
+    ids: [0]
+  body:cover:
+    mode: body_ids
+    ids: [1]
+  face:F_fixed:
+    mode: face_ids
+    ids: [1]
+  face:F_load:
+    mode: face_ids
+    ids: [2]

@@ -1,11 +1,11 @@
 ---
 name: ansys-automation
-description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含统一 run_case CLI（静力多载荷/多材料、稳态热含 k/cp、随机振动 PSD、SRS 响应谱、单向热-结构耦合；v0.7.0 新增 harmonic_response 谐响应、transient_structural 瞬态结构、static_fatigue 疲劳、static_topology_optimization 拓扑优化、thermal_static_chain 稳态热→静力链）、v0.7.0 声明式多任务块链 workflow（9 条已验证链：static→modal、static→modal→random_vibration、modal→random_vibration、modal→SRS、modal→harmonic、modal→transient、steady_thermal→static、static→fatigue、static→topology）、独立网格划分命令 mesh-structural 与 mesh-thermal（仅 Mechanical 固体导热；--all-levels 单会话三档；不做 Fluent 流体网格）、真实 Workbench/Mechanical 适配、RunManifest 证据、输入契约与离线 plan 预检，以及阶段 B 的环境/许可探测和冒烟基线。用于请求涉及 ANSYS/Mechanical/Workbench 自动化、网格划分、仿真基准、输入校验或输入模板的任务；预应力 SRS、预应力 harmonic/transient、热-结构下游动力学链、疲劳的 harmonic/transient/RV 上游、拓扑非 static 准则与 Design Validation 下游链、螺栓孔位自动映射与 Fluent 流体网格未接入。几何前处理见子技能 sim-geom-opt（subskills/sim-geom-opt/SKILL.md）；Fluent 可视化见子技能 ansys-fluent-visualization。
+description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含统一 run_case CLI（静力多载荷/多材料、稳态热含 k/cp、随机振动 PSD、SRS 响应谱、单向热-结构耦合、简化梁螺栓连接（静态，自动找孔/默认304不锈钢可改）；v0.7.0 新增 harmonic_response 谐响应、transient_structural 瞬态结构、static_fatigue 疲劳、static_topology_optimization 拓扑优化、thermal_static_chain 稳态热→静力链）、v0.7.0 声明式多任务块链 workflow（9 条已验证链：static→modal、static→modal→random_vibration、modal→random_vibration、modal→SRS、modal→harmonic、modal→transient、steady_thermal→static、static→fatigue、static→topology）、独立网格划分命令 mesh-structural 与 mesh-thermal（仅 Mechanical 固体导热；--all-levels 单会话三档；不做 Fluent 流体网格）、真实 Workbench/Mechanical 适配、RunManifest 证据、输入契约与离线 plan 预检，以及阶段 B 的环境/许可探测和冒烟基线。用于请求涉及 ANSYS/Mechanical/Workbench 自动化、网格划分、仿真基准、输入校验或输入模板的任务；预应力 SRS、预应力 harmonic/transient、热-结构下游动力学链、疲劳的 harmonic/transient/RV 上游、拓扑非 static 准则与 Design Validation 下游链、螺栓预紧/多材料动态链螺栓与 Fluent 流体网格未接入（单材料静力简化梁螺栓见 docs/BOLT_CONNECTIONS.md）。几何前处理见子技能 sim-geom-opt（subskills/sim-geom-opt/SKILL.md）；Fluent 可视化见子技能 ansys-fluent-visualization。
 ---
 
-# ANSYS Automation（2026-12-19 更新）
+# ANSYS Automation（2026-12-20 更新）
 
-当前发布版本：`0.7.1`（v0.7.0 特性 + 2026-12-19 三份审查合并修复；见 `VERSION` / `CHANGELOG.md` / `docs/AUDIT_REMEDIATION_2026-12-19.md`）。
+当前发布版本：`0.8.0`（v0.7.x 特性 + 2026-12-20 简化梁螺栓连接；见 `VERSION` / `CHANGELOG.md` / `docs/BOLT_CONNECTIONS.md` / `docs/AUDIT_REMEDIATION_2026-12-19.md`）。
 
 ## 当前定位与真实边界
 
@@ -16,7 +16,7 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 | `run_case` 路由/入口 | 当前验证范围 |
 |---|---|
 | `inventory` | STEP 导入后真实盘点 body/face ID、面积、质心、体积、质量、当前单位；v0.5.0 起输出新增 `model_sha256`（模型文件 SHA-256），供网格模块校验盘点是否为当前模型 |
-| `static_loads` | 单材料显式 E/ν/ρ；1 个 fixed；重力、任意多个 force、pressure；无 thermal/bolt/dynamic |
+| `static_loads` | 单材料显式 E/ν/ρ；1 个 fixed；重力、任意多个 force、pressure；可选 `bolts` 简化梁连接（v0.8.0：`connection=beam`，自动找孔/抑制面绑定，默认 304 不锈钢可改；单材料静力内有效）；无 thermal/dynamic |
 | `static_multimaterial` | ≥2 材料 MatML 导入独立赋给 body；1 个 fixed、1 个 force；无 gravity/pressure |
 | `steady_thermal` | 恰好 1 个热源（体发热或面热流）、1 个 fixed 温度端；无对流时其余面绝热；支持模型默认材料显式 opt-in 或显式 `k/cp` 原地覆盖 |
 | `random_vibration` | 单材料、单活动体、单 fixed、正 X/Y/Z 基础 PSD；默认模板 1% 阻尼、6 阶；`damping_ratio` 非空会拒绝 |
@@ -31,11 +31,11 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 
 **明确未完成/一律拒绝（不静默忽略）**：
 - v0.6.0 基线链为 `static_structural → modal → random_vibration`；v0.7.0 已将 workflow 扩展到 9 条线性链（见下文“v0.7.0 新增单组与组合链”与 `docs/WORKFLOW_CHAINS.md`）。`static→modal→SRS`、预应力 harmonic/transient、带机械载荷/重力的热-结构下游动力学链、热+PSD、静力+PSD、随机+冲击、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、并行/分支 DAG 等仍未接入；
-- 螺栓位置→孔/接触面自动映射；`mechanical_bolts.py` 仅有显式 face ID 梁等效原型；
+- 螺栓：单材料 `static_loads` 的简化梁连接已接入（v0.8.0，默认 304 不锈钢可改，自动找孔/手工面兜底，抑制两零件间自动接触）；多材料/动态链/预紧/螺纹接触/摩擦滑移未接入；
 - 多材料热/动态、体发热与热-结构耦合组合、时程冲击/冲击 PSD；
 - 疲劳仅接入 static 上游的 StressLife（v0.7.0）；断裂/塑性、疲劳的 harmonic/transient/RV 上游等未接入；
 - `requested_metrics` 非空当前所有 route 都拒绝；
-- 网格能力不含 Fluent 流体/共轭传热网格（`medium: fluid` 拒绝）；`MeshOptimization/TargetQuality` 已评估但暂缓、不在默认中；不自动识别热源/接触/螺栓孔、不做壳体/梁、不自动求解或自动评估数值收敛、未把网格回灌 `run-case`；
+- 网格能力不含 Fluent 流体/共轭传热网格（`medium: fluid` 拒绝）；`MeshOptimization/TargetQuality` 已评估但暂缓、不在默认中；网格模块本身不自动识别热源/接触/螺栓孔（螺栓孔识别属于 static_loads 简化梁连接）、不做壳体/梁、不自动求解或自动评估数值收敛、未把网格回灌 `run-case`；
 - 真实用户 CAD/边界/材料未提供时没有最终产品结果。
 
 ## 步骤 0：可选几何前处理（模型/STEP 到位后、盘点与求解之前；不进入 `run-case`）
@@ -96,6 +96,16 @@ $py = "$PWD\.venv\Scripts\python.exe"
 - case/inventory 在求解前冻结字节；运行后快照与 manifest 哈希绑定的是冻结输入；若源文件在运行中被改动，`pipeline_resolution.json` 记录 `input_source_changed_during_run`。
 - `plan`/`preview` 的 `one_shot_supported` 要求 `blockers==[]`；workflow 计划额外拒绝显式阻尼、负方向、零 PSD、非正压力、未应用材料附加字段；preview 会调用 workflow resolver 暴露活动体/面归属错误。
 - `SolverLease` 带 owner token、释放时核对、可回收同主机已退出 PID 的陈旧锁；`run-case` 的等锁与求解共享同一个 `timeout_s` 总预算。
+
+## 简化梁螺栓连接（v0.8.0，`static_loads` + `bolts[].connection=beam`）
+
+用于电源腔体+盖板这类连接：每颗螺钉一根圆截面等效梁连接参考/移动零件的同轴孔圆柱面；两零件贴合面**不绑定**，自动生成的 ContactRegion 会被抑制；梁传递相对力/变形，避免整个面 Bonded 导致整体过刚。
+
+- 输入：`bolts[]` 给 `position_mm/axis/diameter_mm`、`connection: beam`、`reference_body`/`mobile_body`；`materials.target` 需同时覆盖两个 body；可选 `effective_diameter_mm`/`scoping: direct|remote_deformable`；自动找孔失败/歧义时可加 `reference_face_ids`/`mobile_face_ids` 手工兜底。
+- 螺钉材料默认 **304 不锈钢**（E=193 GPa, ν=0.30, ρ=7930 kg/m³，导入为 `BOLT_304_STAINLESS`）；可随时改 `material`（304 别名/模型中已有 ASCII 材料名）或同时给 `material` + `material_properties` 自定义（导入为 `BOLT_MAT_nn`）。
+- `inventory` 新增圆柱面 `surface_type`/`radius_raw`/`axis_point_raw`/`axis_direction_raw`；自动找孔容差：位置 0.5 mm、轴线 3°、孔径 0.55–1.45×名义半径；找不到/多个候选/重复选同一孔面均明确报错。
+- 模板 `templates/bolt_connection_template.yaml`；使用指南/真机基准/边界见 `docs/BOLT_CONNECTIONS.md`（夹具 4×梁螺栓 304 最大位移 `1.7110e-5 m`，面 Bonded 基线仅 `1.1785e-7 m`，约 145 倍过刚）。
+- 范围：仅单材料 `static_loads` 静态；不含预紧 `preload_N`、螺纹接触/摩擦/滑移、非线性、多材料或 workflow/动态链中的螺栓。
 
 ## 多任务块链（workflow）—— v0.6.0 基线链
 
@@ -158,7 +168,9 @@ workflow:
 - 模板：`templates/user_case_full_template.yaml`（全域字段参考，非一键可跑组合）
 - 多任务块链：`docs/WORKFLOW_CHAINS.md`、`templates/prestressed_modal_rv_case.yaml`、`templates/harmonic_response_template.yaml`、`templates/transient_structural_template.yaml`、`templates/static_fatigue_template.yaml`、`templates/static_topology_optimization_template.yaml`、`templates/thermal_static_chain_template.yaml`
 - 输入指南：`docs/USER_INPUT_GUIDE.md`
+- 简化梁螺栓连接：`docs/BOLT_CONNECTIONS.md`、`templates/bolt_connection_template.yaml`、`cases/_benchmarks/bolt_cover_case/`
 - 可选几何前处理接口：`docs/GEOMETRY_OPTIMIZATION.md`
+- 简化梁螺栓连接：`docs/BOLT_CONNECTIONS.md`、`templates/bolt_connection_template.yaml`
 - 网格能力：`docs/MESHING.md`、`docs/mesh_fluid_notes.md`、`templates/mesh_*.yaml`、`cases/mesh/`、`reports/mesh_*.md`
 - 总体方案/变更记录：`docs/ANSYS_AUTO_SIMULATION_PLAN.md`
 - 统一流水线验证与限制：`reports/G5_unified_pipeline.md`
@@ -170,7 +182,7 @@ workflow:
 | 路径 | 作用 |
 |---|---|
 | `src/cae_auto/contract/` | Pydantic 输入契约、严格单位/范围校验、YAML 重复键拒绝 |
-| `src/cae_auto/planning/` | 各分析族契约→求解配置解析；显式拒绝未实现组合；`plan` 预检 |
+| `src/cae_auto/planning/` | 各分析族契约→求解配置解析；显式拒绝未实现组合；`plan` 预检；`bolts_resolver.py` 简化梁螺栓孔面匹配/默认304材料 |
 | `src/cae_auto/ansys/` | 共享 Workbench 批处理/互斥锁、静力/多材料/热/PSD/SRS/耦合生成器与回读、RST 读取 |
 | `src/cae_auto/pipeline.py`, `cli.py` | 统一路由、RunManifest、指标摘要、`plan/inventory/run-case` CLI；`cli.py` 另含可选 `optimize-geometry` 分支（延迟导入） |
 | `src/cae_auto/planning/workflow.py` | `workflow` 链的图校验/拓扑排序与路由分派（v0.7.0 已接入 9 条线性链，清单见 `docs/WORKFLOW_CHAINS.md`；路由常量以代码为准） |

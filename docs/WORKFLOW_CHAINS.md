@@ -46,7 +46,7 @@ workflow:
 - `id`：字母开头，字母/数字/下划线/连字符，最长 32，链内唯一。
 - `kind`：契约 `WorkflowStep.kind`（`contract/models.py`）允许 9 种：`static_structural`、`steady_thermal`、`modal`、`random_vibration`、`response_spectrum_srs`、`harmonic_response`、`transient_structural`、`fatigue`、`topology_optimization`。是否可路由取决于 `workflow` kinds 是否在上表/规划白名单中；未列出的组合由 `plan` 显式拒绝。
 - `depends_on`：仅接受严格线性依赖（每步必须且只能依赖紧邻前一步，首步无依赖）。并行分支/跳过中间步骤会由 `plan` 显式拒绝。
-- 顶层输入必须与链完全匹配：**未编排**的顶层物理段会被拒绝，**已编排步骤缺少**对应顶层输入同样会被拒绝（例如 `modal`/`steady_thermal` 步骤分别需要顶层分析块/`thermal`）；`bolts`、`requested_metrics`、`coupling` 在全部 workflow 模式下显式拒绝（热-结构用 `steady_thermal → static_structural` 步骤表达，不再用 `coupling`）。
+- 顶层输入必须与链完全匹配：**未编排**的顶层物理段会被拒绝，**已编排步骤缺少**对应顶层输入同样会被拒绝（例如 `modal`/`steady_thermal` 步骤分别需要顶层分析块/`thermal`）；`bolts`、`requested_metrics`、`coupling` 在全部 workflow 模式下显式拒绝（`bolts` 的简化梁连接只走单材料 `static_loads`，见 `docs/BOLT_CONNECTIONS.md`）（热-结构用 `steady_thermal → static_structural` 步骤表达，不再用 `coupling`）。
 - 基线段 `static_structural` 需要 `loads`（仅 force/pressure，pressure 必须为正）或 `gravity` 至少一项；`moment` 拒绝；多材料/材料未给显式 `properties`（E/ν/ρ）拒绝。
 - 新的单组契约字段（`harmonic_response`、`transient_structural`、`fatigue`、`topology_optimization`）仍是严格模型，未知字段/重复键报错；每个字段的取值约束由契约校验，scope 约束由对应 resolver 校验。
 

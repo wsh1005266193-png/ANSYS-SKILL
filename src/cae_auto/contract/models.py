@@ -201,12 +201,38 @@ class FixedSupport(StrictModel):
     target: Selector
 
 
+class BoltMaterialProperties(StrictModel):
+    """Optional explicit linear-elastic properties for a bolt material preset."""
+
+    youngs_modulus_Pa: PositiveFinite
+    poisson_ratio: float = Field(gt=-1, lt=0.5, allow_inf_nan=False)
+    density_kg_m3: PositiveFinite
+
+
 class BoltSpec(StrictModel):
+    """Bolt/connection input.
+
+    ``connection='beam'`` selects the simplified equivalent beam connector
+    (v0.8.0): one circular beam connects the reference and mobile parts at the
+    bolt position; the two parts are not bonded at their mating faces.
+    """
+
     id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_\-]{0,31}$")
     position_mm: Vec3
     axis: Vec3 = (0.0, 0.0, 1.0)
     diameter_mm: PositiveFinite | None = None
+    effective_diameter_mm: PositiveFinite | None = None
     grade: str | None = Field(default=None, min_length=1, max_length=40)
+    # Default bolt material: 304 stainless steel.  Any other name is accepted:
+    # with ``material_properties`` the tool imports it into Engineering Data,
+    # without them it must name an existing model material (ASCII).
+    material: str = Field(default="304不锈钢", min_length=1, max_length=64)
+    material_properties: BoltMaterialProperties | None = None
+    reference_body: Selector | None = None
+    mobile_body: Selector | None = None
+    reference_face_ids: list[int] | None = Field(default=None, min_length=1, max_length=1)
+    mobile_face_ids: list[int] | None = Field(default=None, min_length=1, max_length=1)
+    scoping: Literal["direct", "remote_deformable"] = "direct"
     preload_N: NonNegativeFinite | None = None
     connection: Literal["bonded_equivalent", "beam", "rigid_spider"] = "bonded_equivalent"
 
@@ -217,9 +243,46 @@ class BoltSpec(StrictModel):
 
     @model_validator(mode="after")
     def validate_beam_requirements(self) -> "BoltSpec":
+        face_override_fields = (
+            self.reference_face_ids is not None or self.mobile_face_ids is not None
+        )
+        if face_override_fields and (
+            self.reference_face_ids is None or self.mobile_face_ids is None
+        ):
+            raise ValueError(
+                "reference_face_ids 与 mobile_face_ids 必须同时给出（手工指定孔面兜底）"
+            )
+        for label, ids in (
+            ("reference_face_ids", self.reference_face_ids),
+            ("mobile_face_ids", self.mobile_face_ids),
+        ):
+            if ids is not None and any(
+                isinstance(item, bool) or not isinstance(item, int) or item <= 0
+                for item in ids
+            ):
+                raise ValueError(f"{label} 必须是正整数列表")
         if self.connection == "beam":
-            if self.diameter_mm is None or self.grade is None:
-                raise ValueError("connection=beam 时必须给 diameter_mm 与 grade")
+            if self.diameter_mm is None and self.effective_diameter_mm is None:
+                raise ValueError(
+                    "connection=beam 时必须给 diameter_mm 或 effective_diameter_mm"
+                )
+            if self.reference_body is None or self.mobile_body is None:
+                raise ValueError(
+                    "connection=beam 时必须给 reference_body 与 mobile_body 选择器"
+                )
+        elif (
+            self.reference_body is not None
+            or self.mobile_body is not None
+            or self.effective_diameter_mm is not None
+            or self.material_properties is not None
+            or self.reference_face_ids is not None
+            or self.mobile_face_ids is not None
+            or self.scoping != "direct"
+        ):
+            raise ValueError(
+                "reference_body/mobile_body/effective_diameter_mm/material_properties/scoping "
+                "只适用于 connection=beam"
+            )
         if self.preload_N is not None and self.connection != "beam":
             raise ValueError("preload_N 只允许用于 connection=beam 的线性等效梁连接")
         return self

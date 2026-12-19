@@ -1,4 +1,4 @@
-# 用户输入与统一流水线交接说明（v0.7.0）
+# 用户输入与统一流水线交接说明（v0.8.0）
 
 ## 当前可以一键运行的范围
 
@@ -6,7 +6,7 @@
 
 | 输入组合 | 路由 | 依赖/边界 |
 |---|---|---|
-| 单材料 + force/gravity/pressure | `static_loads` | 单 fixed；无 thermal/bolt/PSD/shock |
+| 单材料 + force/gravity/pressure（可选 `bolts` 简化梁） | `static_loads` | 单 fixed；无 thermal/PSD/shock；可选 `connection=beam` 简化螺栓（v0.8.0：参考/移动零件 + 同轴孔面；默认 304 不锈钢可改；详见 `docs/BOLT_CONNECTIONS.md`） |
 | 多材料 + 单个 force + 单 fixed | `static_multimaterial` | MatML 导入；无 gravity/pressure |
 | thermal 一个热源 + 单 fixed 温度端 | `steady_thermal` | 默认材料需 `--allow-model-default-material`，或显式 k/cp 覆盖 |
 | random_vibration + 单材料 + 单 fixed | `random_vibration` | 正 X/Y/Z PSD；默认 1% 阻尼、6 阶；`damping_ratio` 非空拒绝 |
@@ -20,7 +20,7 @@
 
 **多任务块链（v0.6.0 引入，v0.6.1 校验加固，v0.7.0 扩展为 9 条）**：`workflow` 字段声明；完整白名单：`static_structural→modal`、`static_structural→modal→random_vibration`、`modal→random_vibration`、`modal→response_spectrum_srs`、`modal→harmonic_response`、`modal→transient_structural`、`steady_thermal→static_structural`、`static_structural→fatigue`、`static_structural→topology_optimization`。v0.6.0 基线链 `static_structural → modal → random_vibration` 的缺省假设：模态 6 阶、模板默认阻尼 1%、PSD 4×→1× 线性度标定、网格 2.0 mm 可经 CLI 改且 v0.6.1 起强制生效并回读。详细语法、物理语义、扩展方式见 `docs/WORKFLOW_CHAINS.md`；模板索引见下文与 `templates/`。
 
-**不能自动一次运行（`classify_case`/resolver 显式拒绝，`plan` 列出 blockers）**：未列出的组合，如 `static→modal→SRS`、预应力 harmonic/transient、热-结构的下游动力学链、热+PSD、静力+PSD、随机+冲击、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、螺栓孔位映射、多材料动态、接触/非线性、并行/分支 DAG 等。
+**不能自动一次运行（`classify_case`/resolver 显式拒绝，`plan` 列出 blockers）**：未列出的组合，如 `static→modal→SRS`、预应力 harmonic/transient、热-结构的下游动力学链、热+PSD、静力+PSD、随机+冲击、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、螺栓预紧/多材料或动态链中的螺栓连接、多材料动态、接触/非线性、并行/分支 DAG 等。
 
 **v0.6.1 输入/结果校验**：
 
@@ -28,6 +28,16 @@
 - `run-case` 只有在 `readback_status=="OK"`、所有阶段/指标为 `Solved`、数值指标有限且（按单位换算后）非空时才返回 `succeeded`；否则返回 `failed` 并在 `error` 中说明。指标解析支持 mm/m、Pa/kPa/MPa、N/kN、C/K 等单位换算。
 - 所有求解模板在 `GenerateMesh` 后会回读实际 `ElementSize` 与 `UseAdaptiveSizing=False`；不匹配/读取失败会让 setup 失败。`results.json` 的 `mesh_element_size_mm` 是实际回读值（请求值见 `mesh_element_size_requested_mm`）。
 - `config/defaults.yaml` 是已实现默认值的参考表（不被 pipeline 加载）；实际默认值以结果 assumptions 为准。
+
+## 简化梁螺栓连接（v0.8.0）
+
+- 适用：电源腔体+盖板等两零件用螺钉连接的静力装配；仅 `static_loads`（单材料）路由。`bolts[].connection` 当前仅支持 `beam`。
+- 建模：每颗螺钉为一根圆截面等效梁，连接 `reference_body`(如腔体) 与 `mobile_body`(如盖板) 的同轴孔圆柱面；两零件贴合面不绑定，自动生成的 `ContactRegion` 会被抑制（只传递相对力/变形，避免面绑定过刚）。
+- 默认螺钉材料：**304 不锈钢**（E=193 GPa, ν=0.30, ρ=7930 kg/m³，模型材料名 `BOLT_304_STAINLESS`）。修改方式：① 写 `material: "304"` 等别名；② `material: 任意名称` + `material_properties: {youngs_modulus_Pa, poisson_ratio, density_kg_m3}`（导入为 `BOLT_MAT_nn`）；③ `material` 写模型中已有 ASCII 材料名且不给 properties。
+- 必要输入：`position_mm`、`axis`、`diameter_mm`（或 `effective_diameter_mm`）、`connection: beam`、`reference_body`、`mobile_body`；`materials[].target` 必须同时覆盖这两个 body（例如规则 `body:all` 解析到 `[0,1]`）。
+- 自动找孔：需要先用当前版本 `inventory` 重新盘点（输出圆柱面 `surface_type/radius_raw/axis_point_raw/axis_direction_raw`）；默认位置容差 0.5 mm、轴线 3°、孔径 0.55–1.45×名义半径；0 个/多个候选都会报出候选原因，不猜孔。手工兜底：`reference_face_ids: [id]` + `mobile_face_ids: [id]`（每侧 1 个面，必须属于对应 body）。
+- 模板：`templates/bolt_connection_template.yaml`；完整说明/真机基准/边界：`docs/BOLT_CONNECTIONS.md`。夹具示例：`cases/_benchmarks/bolt_cover_case/case.yaml`。
+- 不支持：`preload_N` 预紧、螺纹接触/摩擦/滑移、多材料或 workflow/动态链中的螺栓（会明确拒绝）。
 
 ## 建议用户交付的最小输入包
 
@@ -64,7 +74,7 @@ $py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 READM
 ## v0.7.0 新增单组与组合链输入
 
 - 单组/链顶层字段：`harmonic_response`（`method: msup`；单个 force/pressure 激励；线性频率区间 `start_Hz`/`end_Hz`/`points` + 显式 `damping_ratio`；pressure 仅 `phase_deg=0`，force 沿 +Y）、`transient_structural`（显式 `method: msup` + `damping_ratio`、`end_time_s`/`time_step_s`、force/pressure 时间历程 `history` ≥2 点且从 `time_s=0` 起严格递增；`direct` 被 v252 只读 `SolutionMethod` 阻塞并拒绝）、`fatigue`（StressLife、用户 S-N 曲线 ≥2 点、loading_type 仅 fully_reversed/zero_based/ratio〔history 被 static 上游拒绝〕、stress_component/scale_factor、可选 infinite_life_cycles）、`topology_optimization`（TopologyDensity、design_region、exclude_regions、`volume_fraction_percent` 或 `mass_fraction_percent` 二选一、`member_size_min_mm/max_mm`、`max_iterations`；真机仅验证 `minimize_compliance` + `volume_fraction_percent`）。
-- workflow 链（plan 白名单，9 条）：`static_structural→modal`、`static_structural→modal→random_vibration`、`modal→random_vibration`、`modal→response_spectrum_srs`、`modal→harmonic_response`、`modal→transient_structural`、`steady_thermal→static_structural`、`static_structural→fatigue`、`static_structural→topology_optimization`。全部为线性依赖（每步只依赖紧邻前一步，首步无依赖），并行/分支 DAG 被拒绝；top-level 输入必须与链完全匹配（未编排字段与缺输入都会拒绝），`bolts`/`requested_metrics`/`coupling` 在全部 workflow 模式下显式拒绝。
+- workflow 链（plan 白名单，9 条）：`static_structural→modal`、`static_structural→modal→random_vibration`、`modal→random_vibration`、`modal→response_spectrum_srs`、`modal→harmonic_response`、`modal→transient_structural`、`steady_thermal→static_structural`、`static_structural→fatigue`、`static_structural→topology_optimization`。全部为线性依赖（每步只依赖紧邻前一步，首步无依赖），并行/分支 DAG 被拒绝；top-level 输入必须与链完全匹配（未编排字段与缺输入都会拒绝），`bolts`/`requested_metrics`/`coupling` 在全部 workflow 模式下显式拒绝（简化梁螺栓只走单材料 `static_loads`，不进 workflow）。
 - 范围限制：harmonic 仅 `msup`（`full` 未接入）、pressure 仅 `phase_deg=0`、force 默认 +Y；transient 仅 `msup`（`direct` 被 v252 只读 SolutionMethod 阻塞）；fatigue 当前只接 static 上游（harmonic/transient/RV 上游未接入，`exposure_duration_s`/`frequency_selection`/`spectral_method` 仅振动疲劳使用、static 上游给即拒绝）；topology 仅 static 上游 + `minimize_compliance`/volume fraction 已真机验证，`minimize_mass`/`minimize_volume` 与 `mass_fraction_percent` 仅 API 映射未真机验证，`smoothing`/`export_stl` WARN-only；thermal 链仅 `steady_thermal→static_structural`；未列出的组合被 `plan`/resolver 显式拒绝。详见 `CHANGELOG.md` `[0.7.0]`。
 
 ### 模板索引
@@ -77,6 +87,7 @@ $py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 READM
 | `templates/static_fatigue_template.yaml` | `static_structural → fatigue` | 用户 S-N 曲线；loading_type 仅 fully_reversed/zero_based/ratio |
 | `templates/static_topology_optimization_template.yaml` | `static_structural → topology_optimization` | 真机验证目标 `minimize_compliance` + `volume_fraction_percent`；smoothing/export_stl WARN-only |
 | `templates/thermal_static_chain_template.yaml` | `steady_thermal → static_structural` | 统一材料卡 E/ν/ρ/k/cp；1 热源 + `ambient_C` + 机械载荷；单一 fixed 同面定温/固定 |
+| `templates/bolt_connection_template.yaml` | `static_loads` + `bolts[].connection=beam` | v0.8.0 简化梁螺栓连接（自动找孔/默认 304 不锈钢可改/抑制面绑定接触） |
 | `templates/prestressed_modal_rv_case.yaml` | `static_structural → modal → random_vibration` | v0.6.0 基线链模板 |
 | `templates/mesh_structural_template.yaml`、`templates/mesh_thermal_solid_template.yaml` | `mesh-structural` / `mesh-thermal` | 独立网格 spec（非 CaseSpec） |
 

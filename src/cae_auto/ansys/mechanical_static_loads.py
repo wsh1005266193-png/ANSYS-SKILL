@@ -32,6 +32,8 @@ import math
 import re
 from dataclasses import dataclass
 
+from .materials_import import LinearElasticMaterial, build_matml_library
+from .mechanical_bolts import BeamBoltEquivalent
 from .mechanical_static import SingleMaterialOverride
 
 _STANDARD_GRAVITY_M_S2 = 9.80665
@@ -107,6 +109,9 @@ class MechanicalStaticLoadsSetup:
     suppress_inactive_bodies: bool = True
     result_prefix: str = "static_loads"
     material: SingleMaterialOverride | None = None
+    bolts: tuple[BeamBoltEquivalent, ...] = ()
+    bolt_materials: tuple[LinearElasticMaterial, ...] = ()
+    bolt_body_pairs: tuple[tuple[int, int], ...] = ()
 
     def validate(self) -> None:
         if not self.active_body_indices or any(
@@ -134,6 +139,43 @@ class MechanicalStaticLoadsSetup:
             pressure.validate()
         if self.material is not None:
             self.material.validate()
+        if not isinstance(self.bolts, tuple):
+            raise ValueError("bolts 必须是 BeamBoltEquivalent 元组")
+        bolt_ids: list[str] = []
+        for bolt in self.bolts:
+            if not isinstance(bolt, BeamBoltEquivalent):
+                raise ValueError("bolts 元素必须是 BeamBoltEquivalent")
+            bolt.validate()
+            bolt_ids.append(bolt.bolt_id)
+        if len(set(bolt_ids)) != len(bolt_ids):
+            raise ValueError("bolts 的 bolt_id 不能重复")
+        if not isinstance(self.bolt_materials, tuple):
+            raise ValueError("bolt_materials 必须是 LinearElasticMaterial 元组")
+        material_names: list[str] = []
+        for bolt_material in self.bolt_materials:
+            if not isinstance(bolt_material, LinearElasticMaterial):
+                raise ValueError("bolt_materials 元素必须是 LinearElasticMaterial")
+            bolt_material.validate()
+            material_names.append(bolt_material.name)
+        if len(set(material_names)) != len(material_names):
+            raise ValueError("bolt_materials 的名称不能重复")
+        if not isinstance(self.bolt_body_pairs, tuple):
+            raise ValueError("bolt_body_pairs 必须是 (reference_body, mobile_body) 元组")
+        if self.bolts and len(self.bolt_body_pairs) != len(self.bolts):
+            raise ValueError(
+                f"bolt_body_pairs 长度 {len(self.bolt_body_pairs)} 必须与 bolts 数 {len(self.bolts)} 一致"
+            )
+        if self.bolt_body_pairs and not self.bolts:
+            raise ValueError("bolt_body_pairs 非空时必须同时给 bolts")
+        for pair in self.bolt_body_pairs:
+            if (
+                not isinstance(pair, tuple)
+                or len(pair) != 2
+                or any(isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in pair)
+            ):
+                raise ValueError(f"bolt_body_pairs 每项必须是非负整数二元组: {pair!r}")
+            if pair[0] == pair[1]:
+                raise ValueError(f"bolt_body_pairs 的参考/移动实体不能相同: {pair!r}")
 
 
 def _finite_number(value: object) -> bool:
@@ -227,6 +269,10 @@ GRAVITY_ENABLED = @GRAVITY_ENABLED@
 GRAVITY_ACCEL_VECTOR_M_S2 = @GRAVITY_ACCEL_VECTOR_M_S2@
 FORCE_LOADS = @FORCE_LOADS@
 PRESSURE_LOADS = @PRESSURE_LOADS@
+BOLT_COUNT = @BOLT_COUNT@
+BOLTS_JSON = @BOLTS_JSON@
+BOLTS = json.loads(BOLTS_JSON)
+BOLT_MATERIALS_XML = @BOLT_MATERIALS_XML@
 
 STATUS_PATH = os.path.join(RD, "mech_status.txt")
 RESULT_PATH = os.path.join(RD, "results.json")
@@ -508,6 +554,224 @@ def apply_pressure_loads(analysis, selection_enum):
     return records
 
 
+def object_type_name(obj):
+    try:
+        return to_text(obj.GetType().Name).strip()
+    except Exception:
+        return ""
+
+
+def selection_ids(sel):
+    try:
+        return [int(x) for x in list(sel.Ids)]
+    except Exception as exc:
+        return "ERR " + repr(exc)[:120]
+
+
+def body_display_name(body):
+    try:
+        return to_text(body.Name).strip()
+    except Exception as exc:
+        return ""
+
+
+def import_bolt_materials(model):
+    if not BOLT_MATERIALS_XML:
+        return {"imported": False, "needed_materials": [], "materials_present": []}
+    xml_path = os.path.join(RD, "bolt_materials.xml")
+    write_text(xml_path, BOLT_MATERIALS_XML)
+    import_return = model.Materials.Import(xml_path)
+    try:
+        model.Materials.RefreshMaterials()
+    except Exception:
+        pass
+    present = [
+        to_text(m.Name).strip()
+        for m in list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+    ]
+    needed = []
+    for item in BOLTS:
+        name = item.get("material")
+        if name and name not in needed:
+            needed.append(name)
+    missing = [name for name in needed if name not in present]
+    if missing:
+        raise RuntimeError(
+            "bolt material missing after import: %r (present=%r)" % (missing, present)
+        )
+    return {
+        "imported": True,
+        "import_return": to_text(import_return)[:300],
+        "needed_materials": needed,
+        "materials_present": present,
+    }
+
+
+def suppress_bolt_interface_contacts(model, bodies):
+    """Suppress auto ContactRegion objects between each bolt's two parts.
+
+    The simplified connection must transfer load only through the beam
+    connectors, not through a bonded face contact between the cavity and cover.
+    """
+    pairs = []
+    for item in BOLTS:
+        ri = int(item["reference_body_index"])
+        mi = int(item["mobile_body_index"])
+        if ri < 0 or ri >= len(bodies) or mi < 0 or mi >= len(bodies):
+            raise RuntimeError(
+                "bolt body index out of range: reference=%d mobile=%d body_count=%d"
+                % (ri, mi, len(bodies))
+            )
+        pair = sorted([body_display_name(bodies[ri]), body_display_name(bodies[mi])])
+        if pair not in pairs:
+            pairs.append(pair)
+
+    contacts = []
+    stack = list(model.Connections.Children)
+    while stack:
+        child = stack.pop(0)
+        kind = object_type_name(child)
+        if "Contact" in kind:
+            contacts.append(child)
+            continue
+        try:
+            stack.extend(list(child.Children))
+        except Exception:
+            pass
+
+    records = []
+    suppressed_count = 0
+    matched_count = 0
+    for contact in contacts:
+        kind = object_type_name(contact)
+        try:
+            source_body = to_text(contact.ContactBodies).strip()
+        except Exception:
+            source_body = ""
+        try:
+            target_body = to_text(contact.TargetBodies).strip()
+        except Exception:
+            target_body = ""
+        pair = sorted([source_body, target_body])
+        row = {
+            "name": to_text(getattr(contact, "Name", "")).strip(),
+            "type": kind,
+            "object_id": to_text(getattr(contact, "ObjectId", "")).strip(),
+            "source_body": source_body,
+            "target_body": target_body,
+            "matched": pair in pairs,
+        }
+        try:
+            row["contact_type"] = to_text(contact.ContactType).strip()
+        except Exception:
+            row["contact_type"] = ""
+        if pair in pairs:
+            matched_count += 1
+            try:
+                row["suppressed_before"] = to_text(contact.Suppressed).strip()
+                contact.Suppressed = True
+                row["suppressed_after"] = to_text(contact.Suppressed).strip()
+                if row["suppressed_after"] != "True":
+                    raise RuntimeError(
+                        "Suppressed readback after assignment is %r"
+                        % (row["suppressed_after"],)
+                    )
+                suppressed_count += 1
+            except Exception as exc:
+                raise RuntimeError(
+                    "failed to suppress bolt interface contact %r: %r"
+                    % (row.get("name"), exc)
+                )
+        records.append(row)
+    return {
+        "bolt_body_pairs": [list(pair) for pair in pairs],
+        "matched_contact_count": matched_count,
+        "suppressed_count": suppressed_count,
+        "contacts": records,
+    }
+
+
+def beam_snapshot(beam, item, rp_ref, rp_mob):
+    record = {
+        "bolt_id": to_text(item["bolt_id"]),
+        "reference_body_index": int(item["reference_body_index"]),
+        "mobile_body_index": int(item["mobile_body_index"]),
+        "scoping": to_text(item["scoping"]),
+        "expected_material": to_text(item.get("material") or ""),
+    }
+    for attr in (
+        "Name", "ObjectId", "Radius", "Material", "CrossSection",
+        "ReferenceBehavior", "MobileBehavior", "ReferenceAppliedBy",
+        "MobileAppliedBy", "ReferenceBody", "MobileBody", "Suppressed",
+    ):
+        try:
+            record[attr] = to_text(getattr(beam, attr))
+        except Exception as exc:
+            record[attr] = "ERR " + repr(exc)[:120]
+    for label, loc, rp in (
+        ("reference", beam.ReferenceLocation, rp_ref),
+        ("mobile", beam.MobileLocation, rp_mob),
+    ):
+        if rp is not None:
+            record[label + "_remote_point"] = {
+                "name": to_text(getattr(rp, "Name", "")),
+                "behavior": to_text(getattr(rp, "Behavior", "")),
+                "scoping_method": to_text(getattr(rp, "ScopingMethod", "")),
+                "location_ids": selection_ids(rp.Location),
+            }
+        else:
+            record[label + "_location_ids"] = selection_ids(loc)
+    return record
+
+
+def create_bolt_beams(model):
+    selection_enum = SelectionTypeEnum.GeometryEntities
+    conns = model.Connections
+    records = []
+    for item in BOLTS:
+        bolt_id = to_text(item["bolt_id"])
+        scoping = to_text(item["scoping"])
+        ref_sel = make_selection(item["reference_face_ids"], selection_enum)
+        mob_sel = make_selection(item["mobile_face_ids"], selection_enum)
+        beam = conns.AddBeam()
+        try:
+            beam.Name = "Bolt_" + bolt_id
+        except Exception:
+            pass
+        beam.Radius = Quantity(float(item["radius_mm"]), "mm")
+        expected_material = item.get("material")
+        if expected_material:
+            beam.Material = unicode(expected_material)
+        rp_ref = None
+        rp_mob = None
+        if scoping == "direct":
+            beam.ReferenceLocation = ref_sel
+            beam.MobileLocation = mob_sel
+        else:
+            behavior = LoadBehavior.Deformable
+            rp_ref = model.RemotePoints.AddRemotePoint()
+            rp_ref.Behavior = behavior
+            rp_ref.Location = ref_sel
+            rp_mob = model.RemotePoints.AddRemotePoint()
+            rp_mob.Behavior = behavior
+            rp_mob.Location = mob_sel
+            beam.ReferenceLocation = rp_ref
+            beam.MobileLocation = rp_mob
+        record = beam_snapshot(beam, item, rp_ref, rp_mob)
+        if expected_material and record.get("Material") != unicode(expected_material):
+            raise RuntimeError(
+                "beam %s material readback %r != expected %r"
+                % (bolt_id, record.get("Material"), expected_material)
+            )
+        if record.get("Suppressed") != "False":
+            raise RuntimeError(
+                "beam %s Suppressed readback is %r, expected False"
+                % (bolt_id, record.get("Suppressed"))
+            )
+        records.append(record)
+    return records
+
+
 def main():
     model = ExtAPI.DataModel.Project.Model
     bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
@@ -527,6 +791,19 @@ def main():
     material_record = {"mode": "model_default_unmodified"}
     if MATERIAL_ENABLED:
         material_record = apply_material_override(model, bodies)
+
+    bolt_material_record = {"imported": False, "needed_materials": [], "materials_present": []}
+    bolt_records = []
+    contact_suppression = {"suppressed_count": 0, "matched_contact_count": 0, "contacts": []}
+    if BOLT_COUNT:
+        bolt_material_record = import_bolt_materials(model)
+        contact_suppression = suppress_bolt_interface_contacts(model, bodies)
+        bolt_records = create_bolt_beams(model)
+        if len(bolt_records) != int(BOLT_COUNT):
+            raise RuntimeError(
+                "bolt record count mismatch: %d vs expected %d"
+                % (len(bolt_records), BOLT_COUNT)
+            )
 
     active_masses = []
     for index in ACTIVE_BODY_INDICES:
@@ -596,6 +873,10 @@ def main():
         "force_loads": force_records,
         "pressure_load_count": len(pressure_records),
         "pressure_loads": pressure_records,
+        "bolt_count": len(bolt_records),
+        "bolts": bolt_records,
+        "bolt_materials_import": bolt_material_record,
+        "contact_suppression": contact_suppression,
         "max_total_deformation": max_deformation,
         "max_equivalent_stress": max_stress,
         "reaction_total": reaction_total,
@@ -634,6 +915,17 @@ def render_mechanical_static_loads_setup(config: MechanicalStaticLoadsSetup) -> 
         {"face_ids": [int(i) for i in pressure.face_ids], "magnitude_Pa": float(pressure.magnitude_Pa)}
         for pressure in config.pressures
     ]
+    bolt_payload = [
+        {
+            **bolt.to_payload(),
+            "reference_body_index": int(pair[0]),
+            "mobile_body_index": int(pair[1]),
+        }
+        for bolt, pair in zip(config.bolts, config.bolt_body_pairs)
+    ]
+    bolt_materials_xml = (
+        build_matml_library(list(config.bolt_materials)) if config.bolt_materials else ""
+    )
     replacements = {
         "@ACTIVE_BODY_INDICES@": json.dumps(list(config.active_body_indices)),
         "@FIXED_FACE_IDS@": json.dumps(list(config.fixed_face_ids)),
@@ -649,6 +941,11 @@ def render_mechanical_static_loads_setup(config: MechanicalStaticLoadsSetup) -> 
         "@GRAVITY_ACCEL_VECTOR_M_S2@": json.dumps(gravity_vector),
         "@FORCE_LOADS@": json.dumps(force_payload),
         "@PRESSURE_LOADS@": json.dumps(pressure_payload),
+        "@BOLT_COUNT@": str(len(bolt_payload)),
+        # Double-encode so IronPython json.loads receives a JSON string
+        # (null -> None etc.) rather than bare Python literals.
+        "@BOLTS_JSON@": json.dumps(json.dumps(bolt_payload)),
+        "@BOLT_MATERIALS_XML@": json.dumps(bolt_materials_xml),
     }
     script = _TEMPLATE
     for token, value in replacements.items():

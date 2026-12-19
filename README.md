@@ -1,6 +1,6 @@
 # ANSYS-SKILL
 
-ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块做发布引用；**唯一源码维护位置仍是本仓库**（子技能 `sim-geom-opt` 也不再单设仓库/子模块）。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v0.7.1**（v0.7.0 特性 + 2026-12-19 审查修复；见 `VERSION`、`CHANGELOG.md`、`docs/AUDIT_REMEDIATION_2026-12-19.md`）。
+ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块做发布引用；**唯一源码维护位置仍是本仓库**（子技能 `sim-geom-opt` 也不再单设仓库/子模块）。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v0.8.0**（v0.7.x 特性 + 2026-12-20 简化梁螺栓连接；见 `VERSION`、`CHANGELOG.md`、`docs/BOLT_CONNECTIONS.md`）。
 
 ## 内容
 
@@ -18,6 +18,7 @@ templates/prestressed_modal_rv_case.yaml # v0.6.0 基线链模板（Static→预
 templates/harmonic_response_template.yaml, transient_structural_template.yaml,
 templates/static_fatigue_template.yaml, static_topology_optimization_template.yaml,
 templates/thermal_static_chain_template.yaml # v0.7.0 五条链合法输入模板
+templates/bolt_connection_template.yaml # v0.8.0 简化梁螺栓连接模板（自动找孔/默认304不锈钢可改）
 templates/mesh_structural_template.yaml, mesh_thermal_solid_template.yaml # 网格 spec 模板
 LICENSE                               # MIT License（任何人可使用/修改/分发/商用，保留版权与许可声明）
 docs/ANSYS_AUTO_SIMULATION_PLAN.md    # 批准方案与逐轮变更
@@ -25,6 +26,7 @@ docs/USER_INPUT_GUIDE.md              # 当前路由边界、输入要求、操�
 docs/WORKFLOW_CHAINS.md               # v0.7.0 九条 workflow 链：语法、物理语义、假设、扩展点与模板索引
 docs/GEOMETRY_OPTIMIZATION.md         # 可选几何前处理入口与 ID 变更注意事项
 docs/MESHING.md                       # 网格能力使用指南、门槛、证据与边界
+docs/BOLT_CONNECTIONS.md              # v0.8.0 简化螺栓梁连接：原理、字段、默认304材料、找孔规则与真机结果
 docs/mesh_fluid_notes.md              # Fluent 流体分支探测记录与“不做”范围结论
 docs/阶段A_方案设计.md / 阶段B_环境实测报告.md # 历史基线（保留）
 cases/_benchmarks/                    # 真实夹具与契约样例
@@ -87,9 +89,10 @@ $py = "$PWD\.venv\Scripts\python.exe"
 - **多任务块链（v0.6.0 引入，v0.6.1 验证，v0.7.0 扩展为 9 条）**：`workflow` 声明式链。v0.6.0 基线链 `static_structural → modal → random_vibration`（Static Structural 的重力/多 force/pressure 产生预应力 → 预应力 Modal → 基础 PSD 随机振动；单材料/单活动体/显式 E/ν/ρ，固定约束只加在 Static 并通过预应力链传递；`PreStressEnvironmentModalIC` / `ModalEnvironmentPSDIC` 链接与求解日志 `PRESTRESS EFFECTS INCLUDED IF AVAILABLE ... YES` 均有真机证据：`G:\ansys_work\cae_auto\cases\prestressed_rv_case\chain05`，用户测试副本与关键证据在 `G:\测试文件\`）。v0.7.0 起同一 `workflow` 机制已接入 9 条链：`static→modal`、`static→modal→random_vibration`、`modal→random_vibration`、`modal→response_spectrum_srs`、`modal→harmonic_response`、`modal→transient_structural`、`steady_thermal→static_structural`、`static→fatigue`、`static→topology_optimization`；模板见 `templates/`，语法与限制见 `docs/WORKFLOW_CHAINS.md`。未列出的链/分支 DAG 仍由 `plan`/`run-case` 显式拒绝。
 - **v0.6.1 复核加固**：`run_case` 现在强制校验 `readback_status=OK`、状态 `Solved`、指标有限且单位换算为 SI；全部求解模板关闭 `UseAdaptiveSizing` 并回读实际网格尺寸（失败即 FAIL）；`plan`/`preview` 的 `one_shot_supported` 要求无 blockers 并覆盖 workflow 范围校验；`observed_inventory.json` 需带匹配的 `model_sha256`（缺失需显式 `--allow-unverified-inventory`，不匹配始终拒绝）；求解前冻结输入快照/哈希；`SolverLease` 增加 token 与陈旧锁回收、统一总超时预算；默认值参考表 `config/defaults.yaml` 已与实现对齐。详见 `CHANGELOG.md` 的 `[0.6.1]` 与 `reports/G6_prestressed_modal_random.md`。
 - **v0.7.0 扩展单组与组合链**：新增 `harmonic_response`（MSUP；`modal→harmonic_response`）、`transient_structural`（v1 仅 MSUP；`modal→transient_structural`；direct 被 v252 只读接口阻塞）、`static_fatigue`（`static_structural→fatigue`，StressLife+S-N 曲线）、`static_topology_optimization`（`static_structural→topology_optimization`，密度基拓扑优化）与 `thermal_static_chain`（`steady_thermal→static_structural`，统一材料卡 E/ν/ρ/k/cp + Imported Body Temperature）。同时新增 `static_prestressed_modal`（`static_structural→modal`）、`modal→random_vibration`、`modal→response_spectrum_srs` workflow 包装。所有上述链均有真机基准（详见 `CHANGELOG.md` `[0.7.0]` 与 `G:\测试文件\phase*` 证据目录）。**尚未接入**：预应力 SRS、预应力 harmonic/transient 组合、热-结构的下游模态/振动/谐响应/瞬态链、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链；拓扑 `smoothing/export_stl` 为 WARN-only。详见 `CHANGELOG.md`。
+- **v0.8.0 简化梁螺栓连接（`static_loads` + `bolts[].connection=beam`）**：电源腔体 + 盖板这类装配可不用细节螺纹，也不把贴合面 bonded；每颗螺钉用一根圆截面等效梁连接参考/移动零件的同轴孔圆柱面，自动抑制两零件间自动生成的 ContactRegion。`inventory` 新增圆柱面几何（类型/半径/轴线点/轴向），自动找孔（容差与歧义报错）并支持 `reference_face_ids`/`mobile_face_ids` 手工兜底；默认螺钉材料 **304 不锈钢**（E=193 GPa、ν=0.30、ρ=7930 kg/m³，导入为 `BOLT_304_STAINLESS`），`material` / `material_properties` 可随时改。真机基准见 `docs/BOLT_CONNECTIONS.md`：同夹具下 4 根梁螺栓最大位移 `1.7110e-5 m`，而保留面 Bonded 的基线仅 `1.1785e-7 m`（面绑定约 145 倍过刚）。v1 仅单材料 `static_loads`，不含预紧/螺纹接触/多材料/动态链螺栓。
 - **可选几何前处理（v0.4.0 引入，当前 v0.4.1）**：`optimize-geometry` 经独立子进程调用本仓库子技能 `subskills/sim-geom-opt`，支持结构、稳态热、瞬态热、Icepak 四类几何清理；不生成网格、不启动求解；`plan`/`run-case`/`optimize-geometry` 原行为不变；`inventory` 自 v0.5.0 起输出新增 `model_sha256`（模型文件 SHA-256，供网格绑定核对），其余不变。
 - **独立网格能力（v0.5.0）**：`mesh-structural` 与 `mesh-thermal`（仅 `medium: solid` 固体导热）为两条独立 Mechanical mesh-only 命令：auto/显式尺寸、body/face 局部 sizing、GenerateMesh 后控制项回读核对（含显式关闭 `UseAdaptiveSizing` 使全局 `ElementSize` 真正生效）、原生体积指标门槛（ElementQuality/Skewness/AspectRatio/JacobianRatio）与 ANSYS 原生 Warning/Error 统计、自动导出 `mesh_preview.png`、RunManifest；`--all-levels` 在**单次 Workbench/Mechanical 会话**内完成三档（结构梁三档 65.9 s、热固体三档 67.1 s，≈单档一次冷启动）。**不做 Fluent 流体/共轭传热网格**（`medium: fluid` 显式拒绝）；`MeshOptimization/TargetQuality` 已评估但暂缓、不在默认中。详见 `docs/MESHING.md`。
-- **尚不支持自动调度**：`static→modal→SRS`、预应力 harmonic/transient 组合、热-结构的下游动力学链、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、多材料热/动态、多活动体/接触装配、螺栓位置→孔/面自动映射、瞬态 direct 法、谐响应 full 法、塑性/接触非线性等。`plan`/resolver 会显式拒绝，`templates` 注释了字段状态。
+- **尚不支持自动调度**：`static→modal→SRS`、预应力 harmonic/transient 组合、热-结构的下游动力学链、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、多材料热/动态、多活动体/接触装配、多材料或动态链中的螺栓、螺栓预紧/螺纹接触/摩擦滑移、瞬态 direct 法、谐响应 full 法、塑性/接触非线性等。`plan`/resolver 会显式拒绝，`templates` 注释了字段状态。
 - **默认假设**必须透明：随机振动当前 1% 阻尼/6 阶；SRS 2% 阻尼/CQC；热-结构原型默认材料；显式材料属性在未实现路由会被拒绝而不是忽略。
 - ANSYS 2025 R2（v252）为第三方整合安装，Mechanical 当前可用；直接 MAPDL solver 许可 node-lock 阻塞，伪验证模式必须失败。
 - `SKILL.md` 是能力与安全边界的主入口，报告 `reports/*.md` 记录真实数值与限制。

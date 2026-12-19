@@ -2,6 +2,26 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [0.8.0] - 2026-12-20
+
+### Added — simplified beam bolt connections (single-material static_loads)
+
+For bolted assemblies such as a power-supply cavity + cover: no thread geometry and **no bonded contact between the mating faces**; each screw is one circular `Beam` connecting a coaxial cylindrical hole face on the reference part to one on the mobile part, representing only the relative force/load-path relationship. Full guide: `docs/BOLT_CONNECTIONS.md`; template: `templates/bolt_connection_template.yaml`; live fixture: `cases/_benchmarks/bolt_cover_case/`.
+
+- **Contract (`contract/models.py`)**: `BoltSpec` extended for `connection=beam` — `effective_diameter_mm`, `material` (default `304不锈钢`), optional `material_properties` (E/nu/rho), `reference_body`/`mobile_body` selectors, optional manual fallback `reference_face_ids`/`mobile_face_ids` (one per side), `scoping: direct|remote_deformable`. `preload_N` is rejected for v1 beam by the resolver.
+- **Inventory geometry (`ansys/inventory.py`)**: each face now records `surface_type`; cylindrical faces also record `radius_raw`, `axis_point_raw` and `axis_direction_raw` (seam-vertex difference with point/normal fallback). Existing inventory hashes remain unchanged.
+- **Auto hole matching (`planning/bolts_resolver.py`)**: resolve bolt position (mm→model raw units), axis and nominal diameter to exactly one coaxial cylindrical hole on each specified body; tolerances: 0.5 mm perpendicular distance, 3° axis angle, radius 0.55–1.45× nominal radius. Zero/multiple candidates, reused hole faces, missing geometry metadata or old inventory fail with candidate/face details; manual face-ID override works even on old inventory. Bolt bodies must be covered by the material targets.
+- **Screw material**: default **304 stainless steel** imports `BOLT_304_STAINLESS` via MatML (E=193 GPa, nu=0.30, rho=7930 kg/m³; aliases 304/SUS304/304SS/etc.). Change anytime by: another alias; `material` + `material_properties` (imported as `BOLT_MAT_nn`); or an existing model material name (printable ASCII) without properties. Beam material is read back and verified.
+- **Mechanical template (`ansys/mechanical_static_loads.py`)**: optional bolt block creates the beams after the normal single-material override; imports bolt materials (`bolt_materials.xml`, included in RunManifest); **suppresses auto ContactRegion objects between each bolt's reference/mobile bodies** and records before/after state; `results.json` includes `bolts`, `bolt_count`, `bolt_materials_import`, `contact_suppression`. With no bolts, existing static_loads behavior is unchanged (`bolt_count=0`).
+- **Readback (`ansys/static_readback.py`)**: when setup results contain bolts, verifies after Update that each Beam still exists/unsuppressed, material/body/location IDs match, and that contacted bolt-interface faces remain suppressed; otherwise fails closed.
+- **Pipeline (`pipeline.py`)**: `classify_case` routes single-material static cases with `bolts[].connection=beam` to `static_loads` (other connections/routes/multi-material explicitly rejected with 螺栓 message); `_resolve_static_loads_for_case` combines base setup + bolt bundle; preview/plan validate bolt holes and report `bolt_resolution`; evidence adds `bolt_materials.xml`; metric summary includes `bolt_count`; route evidence checks bolt count/list consistency.
+- **Live verification (ANSYS 2025 R2 v252, fixture 60×40 mm aluminum base 10 mm + cover 4 mm, four coaxial holes, 1000 N down, 2 mm mesh)**:
+  - default 4×M4 beam bolts, 304 SS: max total deformation `1.710995e-5 m`, max equivalent stress `3.211707e7 Pa`, reaction `1000.00000004 N`; 4 Beams read back material `BOLT_304_STAINLESS`, radius `0.002 [m]`, one auto Bonded `ContactRegion` suppressed `False→True`; manifest verified, readback OK. Run: `G:\ansys_work\cae_auto\cases\bolt_cover_case\boltlive01`.
+  - same bolts changed to TC4 (E=114 GPa, nu=0.34, rho=4430): max deformation `1.842233e-5 m`, stress `3.074652e7 Pa`, beam material readback `BOLT_MAT_01`. Run: `G:\ansys_work\cae_auto\cases\bolt_cover_custom\boltlive01`.
+  - bonded-face baseline (no bolts, auto Bonded contact kept, same material/load): max deformation `1.178542e-7 m`, stress `1.201319e6 Pa` — about **145× stiffer** than the beam-bolt model, confirming the motivation for this mode. Run: `G:\ansys_work\cae_auto\cases\bolt_cover_bonded\bonded01`.
+- **Tests**: main `tests/unit` **2986 passed** (includes new `test_bolts_resolver.py`); subskill `sim-geom-opt` 83 passed unchanged. Inventory fixture: `cases/_benchmarks/bolt_cover_case/observed_inventory.json` (generated live via run `boltin03`).
+- **Scope limits**: v1 only single-material `static_loads` and `connection=beam`; no preload (`preload_N` rejected), no thread contact/friction/slip/nonlinearity, no multi-material or workflow/dynamic-chain bolts, single cylindrical face per side, automatic matching requires full cylindrical hole faces (manual face IDs fallback available).
+
 ## [0.7.1] - 2026-12-19
 
 ### Fixed — audit remediation (merged from three 2026-12-19 review reports)

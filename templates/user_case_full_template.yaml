@@ -48,22 +48,32 @@ loads:
   #   target: "face:F_moment"
   #   vector_Nm: [0.0, 0.0, 1.0]
 
-bolts:                              # optional; NOT routed by the unified pipeline yet (kept as contract reference)
-  # Example A - bonded_equivalent / rigid_spider: MUST NOT give preload_N.
+bolts:                              # optional simplified beam bolts (v0.8.0: static_loads + connection=beam only)
+  # Example A - bonded_equivalent / rigid_spider: contract reference only; NOT routed yet. MUST NOT give preload_N.
   # - id: B1
   #   position_mm: [10.0, 20.0, 0.0]
   #   axis: [0.0, 0.0, 1.0]
   #   grade: "8.8"
   #   connection: bonded_equivalent # or rigid_spider (no preload_N allowed)
   #
-  # Example B - beam linear-equivalent connector: diameter_mm and grade are required; preload_N optional.
+  # Example B - simplified beam connector (routed in single-material static_loads):
+  # Each bolt = one circular beam between a hole face on reference_body and a coaxial
+  # hole face on mobile_body; mating faces are NOT bonded (auto ContactRegion suppressed).
+  # Default bolt material is 304 stainless steel (E=193 GPa, nu=0.30, rho=7930 kg/m^3).
+  # Change `material` or add `material_properties` anytime. See docs/BOLT_CONNECTIONS.md.
   # - id: B2
   #   position_mm: [10.0, 20.0, 0.0]
   #   axis: [0.0, 0.0, 1.0]
-  #   diameter_mm: 4.0
-  #   grade: "8.8"
+  #   diameter_mm: 4.0              # nominal diameter for hole matching
+  #   # effective_diameter_mm: 4.0  # optional beam diameter override
   #   connection: beam
-  #   preload_N: 1000.0
+  #   reference_body: body:cavity   # needs selection_rules entry
+  #   mobile_body: body:cover       # needs selection_rules entry
+  #   material: "304不锈钢"          # default; or existing model material name /
+  #                                 # another name + material_properties
+  #   # reference_face_ids: [45]    # manual fallback if auto hole matching fails
+  #   # mobile_face_ids: [96]
+  #   # preload_N is not supported by v1 simplified beam (leave empty)
   []
 
 thermal:

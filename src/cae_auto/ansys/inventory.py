@@ -6,6 +6,7 @@ from pathlib import Path
 
 _SCRIPT = r'''"""CAE-AUTO read-only Mechanical geometry inventory (IronPython 2.7 compatible)."""
 import json
+import math
 import os
 import traceback
 
@@ -31,12 +32,89 @@ def as_float(value):
 
 def vec3(value):
     try:
-        return [float(value.X), float(value.Y), float(value.Z)]
+        return [float(value[0]), float(value[1]), float(value[2])]
     except Exception:
         try:
-            return [float(value[0]), float(value[1]), float(value[2])]
+            return [float(value.X), float(value.Y), float(value.Z)]
         except Exception:
             return None
+
+
+def surface_type(face):
+    try:
+        return clean(getattr(face, "SurfaceType", ""))
+    except Exception:
+        return ""
+
+
+def normalize(v):
+    try:
+        n = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+        if n != n or n == float("inf") or n == float("-inf") or n <= 1e-12:
+            return None
+        return [v[0] / n, v[1] / n, v[2] / n]
+    except Exception:
+        return None
+
+
+def centroid_of(points):
+    if not points:
+        return None
+    return [
+        sum(p[i] for p in points) / len(points)
+        for i in range(3)
+    ]
+
+
+def cylinder_axis(face, centroid, radius):
+    """Extract a cylinder axis point/direction from the GeoFace API.
+
+    Full cylindrical holes expose two seam vertices whose difference is
+    parallel to the axis; the shell centroid lies on the axis.  When vertices
+    are unavailable, fall back to triangulation points/normals (normals are
+    radial, so the cross product of two non-parallel normals is axial).
+    """
+    axis_dir = None
+    try:
+        verts = [vec3(v) for v in list(face.Vertices)]
+        verts = [v for v in verts if v is not None]
+        if len(verts) >= 2:
+            delta = [verts[-1][i] - verts[0][i] for i in range(3)]
+            axis_dir = normalize(delta)
+    except Exception:
+        axis_dir = None
+    axis_point = list(centroid) if centroid is not None else None
+
+    if axis_dir is None:
+        try:
+            raw_points = [float(x) for x in list(getattr(face, "Points", []))]
+            raw_normals = [float(x) for x in list(getattr(face, "Normals", []))]
+            count = min(len(raw_points), len(raw_normals)) // 3
+            points = [raw_points[3 * i:3 * i + 3] for i in range(count)]
+            normals = [normalize(raw_normals[3 * i:3 * i + 3]) for i in range(count)]
+            pairs = [(p, n) for p, n in zip(points, normals) if n is not None]
+            if pairs:
+                p0, n0 = pairs[0]
+                if axis_point is None:
+                    candidates = [
+                        [p0[i] + radius * n0[i] for i in range(3)],
+                        [p0[i] - radius * n0[i] for i in range(3)],
+                    ]
+                    axis_point = candidates[0]
+                for _p, n1 in pairs[1:]:
+                    dot = n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]
+                    if abs(dot) < 0.9:
+                        axis_dir = normalize([
+                            n0[1] * n1[2] - n0[2] * n1[1],
+                            n0[2] * n1[0] - n0[0] * n1[2],
+                            n0[0] * n1[1] - n0[1] * n1[0],
+                        ])
+                        break
+                if axis_point is None and centroid is not None:
+                    axis_point = list(centroid)
+        except Exception:
+            pass
+    return axis_point, axis_dir
 
 
 try:
@@ -53,11 +131,22 @@ try:
             vertices.append([float(vertex.X), float(vertex.Y), float(vertex.Z)])
         faces = []
         for face in list(geo.Faces):
-            faces.append({
+            face_record = {
                 "id": int(face.Id),
                 "area_raw": as_float(getattr(face, "Area", None)),
                 "centroid_raw": vec3(face.Centroid),
-            })
+                "surface_type": surface_type(face),
+            }
+            if "Cylinder" in face_record["surface_type"]:
+                radius_raw = as_float(getattr(face, "Radius", None))
+                if radius_raw is not None and radius_raw > 0.0:
+                    axis_point, axis_dir = cylinder_axis(
+                        face, face_record["centroid_raw"], radius_raw
+                    )
+                    face_record["radius_raw"] = radius_raw
+                    face_record["axis_point_raw"] = axis_point
+                    face_record["axis_direction_raw"] = axis_dir
+            faces.append(face_record)
         record = {
             "index": index,
             "name": clean(getattr(body, "Name", "")),

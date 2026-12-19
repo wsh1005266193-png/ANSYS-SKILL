@@ -6,6 +6,15 @@ from .coupled_thermal_resolver import (
     UnsupportedCoupledThermalScope,
     build_coupled_thermal_structural_from_case,
 )
+from .bolts_resolver import (
+    BoltHoleMatchError,
+    BoltsMappingError,
+    ResolvedBoltConnection,
+    ResolvedBoltHole,
+    ResolvedBoltMaterial,
+    UnsupportedBoltsScope,
+    build_bolt_connection_from_case,
+)
 from .modal_random_resolver import (
     MissingRandomMaterialProperties,
     MissingRandomVibrationSpec,
@@ -192,6 +201,13 @@ __all__ = [
     "ResolvedCoupledThermalCase",
     "UnsupportedCoupledThermalScope",
     "build_coupled_thermal_structural_from_case",
+    "BoltHoleMatchError",
+    "BoltsMappingError",
+    "ResolvedBoltConnection",
+    "ResolvedBoltHole",
+    "ResolvedBoltMaterial",
+    "UnsupportedBoltsScope",
+    "build_bolt_connection_from_case",
     "estimate_1d_prismatic_fin_with_generation_tip_temperature_C",
     "estimate_1d_uniform_body_generation_max_temperature_C",
 ]

@@ -25,6 +25,142 @@ def kind_of(obj):
         return "Object"
 
 
+def read_json_file(path):
+    fh = open(path, "rb")
+    try:
+        payload = fh.read()
+    finally:
+        fh.close()
+    return json.loads(payload.decode("utf-8"))
+
+
+def ids_of(selection):
+    try:
+        return [int(x) for x in list(selection.Ids)]
+    except Exception as exc:
+        return "ERR " + repr(exc)[:120]
+
+
+def walk_connections(model):
+    beams = []
+    contacts = []
+    stack = list(model.Connections.Children)
+    while stack:
+        child = stack.pop(0)
+        kind = kind_of(child)
+        if kind == "Beam":
+            beams.append(child)
+        elif "Contact" in kind:
+            contacts.append(child)
+        else:
+            try:
+                stack.extend(list(child.Children))
+            except Exception:
+                pass
+    return beams, contacts
+
+
+def verify_bolts(model, out):
+    setup_path = os.path.join(RD, "results.json")
+    if not os.path.isfile(setup_path):
+        return
+    setup = read_json_file(setup_path)
+    expected = setup.get("bolts") or []
+    if not expected:
+        return
+    beams, contacts = walk_connections(model)
+    out["beam_count"] = len(beams)
+    beam_rows = []
+    by_name = {}
+    for beam in beams:
+        row = {
+            "name": clean(getattr(beam, "Name", "")),
+            "type": kind_of(beam),
+            "material": clean(getattr(beam, "Material", "")),
+            "radius": clean(getattr(beam, "Radius", "")),
+            "suppressed": clean(getattr(beam, "Suppressed", "")),
+            "reference_body": clean(getattr(beam, "ReferenceBody", "")),
+            "mobile_body": clean(getattr(beam, "MobileBody", "")),
+        }
+        try:
+            row["reference_location_ids"] = ids_of(beam.ReferenceLocation)
+        except Exception as exc:
+            row["reference_location_ids"] = "ERR " + repr(exc)[:120]
+        try:
+            row["mobile_location_ids"] = ids_of(beam.MobileLocation)
+        except Exception as exc:
+            row["mobile_location_ids"] = "ERR " + repr(exc)[:120]
+        beam_rows.append(row)
+        by_name[row["name"]] = row
+    out["beams"] = beam_rows
+    if len(beams) != len(expected):
+        raise RuntimeError(
+            "beam count after update is %d, expected %d" % (len(beams), len(expected))
+        )
+    pairs = []
+    for exp in expected:
+        name = clean(exp.get("Name", ""))
+        if name not in by_name:
+            raise RuntimeError("expected beam %r missing after update" % (name,))
+        row = by_name[name]
+        if row["suppressed"] != "False":
+            raise RuntimeError("beam %r Suppressed=%r after update" % (name, row["suppressed"]))
+        if clean(exp.get("Material", "")) and row["material"] != clean(exp.get("Material", "")):
+            raise RuntimeError(
+                "beam %r Material=%r after update, expected %r"
+                % (name, row["material"], clean(exp.get("Material", "")))
+            )
+        if row["reference_body"] != clean(exp.get("ReferenceBody", "")):
+            raise RuntimeError(
+                "beam %r ReferenceBody=%r after update, expected %r"
+                % (name, row["reference_body"], clean(exp.get("ReferenceBody", "")))
+            )
+        if row["mobile_body"] != clean(exp.get("MobileBody", "")):
+            raise RuntimeError(
+                "beam %r MobileBody=%r after update, expected %r"
+                % (name, row["mobile_body"], clean(exp.get("MobileBody", "")))
+            )
+        if clean(exp.get("scoping", "")) == "direct":
+            try:
+                exp_ref_ids = sorted(int(x) for x in exp.get("reference_location_ids", []))
+                exp_mob_ids = sorted(int(x) for x in exp.get("mobile_location_ids", []))
+            except Exception:
+                exp_ref_ids, exp_mob_ids = [], []
+            if exp_ref_ids and sorted(row["reference_location_ids"]) != exp_ref_ids:
+                raise RuntimeError(
+                    "beam %r reference location ids %r != expected %r"
+                    % (name, row["reference_location_ids"], exp_ref_ids)
+                )
+            if exp_mob_ids and sorted(row["mobile_location_ids"]) != exp_mob_ids:
+                raise RuntimeError(
+                    "beam %r mobile location ids %r != expected %r"
+                    % (name, row["mobile_location_ids"], exp_mob_ids)
+                )
+        pairs.append([row["reference_body"], row["mobile_body"]])
+    contact_rows = []
+    for contact in contacts:
+        try:
+            source = clean(getattr(contact, "ContactBodies", ""))
+        except Exception:
+            source = ""
+        try:
+            target = clean(getattr(contact, "TargetBodies", ""))
+        except Exception:
+            target = ""
+        suppressed = clean(getattr(contact, "Suppressed", ""))
+        contact_rows.append(
+            {"name": clean(getattr(contact, "Name", "")), "source": source,
+             "target": target, "suppressed": suppressed}
+        )
+        matched = sorted([source, target]) in [sorted(p) for p in pairs]
+        if matched and suppressed != "True":
+            raise RuntimeError(
+                "bolt interface contact %r between %r/%r is not suppressed after update"
+                % (clean(getattr(contact, "Name", "")), source, target)
+            )
+    out["bolt_interface_contacts"] = contact_rows
+
+
 def main(out):
     model = ExtAPI.DataModel.Project.Model
     analyses = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
@@ -56,6 +192,9 @@ def main(out):
                 except Exception:
                     pass
         out["results"].append(row)
+    if clean(out.get("error", "")):
+        raise RuntimeError(clean(out.get("error", "")))
+    verify_bolts(model, out)
     out["result_count"] = len(out["results"])
     if out["analysis_state"] != "Solved":
         raise RuntimeError("analysis ObjectState after update is %r, expected Solved" % (out["analysis_state"],))

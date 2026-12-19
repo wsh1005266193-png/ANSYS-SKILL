@@ -1,0 +1,73 @@
+schema_version: "1.0"
+case_id: bolt_cover_case
+title: Two-part cavity/cover assembly with four coaxial holes for simplified beam bolts
+model:
+  file: input/bolt_cover_case.step
+  units: mm
+materials:
+  - target: body:all
+    grade: AL-6061
+    properties:
+      youngs_modulus_Pa: 69000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+supports:
+  - type: fixed
+    target: face:F_fixed
+loads:
+  - type: force
+    target: face:F_load
+    vector_N: [0.0, 0.0, -1000.0]
+bolts:
+  - id: B1
+    position_mm: [15.0, 15.0, 10.0]
+    axis: [0.0, 0.0, 1.0]
+    diameter_mm: 4.0
+    connection: beam
+    reference_body: body:cavity
+    mobile_body: body:cover
+  - id: B2
+    position_mm: [45.0, 15.0, 10.0]
+    axis: [0.0, 0.0, 1.0]
+    diameter_mm: 4.0
+    connection: beam
+    reference_body: body:cavity
+    mobile_body: body:cover
+  - id: B3
+    position_mm: [15.0, 25.0, 10.0]
+    axis: [0.0, 0.0, 1.0]
+    diameter_mm: 4.0
+    connection: beam
+    reference_body: body:cavity
+    mobile_body: body:cover
+  - id: B4
+    position_mm: [45.0, 25.0, 10.0]
+    axis: [0.0, 0.0, 1.0]
+    diameter_mm: 4.0
+    connection: beam
+    reference_body: body:cavity
+    mobile_body: body:cover
+selection_rules:
+  body:all:
+    mode: body_ids
+    ids: [0, 1]
+  body:cavity:
+    mode: body_ids
+    ids: [0]
+  body:cover:
+    mode: body_ids
+    ids: [1]
+  face:F_fixed:
+    mode: body_extreme_centroid
+    bodies: [0]
+    axis: Z
+    side: min
+    tolerance_raw: 1.0e-6
+    min_area_raw: 100.0
+  face:F_load:
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: Z
+    side: max
+    tolerance_raw: 1.0e-6
+    min_area_raw: 100.0
