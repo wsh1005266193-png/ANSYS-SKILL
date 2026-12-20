@@ -1,4 +1,4 @@
-# 用户输入与统一流水线交接说明（v0.8.0）
+# 用户输入与统一流水线交接说明（v0.9.0）
 
 ## 当前可以一键运行的范围
 
@@ -39,6 +39,15 @@
 - 模板：`templates/bolt_connection_template.yaml`；完整说明/真机基准/边界：`docs/BOLT_CONNECTIONS.md`。夹具示例：`cases/_benchmarks/bolt_cover_case/case.yaml`。
 - 不支持：`preload_N` 预紧、螺纹接触/摩擦/滑移、多材料或 workflow/动态链中的螺栓（会明确拒绝）。
 
+## 几何前处理决策门（v0.9.0）
+
+- 适用：任何模型到位后的 case。流程跑到几何前处理这一步时**必须由用户选择**：A 不优化 / B 优化·保守（只选模式）/ C 优化·精细（给一份 SIM-GEOM-OPT YAML）。Agent 按 `SKILL.md` 步骤 0 的模板提问，不得代选。
+- case 字段（可选顶层块）：`geometry_optimization: {decision: ask|skip|optimize, mode: ..., config: ...}`。新模板默认 `ask`；未声明该块的旧 case 行为不变。`ask` 未固化时 `plan` 以退出码 3 报告待决策、`run-case` 拒绝启动。
+- 执行：`prepare-case <case.yaml> --run-id p01 --decision skip|optimize [--mode structural] [--config geom.yaml]`，产物在 `<run-root>\<case_id>\prepare_p01\`。之后 `plan` / `run-case` 一律传它输出的 `case_prepared.yaml`。
+- 选 B / C 的前提：已有源模型的 inventory，且载荷 / 固定 / 热源 / 对流 / 排除区的面选择器全部填好（螺栓用自动找孔即可）。`prepare-case` 会把这些关键面和螺栓孔面自动划进保护区，优化后重新盘点，并按"质心 + 面积"重映射 `face_ids`；任何一个对不上就失败并把派生 case 标记为不可用，不会带着错的面往下算。
+- 退出码：0 成功；2 输入被拒绝（未做改动）；1 已优化但结果不可用（看 `preparation_result.json`，由用户决定重试或改选不优化）。
+- 尚未做真机端到端验证；字段、产物与失败处理详见 `docs/GEOMETRY_OPTIMIZATION.md`。
+
 ## 建议用户交付的最小输入包
 
 1. `CAD`：STEP（`.step/.stp`）或可在 Workbench 导入的格式，单位声明（通常 mm）。
@@ -54,8 +63,13 @@
 $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
 $py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 README 的说明安装
 
-# 0.（可选，模型/STEP 到位后先做）结构几何清理：输出优化后的 STEP，并把 case.yaml 的 model.file 指向它
-# & $py -X utf8 -m cae_auto.cli optimize-geometry input.step --mode structural --config geom.yaml --output optimized.step
+# 0. 几何前处理决策门（v0.9.0，必须先问用户）：plan 的 geometry_optimization_gate.pending=true 时退出码为 3，
+#    按 SKILL.md 步骤 0 的模板询问用户后，三选一执行：
+#      A 不优化      prepare-case G:\<case>\case.yaml --run-id p01 --decision skip
+#      B 优化·保守   prepare-case G:\<case>\case.yaml --run-id p01 --decision optimize --mode structural
+#      C 优化·精细   prepare-case G:\<case>\case.yaml --run-id p01 --decision optimize --config geom.yaml
+#    B/C 需先有源模型的 inventory 与填好的 selection_rules；产物在 <run-root>\<case_id>\prepare_p01\，
+#    走过决策门后下面三条命令改传其中的 case_prepared.yaml（未声明 decision=ask 的旧 case 可直接照下面跑）
 
 & $py -X utf8 -m cae_auto.cli plan G:\<case>\case.yaml
 & $py -X utf8 -m cae_auto.cli inventory G:\<case>\case.yaml --run-id inv01 --run-root G:\ansys_work\cae_auto\cases

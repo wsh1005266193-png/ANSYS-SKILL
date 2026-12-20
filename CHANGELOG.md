@@ -2,6 +2,22 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [0.9.0] - 2026-12-20
+
+### Added — 几何前处理决策门（`geometry_optimization` 块 + `prepare-case`）
+
+仿真流程跑到几何前处理（`optimize-geometry` / 子技能 `subskills/sim-geom-opt`）这一步时必须停下来让用户选择"不优化 / 优化·保守 / 优化·精细"，不再是可以被悄悄略过的"可选步骤 0"。入口与问法模板见 `SKILL.md` 步骤 0；字段、产物与失败处理见 `docs/GEOMETRY_OPTIMIZATION.md`。
+
+- **契约（`contract/models.py`）**：新增可选顶层块 `CaseSpec.geometry_optimization`（`GeometryOptimizationSpec`）：`decision: ask|skip|optimize`（默认 `ask`）、`mode`、`config`、`source_model_sha256`、`prepared_model_sha256`。未声明该块的 case 行为零变化；`classify_case`、scope guard 与 workflow 规划均不受影响。
+- **门控（`pipeline.py` / `cli.py`）**：`plan` 输出新增 `geometry_optimization_gate`（是否声明、当前决定、是否待决策、推荐模式、可选项、提示）；`decision=ask` 时写入 blockers、`one_shot_supported=false`，CLI 以**退出码 3** 结束。`run-case` 对 `decision=ask` 直接拒绝（退出码 2，发生在读取 inventory 与任何求解器启动之前），并校验派生 case 的 `prepared_model_sha256` 与当前模型一致，避免"选了优化却拿原始模型求解"被静默放过。
+- **`prepare-case`（新命令，新模块 `src/cae_auto/case_preparation.py`）**：执行用户的决定（`--decision skip|optimize`；case 为 `ask` 时必填且必须来自用户），产出可直接 `plan` / `run-case` 的派生 case；源 case 与原始 STEP 不被修改。
+  - `skip`：纯离线固化决定、路径绝对化；已有且指纹一致的 inventory 带到派生目录。
+  - `optimize`：源 inventory（复用指纹一致者，否则自动生成一次）→ 解析全部面目标（载荷 / 约束 / 热源 / 对流 / 谐响应与瞬态激励 / 拓扑排除区）与螺栓孔面，任一解析不了即拒绝 → 每个关键面一个球形保护区（半径 `max(50 µm, 1% × √(A/π))`，类型按角色翻译，所有模式通用的 `critical` 兜底），与用户 YAML 合并（用户配置原样保留，同名自动区加序号）→ 调用 `optimize-geometry` → 对优化后的模型强制重新 `inventory` → 选择器重映射：`face_ids` 按"质心 + 面积"（质心 1 µm、面积相对 1e-4，按模型单位换算）唯一匹配才改写；`body_extreme_centroid` / `body_ids` / `body_name` 重新解析并与原结果比对；螺栓手工孔面同步改写并在新 inventory 上重新匹配；`lost` / `ambiguous` / `merged` 一律失败 → 写出派生 case 与 `preparation_result.json`。
+  - 失败语义：预检错误退出码 2（未做任何改动）；已优化但结果不可用退出码 1，派生 case 被改回 `decision: ask`（`run-case` 继续拒绝），优化后的 STEP、新 inventory 与结果报告保留在 `<run-root>\<case_id>\prepare_<run_id>\`。
+- **文档**：`SKILL.md` 步骤 0 改写为决策门（门控行为表、问法模板、执行命令、失败处理），description 与版本行同步；`docs/GEOMETRY_OPTIMIZATION.md` 重写；`docs/USER_INPUT_GUIDE.md`、`README.md`、`templates/user_case_full_template.yaml`（默认 `decision: ask`）同步。
+- **Tests**：新增 `tests/unit/test_case_preparation.py` 26 条，全部离线（假的优化器与盘点器，不启动 Workbench）：契约与门状态、`plan` / CLI 退出码、`run-case` 两道防线、skip 路径、optimize 的重映射 / 用户配置合并 / 源 inventory 自动生成 / 螺栓孔保护与复核、四种匹配状态、全部失败路径、CLI 退出码。主 `tests/unit`：**3011 passed，1 failed**——失败项 `test_thermal_static_chain.py::test_runner_rejects_existing_or_non_ascii_dir` 是环境问题（测试硬编码 `G:\测试文件\...` 期望它为非 ASCII 路径，该路径现在是指向 `G:\AI\04_tests` 的目录联接，`Path.resolve()` 之后变成纯 ASCII），与本版改动无关，本版未处理。
+- **Scope limits / 未验证**：**未做真机端到端验证**（Workbench 盘点 + OpenCascade 去特征 + 重映射的完整链路只用假的优化器与盘点器离线覆盖）。重映射依赖两个尚未被真机证实的假设：未受影响的面在优化前后质心 / 面积保持一致；ANSYS inventory 的质心与 OCP 的面包围盒处于同一坐标系与单位。自动保护区只覆盖关键面自身；结构模式只要存在保护区，子技能就会启用删小孔 / 小凸台。子技能 `sim-geom-opt`（v0.1.2）本身未改动；单独运行 `optimize-geometry` 的行为不变。
+
 ## [0.8.0] - 2026-12-20
 
 ### Added — simplified beam bolt connections (single-material static_loads)

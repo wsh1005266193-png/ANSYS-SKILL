@@ -59,6 +59,29 @@ def main(argv: list[str] | None = None) -> int:
     p_geo.add_argument("--config", default=None, help="SIM-GEOM-OPT YAML config")
     p_geo.add_argument("--timeout-s", type=int, default=300)
 
+    # v0.9.0 几何前处理决策门的执行入口：按用户给出的决定优化或跳过，并产出派生 case。
+    p_prep = sub.add_parser(
+        "prepare-case",
+        help="execute the geometry-preprocessing decision (skip|optimize) and write a derived case for plan/run-case",
+    )
+    p_prep.add_argument("case_yaml")
+    p_prep.add_argument("--run-id", required=True)
+    p_prep.add_argument(
+        "--decision",
+        default=None,
+        choices=("skip", "optimize"),
+        help="required when the case declares geometry_optimization.decision=ask; must come from the user",
+    )
+    p_prep.add_argument("--mode", default=None, choices=("structural", "thermal-steady", "thermal-transient", "icepak"))
+    p_prep.add_argument("--config", default=None, help="SIM-GEOM-OPT YAML config (fine-grained option C)")
+    p_prep.add_argument(
+        "--inventory",
+        default=None,
+        help="source-model inventory to reuse (default: observed_inventory.json next to the case; generated when absent)",
+    )
+    p_prep.add_argument("--run-root", default=str(DEFAULT_RUN_ROOT))
+    p_prep.add_argument("--timeout-s", type=int, default=300)
+
     # Additive mesh-only commands (structural / thermal-solid, separate modules
     # under cae_auto.meshing); existing routes stay unchanged.
     from .meshing.cli import register_mesh_subcommands
@@ -87,6 +110,36 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2))
         return 0
+    if args.command == "prepare-case":
+        # Lazy import keeps the plan/inventory/run-case import graph unchanged.
+        from .case_preparation import prepare_case
+        from .geometry_optimization import GeometryOptimizationError
+
+        try:
+            outcome = prepare_case(
+                args.case_yaml,
+                run_id=args.run_id,
+                decision=args.decision,
+                mode=args.mode,
+                config_path=args.config,
+                inventory_path=args.inventory,
+                run_root=args.run_root,
+                timeout_s=args.timeout_s,
+            )
+        except (GeometryOptimizationError, ValueError, FileNotFoundError, FileExistsError) as exc:
+            # 输入拒绝与优化器拒绝同为退出码 2，任何求解器启动之前返回。
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        except (TimeoutError, RuntimeError, OSError) as exc:
+            print(
+                json.dumps(
+                    {"status": "failed", "command": args.command, "error": str(exc)},
+                    ensure_ascii=False,
+                )
+            )
+            return 1
+        print(json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2))
+        return 0 if outcome.status == "succeeded" else 1
     try:
         if args.command == "inventory":
             output = run_inventory_for_case(
@@ -98,18 +151,17 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"status": "succeeded", "inventory": str(output)}, ensure_ascii=False))
             return 0
         if args.command == "plan":
-            print(
-                json.dumps(
-                    preview_case(
-                        args.case_yaml,
-                        inventory_path=args.inventory,
-                        allow_unverified_inventory=args.allow_unverified_inventory,
-                        element_size_mm=args.element_size_mm,
-                    ),
-                    ensure_ascii=False,
-                    indent=2,
-                )
+            payload = preview_case(
+                args.case_yaml,
+                inventory_path=args.inventory,
+                allow_unverified_inventory=args.allow_unverified_inventory,
+                element_size_mm=args.element_size_mm,
             )
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            # 几何前处理决策门待用户决策时用独立退出码 3 区分：调用方必须先问用户，
+            # 再运行 prepare-case；其余情况退出码不变。
+            if payload["geometry_optimization_gate"]["pending"]:
+                return 3
             return 0
         outcome = run_case(
             args.case_yaml,

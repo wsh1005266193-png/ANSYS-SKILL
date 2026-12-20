@@ -575,6 +575,23 @@ class TopologyOptimizationSpec(StrictModel):
         return self
 
 
+class GeometryOptimizationSpec(StrictModel):
+    """可选几何前处理（SIM-GEOM-OPT）的决策门（v0.9.0）。
+
+    ``decision="ask"`` 表示用户尚未决定：``plan`` 报告待决策门并以退出码 3 结束，
+    ``run-case`` 拒绝启动。``prepare-case`` 执行用户给出的决定，并写出一份派生 case，
+    其中的本块记录实际使用的模型指纹。两个 sha256 字段由 ``prepare-case`` 写入，
+    手写 case 不需要填写。
+    """
+
+    decision: Literal["ask", "skip", "optimize"] = "ask"
+    mode: Literal["structural", "thermal-steady", "thermal-transient", "icepak"] | None = None
+    # SIM-GEOM-OPT YAML 配置；相对路径相对 case 文件所在目录解析
+    config: str | None = Field(default=None, min_length=1, max_length=260)
+    source_model_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    prepared_model_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
 class CaseSpec(StrictModel):
     schema_version: Literal["1.0"] = "1.0"
     case_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
@@ -593,6 +610,7 @@ class CaseSpec(StrictModel):
     transient_structural: TransientStructuralSpec | None = None
     fatigue: FatigueSpec | None = None
     topology_optimization: TopologyOptimizationSpec | None = None
+    geometry_optimization: GeometryOptimizationSpec | None = None
     workflow: list[WorkflowStep] | None = None
     requested_metrics: list[str] = Field(default_factory=list)
     selection_rules: dict[Selector, SelectionRule] = Field(default_factory=dict)
