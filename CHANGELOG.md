@@ -2,6 +2,53 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [0.9.1] - 2026-12-21
+
+### Removed — 几何前处理决策门改到模型级（v0.9.0 `prepare-case` 与 case 级 `geometry_optimization` 契约块删除）
+
+- **`prepare-case` 命令与 `src/cae_auto/case_preparation.py` 删除**：v0.9.0 的派生 case 流程（关键面自动保护区、优化后强制重盘点、选择器按"质心 + 面积"重映射）整体移除；门 1 前移到模型级 `start-case`（见下）。
+- **契约 `GeometryOptimizationSpec` 与 `CaseSpec.geometry_optimization` 字段删除**：旧 v0.9.0 case 若带 `geometry_optimization` 块会被严格契约当作未知字段拒绝（删掉该块即可）；不带该块的老 case 行为不变。
+- 旧 v0.9.0 的决策门/保护区/重映射说明全部作废并替换为新文档；`SKILL.md` 步骤 0 改写。`optimize-geometry` 单独命令保留（仍可手动使用）。
+
+### Added — 门 1 `start-case` + study 目录、门 2 `case.mesh` + `mesh-convergence`、`study-status`
+
+- **门 1（模型级）`start-case`（新模块 `src/cae_auto/case_start.py`）**：`start-case <model> --decision skip|optimize --study-id <id> [--mode structural|thermal-steady|thermal-transient|icepak] [--config YAML] [--study-root DIR] [--timeout-s 300]`。`--decision` 必填且必须来自用户；`optimize` 不传 `--mode` 时默认 `structural`。建 study 目录 `<study-root>/<study-id>/`（默认 study 根 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\studies`）：`01_geometry/`（skip 为 `source.<ext>`；optimize 为 `final.step` + `optimization_result.json`）、`02_inventory/observed_inventory.json`（对最终模型真机盘点一次并核对 `model_sha256`）、`03_case/case.yaml` 骨架（`mesh.decision: ask`、`model.file: ../01_geometry/...`、materials/loads/supports/selection_rules 注释待补全）、`study.json`、`runs/`。退出码 0 成功 / 2 拒绝（参数、模型、study 目录已存在、优化器拒绝等）/ 1 运行失败（可能留半成品 study 目录，复用同一 study-id 前先清理）。
+- **study 状态管理（新模块 `src/cae_auto/study.py`）**：`study.json`（`schema_version: "1.0"`：`study_id`、`created_at/updated_at`、`tool_version`、`model.source/final/optimized`、`geometry_gate`、`inventory`、`case`、`mesh_gate`、`runs`）读写与校验；`record_run`、`set_mesh_gate`、`study_status`。CLI 新命令 `study-status <study_dir>`：重算 final 模型 / inventory / case 的 SHA-256，输出 `status: ok|stale`、`stale_reasons`（`final_model_changed`、`inventory_changed`、`case_changed`）、runs 的 `stale` 标记与 `next_step`；退出码 0 成功（stale 也为 0）/ 2 拒绝 / 1 失败。
+- **`run-case --study <study_dir>`**：先校验 `study.json` 可加载；运行根变为 `<study>/runs`（产物 `<study>/runs/<case_id>/<run_id>/`）；结束后在 `study.json` 的 `runs` 登记（`run_id`、`kind=run-case`、`run_dir`、`status`、`case_sha256`、`model_sha256`、`metrics`、`error`）并更新 `mesh_gate`（case 的 `mesh.decision`，未声明为 `default`）。登记失败只打印一条 warning JSON（`{"status": "warning", "study_record_error": ...}`），不改变 run-case 判定。
+- **门 2 契约 `CaseSpec.mesh`（`contract/models.py::MeshSpec` + `MeshRefinementSpec`）**：可选顶层块 `mesh`（不写等同 `default`）；`decision: ask|default|explicit|convergence`（默认 `ask`）。`explicit` 允许：`global_size_mm`、`growth_rate`（1.0..5.0）、`capture_curvature`、`curvature_normal_angle_deg`（0<角度<180）、`element_order: linear|quadratic|program_controlled`、`refinements[{target: body|face, body_indices|face_ids, size_mm, behavior: soft|hard}]`、`quality_gates`（可用键 `min_element_quality`、`min_average_element_quality`、`max_skewness`、`max_aspect_ratio`、`max_jacobian_ratio`、`require_mesh_nonempty`）；其它 decision 带任何设置被契约拒绝。
+- **门控与质量门槛（`pipeline.py` / `cli.py`）**：`mesh_gate(case)` 输出 `{declared, decision, pending, options, note, settings}`；`plan` 在 `mesh.decision=ask` 时 `mesh_gate.pending=true` 并以**退出码 3** 结束；`run-case` 拒绝 `ask`（退出码 2）与 `convergence`（提示用 `mesh-convergence`）。`_resolve_mesh_options` 将 `explicit` 解析为 `ansys/mesh_script.py::MeshOptions` 与有效全局尺寸（未给 `global_size_mm` 用 `--element-size-mm`，两处都给且不一致抛 `ValueError`）。`_apply_mesh_extras` 读取运行目录 `mesh_extra.json`，把 `mesh_nodes`、`mesh_elements`、`mesh_min_element_quality`、`mesh_avg_element_quality`、`mesh_max_skewness`、`mesh_max_aspect_ratio`、`mesh_max_jacobian_ratio` 并入 metrics；`quality_gates` 只在显式给出时与 `config/mesh_defaults.yaml` 的 `structural` 段默认值合并后评估并强制（不过则 run-case `failed`，error 含「网格质量门槛未通过」）。`mesh_extra.json` 进入 manifest 证据清单。
+- **15 个求解模板统一网格段（`ansys/mesh_script.py`）**：新增 IronPython 2.7 兼容的共享 `render_mesh_block` / `MeshOptions`；15 个求解 setup 模板统一引用；无 options 时输出与旧内联网格段一致（`UseAdaptiveSizing=False` + `ElementSize` + `GenerateMesh()`），`explicit` 时附加 element order / growth rate / 曲率捕获 / body·face local sizing 与 `mesh_extra.json` 质量探针。`mesh_options` 经 `render_*_setup(..., mesh_options=...)` 传入。
+- **`mesh-convergence`（门 2 选项 D，新模块 `src/cae_auto/convergence.py`）**：`mesh-convergence <case.yaml> --run-id <id> [--run-root DIR] [--sizes 2.8,2.0,1.43] [--levels 3] [--factor 1.4] [--tolerance 0.05] [--element-size-mm 2.0] [--timeout-s 1800] [--setup-timeout-s 600]`。要求 `mesh.decision == convergence` 且 case 同目录有 `observed_inventory.json`（否则拒绝退出码 2）。每档尺寸在 `<run-root>/<case_id>/<run-id>/level_cases/level_<i>.yaml` 写 level case（复制原 case；`mesh` 改为 `{decision: explicit, global_size_mm: <该档>}`；相对 `model.file` 改写为绝对路径），逐档调用 `run_case`（run_id 加 `_L<i>` 后缀）；比较各成功档共有的有限数值指标、报告相邻档相对变化，**最细相邻两档**最大相对变化 ≤ tolerance 才 `converged=true`（否则 false；无法判定为 null）。产物 `convergence_result.json`（`sizes_mm`、`runs`、`comparisons`、`finest_pair`、`finest_pair_max_relative_change`、`converged`、`note`、`error` 等）与 `convergence_report.md`。退出码 0 成功 / 1 失败 / 2 拒绝。只对比网格变化下指标是否稳定，**不构成物理验收**。
+- **文档**：`docs/GEOMETRY_OPTIMIZATION.md` 整篇重写为门 1 + `start-case` + study 权威说明；`SKILL.md` frontmatter description、版本行、步骤 0 重写并新增步骤 1（手动点选面 + 门 2 + `mesh-convergence` + `--study`/`study-status` + 退出码速查）、能力表/代码结构/操作纪律同步；`docs/MESHING.md` 新增 §9 `case.mesh` 契约与 §10 `mesh-convergence`，修正「未把网格回灌 run-case」旧描述；`docs/USER_INPUT_GUIDE.md` 两个决策门与工作流更新；`docs/WORKFLOW_CHAINS.md` 扩展点同步；`README.md` 版本/目录/命令/边界同步；`templates/user_case_full_template.yaml` 新增 `mesh` 块注释示例（默认 `decision: ask`）。
+
+### Changed — 流程与文档口径
+
+- 流程从「门 1 几何前处理（case 级 `geometry_optimization` + `prepare-case` 派生 case）→ 边界条件 → 求解」改为「**门 1（模型级，`start-case`）→ 边界条件（在最终几何上由用户手动点选面）→ 门 2（case 级 `case.mesh`）→ `run-case` / `mesh-convergence` → `study-status`**」。
+- 边界条件不再有 v0.9.0 的自动保护区与选择器重映射：`start-case` 在最终几何上盘点一次，Agent 把 `observed_inventory.json` 的面清单（`id`/`area_raw`/`centroid_raw`/`surface_type`，圆柱面另有 `radius_raw`/`axis_point_raw`/`axis_direction_raw`）给用户，由用户手动指定 face id 写进 `selection_rules` 的 `face_ids`（或沿用 `body_extreme_centroid`/`body_ids`/`body_name`）。**v0.9.1 不提供按几何特征自动选面的新规则，也没有 inventory `normal_raw` 面法向字段。**
+- `mesh-structural` / `mesh-thermal` 保留原样，定位改为**预览/评估（不求解）**：不消费 `case.yaml`（独立 mesh spec）；精细网格求值走 `case.mesh`。
+- 骨架 `case.yaml` 的 `mesh.decision` 为 `ask`、`model.file` 指最终几何；补全前不满足 CaseSpec 必填项属于正常。
+
+### Live verification
+
+2026-12-21 真机（ANSYS 2025 R2 / v252；运行目录在 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\`，不入库）：
+
+- **`start-case`**：`skip`（`cases/_benchmarks/bolt_cover_case/input/bolt_cover_case.step`）与 `optimize --mode structural`（`subskills/sim-geom-opt/examples/models/cavity_cover_assembly.step`）各跑通。optimize 26→22 面（removed 4），`final.step` 与 `02_inventory/observed_inventory.json` 的 `model_sha256` 一致；`study-status` 对两个 study 均报 `ok`、无 stale。
+- **`run-case`（explicit + body 局部加密 + quality_gates）**：派生 `bolt_cover_mesh091`（2.0 mm 全局、body 0 尺寸 1.2 mm soft、门槛放宽至 0.05/0.30/0.98/50/100）→ `succeeded`，`mesh_nodes=59793`、`mesh_elements=12636`、`mesh_min_element_quality=0.4897`、`mesh_avg_element_quality=0.9540`、`mesh_max_skewness=0.610`、`mesh_max_aspect_ratio=6.37`、`mesh_max_jacobian_ratio=3.18`、`mesh_quality_gates_passed=true`；力学结果 `max_total_deformation_m=1.7110e-5`、`max_equivalent_stress_Pa=32.12 MPa`、`reaction_total_N=1000.0`（位移与 v0.8.0 螺栓基准一致）；生成的 `mech_setup.py` 含 `CAE_MESH_CONTROLS_APPLIED` + `mesh.AddSizing()`，运行目录有 `mesh_extra.json` 且进入 manifest 证据清单。
+- **`mesh-convergence`**：派生 `cantilever_conv091`（`rectangular_cantilever` 基座，`mesh.decision=convergence`），2 档 2.366 / 1.690 mm 均 `succeeded`；排除 `mesh_` 网格统计后比较 `max_equivalent_stress_Pa`（相对变化 10.5%）、`max_total_deformation_m`（0.035%）、`reaction_total_N`（0）；最细相邻档最大相对变化 0.1054 > 0.05 → `converged=false`（如实报未收敛：两档均粗网格、应力未稳）。首次真机暴露出“`mesh_*` 网格统计随加密必然变化却参与收敛比较”的问题，已修复（`mesh_` 前缀不参与判定）并加单测后复跑。
+
+### Offline tests
+
+- 全量 `tests/unit`：**3082 passed, 1 failed**（唯一失败为预先存在的环境问题 `tests/unit/test_thermal_static_chain.py::test_runner_rejects_existing_or_non_ascii_dir`：`G:\测试文件` 现为目录联接，`Path.resolve()` 后成纯 ASCII；与本版无关）。
+- 新增：`test_mesh_contract.py` 11、`test_mesh_gate.py` 10、`test_mesh_script.py` 10、`test_study.py` 33、`test_convergence.py` 33（32 + `mesh_` 统计排除 1）；删除 v0.9.0 的 `test_case_preparation.py` 26 条。
+
+### Scope limits / 未验证
+
+- 未实现/不在本版范围：`face_query` 选择器（按几何特征自动选面）与 inventory 面法向字段 `normal_raw`；工程验收判据（收敛/门槛只做数值与质量门槛判断，不签发验收结论）；子技能/Workbench 等冷启动复用与常驻服务优化；CAD 面名（模型命名面）选面。
+- `mesh-convergence` 的 level case 只保留 `decision: explicit` 与 `global_size_mm`，原 case 的 `refinements` / `quality_gates` 不会带入；它不接 `--study`、不写 `study.json`。
+- `run-case --study` 只登记 run 与更新 `mesh_gate`，不刷新 `study.json` 中记录的 `case.sha256`（手动改 `case.yaml` 后 `study-status` 会报 `case_changed`，旧 runs 标 stale，需重建 study 或手动更新哈希记录）。
+- `start-case --decision optimize` 不传 `--mode` 时固定传 `structural`；若 `--config` 的 YAML 里写了其它 `mode`，必须同时传匹配的 `--mode`，否则子技能拒绝（退出码 2）。结构模式无 `protected_regions` 时子技能自动保守（不删小孔/小凸台）。
+- 质量门槛默认值是 `config/mesh_defaults.yaml` 的 `structural` 段工程初值（0.30 / 0.70 / 0.85 / 5.0 / 10.0 / true），不是产品验收标准；`quality_gates` 只在显式给出时评估。
+
 ## [0.9.0] - 2026-12-20
 
 ### Added — 几何前处理决策门（`geometry_optimization` 块 + `prepare-case`）

@@ -1,4 +1,4 @@
-# 用户输入与统一流水线交接说明（v0.9.0）
+# 用户输入与统一流水线交接说明（v0.9.1）
 
 ## 当前可以一键运行的范围
 
@@ -39,21 +39,45 @@
 - 模板：`templates/bolt_connection_template.yaml`；完整说明/真机基准/边界：`docs/BOLT_CONNECTIONS.md`。夹具示例：`cases/_benchmarks/bolt_cover_case/case.yaml`。
 - 不支持：`preload_N` 预紧、螺纹接触/摩擦/滑移、多材料或 workflow/动态链中的螺栓（会明确拒绝）。
 
-## 几何前处理决策门（v0.9.0）
+## 两个决策门与 study（v0.9.1）
 
-- 适用：任何模型到位后的 case。流程跑到几何前处理这一步时**必须由用户选择**：A 不优化 / B 优化·保守（只选模式）/ C 优化·精细（给一份 SIM-GEOM-OPT YAML）。Agent 按 `SKILL.md` 步骤 0 的模板提问，不得代选。
-- case 字段（可选顶层块）：`geometry_optimization: {decision: ask|skip|optimize, mode: ..., config: ...}`。新模板默认 `ask`；未声明该块的旧 case 行为不变。`ask` 未固化时 `plan` 以退出码 3 报告待决策、`run-case` 拒绝启动。
-- 执行：`prepare-case <case.yaml> --run-id p01 --decision skip|optimize [--mode structural] [--config geom.yaml]`，产物在 `<run-root>\<case_id>\prepare_p01\`。之后 `plan` / `run-case` 一律传它输出的 `case_prepared.yaml`。
-- 选 B / C 的前提：已有源模型的 inventory，且载荷 / 固定 / 热源 / 对流 / 排除区的面选择器全部填好（螺栓用自动找孔即可）。`prepare-case` 会把这些关键面和螺栓孔面自动划进保护区，优化后重新盘点，并按"质心 + 面积"重映射 `face_ids`；任何一个对不上就失败并把派生 case 标记为不可用，不会带着错的面往下算。
-- 退出码：0 成功；2 输入被拒绝（未做改动）；1 已优化但结果不可用（看 `preparation_result.json`，由用户决定重试或改选不优化）。
-- 尚未做真机端到端验证；字段、产物与失败处理详见 `docs/GEOMETRY_OPTIMIZATION.md`。
+v0.9.1 把流程改成「**门 1（模型级，`start-case`）→ 边界条件（手动点选面）→ 门 2（case 级 `mesh.decision`）→ 仿真**」。v0.9.0 的 `prepare-case`、`case_preparation.py`、`GeometryOptimizationSpec` 与 case 级 `geometry_optimization` 块已全部移除（旧 v0.9.0 case 带该块会被契约当未知字段拒绝，删掉即可；不带该块的老 case 行为不变）。
+
+**门 1（模型级几何前处理，必须由用户选择）**
+
+- 模型到位后**必须由用户三选一**：A 不优化 / B 优化·保守（选 mode，用默认规则）/ C 优化·精细（给一份 SIM-GEOM-OPT YAML）。Agent 按 `SKILL.md` 步骤 0 的模板提问，不得代选；`start-case --decision` 必填。
+- 优化会删小圆角 / 倒角 / 碎面 / 小孔 / 凸台，不划网格、不求解，另存新 STEP，原始模型不动；无保护区时子技能自动保守不删小孔/小凸台。
+- 命令：`start-case <model.step> --decision skip|optimize --study-id <id> [--mode structural|thermal-steady|thermal-transient|icepak] [--config geom.yaml] [--study-root DIR] [--timeout-s 300]`。`optimize` 不传 `--mode` 时默认 `structural`；`--config` 的 `mode` 与 `--mode` 必须一致。默认 study 根 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\studies`。
+- study 目录 `<study-root>/<study-id>/` 含：`study.json`、`01_geometry/`（最终模型：skip 为 `source.<ext>`；optimize 为 `final.step` 并附 `optimization_result.json`）、`02_inventory/observed_inventory.json`（对最终模型真机盘点一次）、`03_case/case.yaml`（骨架：`mesh.decision: ask`、`model.file` 指最终几何、materials/loads/supports/selection_rules 注释待补全）、`runs/`。
+- 退出码：0 成功；2 拒绝（参数/模型/study 已存在/优化器拒绝）；1 运行失败（可能在 study 下留半成品目录，复用同一 study-id 前先清理）。
+- 详情：`docs/GEOMETRY_OPTIMIZATION.md`。
+
+**边界条件：在最终几何上手动点选面**
+
+- 读 `02_inventory/observed_inventory.json` 的面清单：`id` / `area_raw` / `centroid_raw` / `surface_type`，圆柱面另有 `radius_raw` / `axis_point_raw` / `axis_direction_raw`。把清单给用户，由用户手动指定 face id，写进 `selection_rules` 的 `face_ids`；也可沿用 `body_extreme_centroid` / `body_ids` / `body_name`。
+- v0.9.1 **不提供按几何特征自动选面的新规则**，inventory **没有面法向字段**；换模型或重新优化后必须重开 study 重新盘点。
+
+**门 2（case 级网格决策，`case.mesh`）**
+
+- `case.mesh` 为可选顶层块（不写等同 `default`）：`decision: ask|default|explicit|convergence`，默认 `ask`（骨架即 `ask`）。`ask` 时 `plan` 退出码 3（`mesh_gate.pending=true`）、`run-case` 拒绝；`convergence` 时 `run-case` 拒绝并提示用 `mesh-convergence`。
+- 除 `decision` 外的设置只在 `explicit` 下允许：`global_size_mm`、`growth_rate`（1.0..5.0）、`capture_curvature`、`curvature_normal_angle_deg`（0<角度<180）、`element_order: linear|quadratic|program_controlled`、`refinements[{target: body|face, body_indices|face_ids, size_mm, behavior: soft|hard}]`、`quality_gates`（键：`min_element_quality`、`min_average_element_quality`、`max_skewness`、`max_aspect_ratio`、`max_jacobian_ratio`、`require_mesh_nonempty`）。其它 decision 带设置会被契约拒绝。
+- `explicit` 不给 `global_size_mm` 时用 `--element-size-mm`（默认 2.0）；两处都给且不一致抛 `ValueError`。`quality_gates` 只有显式写出时才评估并强制（不写只记录指标）；默认阈值取 `config/mesh_defaults.yaml` 的 `structural` 段（0.30 / 0.70 / 0.85 / 5.0 / 10.0 / true）。门槛不过 `run-case` 判 `failed`（error 含「网格质量门槛未通过」）。
+- `explicit` 成功时 `metrics` 含 `mesh_nodes`、`mesh_elements`、`mesh_min_element_quality`、`mesh_avg_element_quality`、`mesh_max_skewness`、`mesh_max_aspect_ratio`、`mesh_max_jacobian_ratio`；网格附加结果在运行目录 `mesh_extra.json`（进 manifest 证据清单）。15 个求解模板的网格段统一由 `ansys/mesh_script.py` 生成。
+- 用户选项：A 原生默认→`decision: default`；B 指定全局尺寸→`explicit` + `global_size_mm`；C 精细→`explicit` + `refinements` + `quality_gates`（可先 `mesh-structural` 预览，独立 spec、不消费 case.yaml）；D 收敛研究→`decision: convergence` 后运行 `mesh-convergence <case.yaml> --run-id <id> [--sizes 2.8,2.0,1.43] [--levels 3] [--factor 1.4] [--tolerance 0.05] [--element-size-mm 2.0]`。
+- `mesh-convergence`：要求 case 的 `mesh.decision == convergence` 且 case 同目录有 `observed_inventory.json`（否则拒绝退出码 2）；逐档写 `level_cases/level_<i>.yaml`（`mesh` 改为 `{decision: explicit, global_size_mm: <该档>}`、相对 model.file 改绝对路径）、逐档 `run_case`（run_id 加 `_L<i>` 后缀）；最细相邻两档最大相对变化 ≤ tolerance 才 `converged=true`，否则 false，无法判定 null；产物 `<run-root>/<case_id>/<run-id>/convergence_result.json` 与 `convergence_report.md`；退出码 0 成功 / 1 失败 / 2 拒绝。**只对比网格变化下指标是否稳定，不构成物理验收。** 不接 `--study`，不写 `study.json`。
+
+**study 状态与运行登记**
+
+- `run-case ... --study <study_dir>`：运行根变为 `<study>/runs`（产物 `<study>/runs/<case_id>/<run_id>/`），结束后在 `study.json` 的 `runs` 中登记（`run_id`/`kind=run-case`/`run_dir`/`status`/`case_sha256`/`model_sha256`/`metrics`/`error`）并更新 `mesh_gate`；登记失败只打印一条 warning JSON，不改变 run-case 判定。
+- `study-status <study_dir>`：重算 final 模型 / inventory / case 的 SHA-256，输出 `status: ok|stale`、`stale_reasons`（`final_model_changed`、`inventory_changed`、`case_changed`）、runs 的 `stale` 标记与 `next_step`；退出码 0 成功（stale 也为 0）、2 拒绝、1 失败。人改了 `case.yaml` 后报 `case_changed`，旧 runs 标 stale（没有自动刷新 `case.sha256` 的命令）。
+- 网格字段细节与验证状态见 `docs/MESHING.md`；门 1 与 study 细节见 `docs/GEOMETRY_OPTIMIZATION.md`。
 
 ## 建议用户交付的最小输入包
 
 1. `CAD`：STEP（`.step/.stp`）或可在 Workbench 导入的格式，单位声明（通常 mm）。
 2. 材料：每个体/体的物理名和目标牌号；显式 `properties`（E/ν/ρ）是 static、随机振动/谐响应/瞬态/疲劳/拓扑及全部 workflow 链的必需项；`steady_thermal` 可显式允许模型默认材料（`--allow-model-default-material`）或给 k/cp；SRS 可选显式单材料 E/ν/ρ override（k/cp、强度字段不接受）；`thermal_static_chain` 需统一材料卡 E/ν/ρ/k/cp。牌号库映射尚未实现，不会静默使用默认钢材。
 3. 坐标系：清楚说明重力方向、载荷方向、固定面、发热体/面和功率 W、PSD/SRS 数据、谐响应频率范围/阻尼、瞬态时程、疲劳 S-N 曲线（用户提供）。
-4. 如果只有几何位置/面描述：先 `inventory` 导出 body/face ID，再通过 `selection_rules` 指定；当前生产脚本不按“底面/安装孔”猜面。
+4. 如果只有几何位置/面描述：先 `inventory`（或 `start-case` 的 `02_inventory`）导出 body/face ID 与面清单，把清单给用户手动指定 face id，再通过 `selection_rules` 指定；当前生产脚本不按“底面/安装孔”猜面，v0.9.1 也没有按几何特征自动选面的新规则与面法向字段。
 5. 验收：材料强度/许用值、变形/应力/温度限值、网格收敛/允许偏差；没有这些则只报告数值与假设，不签发合格结论。
 
 ## 建议工作流
@@ -63,18 +87,30 @@
 $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
 $py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 README 的说明安装
 
-# 0. 几何前处理决策门（v0.9.0，必须先问用户）：plan 的 geometry_optimization_gate.pending=true 时退出码为 3，
-#    按 SKILL.md 步骤 0 的模板询问用户后，三选一执行：
-#      A 不优化      prepare-case G:\<case>\case.yaml --run-id p01 --decision skip
-#      B 优化·保守   prepare-case G:\<case>\case.yaml --run-id p01 --decision optimize --mode structural
-#      C 优化·精细   prepare-case G:\<case>\case.yaml --run-id p01 --decision optimize --config geom.yaml
-#    B/C 需先有源模型的 inventory 与填好的 selection_rules；产物在 <run-root>\<case_id>\prepare_p01\，
-#    走过决策门后下面三条命令改传其中的 case_prepared.yaml（未声明 decision=ask 的旧 case 可直接照下面跑）
+# 0. 门 1（v0.9.1，必须先问用户）：按 SKILL.md 步骤 0 的模板询问后三选一执行，建 study 目录
+#      A 不优化      start-case G:\<model.step> --decision skip --study-id <study-id>
+#      B 优化·保守   start-case G:\<model.step> --decision optimize --study-id <study-id> --mode structural
+#      C 优化·精细   start-case G:\<model.step> --decision optimize --study-id <study-id> --config geom.yaml
+#    产物 <study> = <study-root>\<study-id>\：01_geometry 最终模型、02_inventory\observed_inventory.json、
+#    03_case\case.yaml 骨架（mesh.decision: ask，其余待补全）、study.json、runs\（默认 study-root 见上文）
 
-& $py -X utf8 -m cae_auto.cli plan G:\<case>\case.yaml
-& $py -X utf8 -m cae_auto.cli inventory G:\<case>\case.yaml --run-id inv01 --run-root G:\ansys_work\cae_auto\cases
-# 用 inventory.json 的真实实体/面 ID 填写或修正 case.yaml 的 selection_rules
-& $py -X utf8 -m cae_auto.cli run-case G:\<case>\case.yaml --run-id r01 --run-root G:\ansys_work\cae_auto\cases
+# 1. 读 <study>\02_inventory\observed_inventory.json 的面清单（id/area_raw/centroid_raw/surface_type），
+#    把清单给用户手动指定 face id 写进 selection_rules 的 face_ids，并补全 materials/loads/supports；
+#    再按门 2 用户决定把 <study>\03_case\case.yaml 的 mesh.decision 改为 default/explicit/convergence
+#    （设置项只在 explicit 下允许；不写 mesh 等同 default）
+
+# 2. 离线预检（mesh.decision: ask 时退出码 3，先问用户；不写 mesh 等同 default 照旧）
+& $py -X utf8 -m cae_auto.cli plan <study>\03_case\case.yaml
+
+# 3. 求解并把运行登记到 study.json（产物 <study>\runs\<case_id>\<run_id>\）
+& $py -X utf8 -m cae_auto.cli run-case <study>\03_case\case.yaml --run-id r01 --study <study>
+
+# 4. 查 study 过期（status: ok|stale、stale_reasons、runs stale、next_step）
+& $py -X utf8 -m cae_auto.cli study-status <study>
+
+# 门 2 选项 D（mesh.decision: convergence）：
+# & $py -X utf8 -m cae_auto.cli mesh-convergence <study>\03_case\case.yaml --run-id c01 --sizes 2.8,2.0,1.43 --tolerance 0.05
+# （mesh-convergence 不接 --study、不写 study.json；case 同目录需有 observed_inventory.json）
 ```
 
 模板：`templates/user_case_full_template.yaml`（全域字段参考，不是一键可跑组合；按 `plan` 选定单一路由/链后只启用对应块，互斥块保持注释）；各路由/链的合法模板索引见下文 §v0.7.0 与 `docs/WORKFLOW_CHAINS.md`。

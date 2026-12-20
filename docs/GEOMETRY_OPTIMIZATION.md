@@ -1,129 +1,223 @@
-# 几何前处理决策门与子技能 SIM-GEOM-OPT
+# 门 1：模型级几何前处理决策、`start-case` 与 study 目录（v0.9.1）
 
-`ANSYS-SKILL` 自 v0.4.0 起把几何前处理作为子技能内置于 `subskills/sim-geom-opt/`。**v0.9.0 起它是仿真流程"步骤 0"的决策门**：流程跑到这里必须由用户选择"不优化 / 优化·保守 / 优化·精细"，再由 `prepare-case` 执行用户的选择并完成收尾校验。几何前处理只做 CAD 几何简化：不生成网格、不运行 ANSYS 求解、不生成验证报告。
+> 适用版本：`ANSYS-SKILL` v0.9.1（Windows 本机 ANSYS 2025 R2 / v252）。
+> **v0.9.0 已移除**：`prepare-case` 命令、`src/cae_auto/case_preparation.py`、`GeometryOptimizationSpec` 契约与 case 级 `geometry_optimization` 块已全部删除。v0.9.0 的旧 case 若仍带 `geometry_optimization` 块，会被契约当作未知字段拒绝（删掉该块即可）；不带该块的老 case 行为不变。几何优化子技能 `subskills/sim-geom-opt/` 与单独命令 `optimize-geometry` 保留。
+>
+> 本文是**门 1（模型级几何前处理决策）与 study 目录**的权威说明。门 2（case 级 `mesh.decision`、`case.mesh`、`mesh-convergence`）见 `docs/MESHING.md`；Agent 执行步骤与问法模板见 `SKILL.md` 步骤 0 / 步骤 1。
 
-## 决策门如何工作
+## 1. 流程总览（v0.9.1）
 
-门由 case 的可选顶层块 `geometry_optimization` 驱动（契约见 `contract/models.py::GeometryOptimizationSpec`）：
-
-```yaml
-geometry_optimization:
-  decision: ask          # ask（默认）| skip | optimize
-  mode: structural       # 可选：structural | thermal-steady | thermal-transient | icepak
-  config: geom.yaml      # 可选：SIM-GEOM-OPT YAML，相对路径相对 case 文件所在目录
+```text
+模型 STEP
+  → 门 1（模型级，强制先问用户）：A 不优化 / B 优化·保守（选 mode，用默认规则）/ C 优化·精细（给 SIM-GEOM-OPT YAML）
+  → start-case <model.step> --decision skip|optimize --study-id <id> [--mode ...] [--config geom.yaml]
+  → study 目录（01_geometry 最终模型、02_inventory 盘点、03_case 骨架 case.yaml、study.json）
+  → 步骤 1 边界条件：在最终几何上手动选面（读 observed_inventory.json 面清单，把清单给用户，由用户指定 face id）
+  → 门 2（case 级 mesh.decision）：ask 待用户决策（plan 退出码 3、run-case 拒绝）；用户选 default / explicit / convergence
+  → run-case <case.yaml> --run-id <id> [--study <study 目录>]
+  → study-status <study 目录> 查过期
 ```
 
-| `decision` | `plan` | `run-case` | 说明 |
-|---|---|---|---|
-| 未声明该块 | 照旧；输出 `geometry_optimization_gate.decision=skip` 并提示仍须询问用户 | 照旧 | v0.9.0 之前的全部 case 与夹具都是这种情况，行为零变化 |
-| `ask` | 输出待决策门（`geometry_optimization_gate.pending=true`、`blockers` 含说明）并以**退出码 3** 结束 | **拒绝**（退出码 2） | 新模板默认值；"不问就跑"这条路是堵死的 |
-| `skip` / `optimize` | 照旧 | 照旧 | `optimize` 的派生 case 另带 `prepared_model_sha256`，`run-case` 发现当前模型指纹对不上就拒绝 |
+与 v0.9.0 的区别：决策门从「case 级 `geometry_optimization` + `prepare-case` 派生 case」前移到「模型级 `start-case` + study 目录」。因为门 1 发生在边界条件填写**之前**，所以没有自动保护区、没有优化后选择器重映射——边界条件是在**最终几何**的盘点清单上由用户手动指定的。
 
-`geometry_optimization_gate` 还给出 `recommended_mode`（按分析族推荐：含 `thermal` 为 `thermal-steady`，其余为 `structural`）与 `options`。Agent 的提问模板见 `SKILL.md` 步骤 0。
+## 2. 门 1：模型级几何前处理决策（必须来自用户）
 
-`source_model_sha256` / `prepared_model_sha256` 两个字段由 `prepare-case` 写入派生 case，手写 case 不需要填写。
+模型（STEP/STP）到位后、填写边界条件与求解之前，**必须停下来让用户选择**做不做几何前处理，Agent 不得替用户决定。用户三选一：
 
-## 为什么不能静默挂在 `run-case` 里
+| 选项 | 含义 | 对应命令 |
+|---|---|---|
+| A 不优化 | 用原始模型直接往下走 | `start-case <model.step> --decision skip --study-id <id>` |
+| B 优化·保守 | 选一个优化 `mode`，用该模式默认规则 | `start-case <model.step> --decision optimize --study-id <id> --mode <mode>` |
+| C 优化·精细 | 给一份 SIM-GEOM-OPT YAML 配置（可含 `rules` / `tolerances` / `protected_regions` 等） | `start-case <model.step> --decision optimize --study-id <id> --config geom.yaml [--mode <mode>]` |
 
-几何简化会删除圆角、碎面、小孔、小凸台等拓扑，删除后 body/face ID 会漂移，case 里的 `face_ids` 选择器会指到别的面上。因此 `run-case` 本身不调用几何优化；衔接工作全部放在 `prepare-case` 里显式完成：优化 → 强制重新 `inventory` → 逐个选择器重映射并校验 → 写出一份新的派生 case。原 `case.yaml` 与原始 STEP 始终不被修改。
+**优化器做什么**：调用子技能 `subskills/sim-geom-opt` 对 STEP 做几何清理——会删除小圆角 / 小倒角 / 碎面 / 小孔 / 小凸台等特征；**不划网格、不求解**；另存一份新的 STEP（study 内 `01_geometry/final.step`），**原始模型不动**。
 
-## `prepare-case`
+**`--mode` 取值**：`structural`（默认，不传 `--mode` 时使用）、`thermal-steady`、`thermal-transient`、`icepak`。推荐：静力/螺栓/模态/随机振动/SRS/谐响应/瞬态/疲劳/拓扑为 `structural`；稳态热与热-结构链为 `thermal-steady`。传了 `--config` 且 YAML 里写了 `mode` 时，`--mode` 必须与 YAML 的 `mode` 一致（不一致会被子技能拒绝，退出码 2）。
+
+**无保护区时的保守行为**：结构模式（`structural`）且未提供任何 `protected_regions` 时，子技能会自动关闭删小孔 / 删小凸台（若配置未显式设置这两个规则），只清理小圆角、小倒角、碎面等；若要保留特定特征或要删小孔/小凸台，用户走 C 在 YAML 中显式配置 `protected_regions` / `rules`（完整语法见 `subskills/sim-geom-opt/README.md` 与 `subskills/sim-geom-opt/docs/USER_GUIDE.md`）。
+
+**问法模板**（`SKILL.md` 步骤 0 同款，Agent 可直接照抄）：
+
+```text
+模型已就位：<model.file>。下一步是几何前处理：清理小圆角 / 倒角 / 碎面 / 小孔 / 凸台以便划网格，
+不划网格、不求解，会另存一份新的 STEP，原始模型不动。
+
+  A. 不优化      —— 用原始模型直接往下走
+  B. 优化·保守   —— <recommended_mode> 模式【推荐：本 case 是 <分析族> 工况】，用该模式默认规则
+  C. 优化·精细   —— 我来指定规则 / 阈值 / 保护区（给你一份 SIM-GEOM-OPT YAML）
+```
+
+## 3. `start-case` 命令
 
 ```powershell
+# 在 ANSYS-SKILL 仓库根目录执行
+$env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"; $py = "$PWD\.venv\Scripts\python.exe"
+
 # A 不优化
-& $py -X utf8 -m cae_auto.cli prepare-case <case.yaml> --run-id p01 --decision skip
-# B 优化·保守（只选模式）
-& $py -X utf8 -m cae_auto.cli prepare-case <case.yaml> --run-id p01 --decision optimize --mode structural
-# C 优化·精细（用户 YAML 原样保留，自动保护区追加在后）
-& $py -X utf8 -m cae_auto.cli prepare-case <case.yaml> --run-id p01 --decision optimize --config geom.yaml
+& $py -X utf8 -m cae_auto.cli start-case <model.step> --decision skip --study-id <id>
+# B 优化·保守（省略 --mode 时默认 structural）
+& $py -X utf8 -m cae_auto.cli start-case <model.step> --decision optimize --study-id <id> --mode structural
+# C 优化·精细（YAML 原样交给子技能；若 YAML 里写了 mode，需与 --mode 一致）
+& $py -X utf8 -m cae_auto.cli start-case <model.step> --decision optimize --study-id <id> --config geom.yaml
 ```
+
+### 3.1 参数
 
 | 参数 | 说明 |
 |---|---|
-| `--run-id` | 必填，全新 ASCII 标识；运行目录 `<run-root>\<case_id>\prepare_<run-id>`，已存在即拒绝 |
-| `--decision` | `skip` 或 `optimize`；case 写了 `ask` 时**必填**，且必须来自用户。与 case 声明不一致时按显式参数执行并记入 `assumptions` |
-| `--mode` | 优先级高于 case 块的 `mode`；只给 `--config` 时采用配置文件里的模式 |
-| `--config` | SIM-GEOM-OPT YAML（见 `subskills/sim-geom-opt/README.md`） |
-| `--inventory` | 源模型的盘点；默认取 case 旁的 `observed_inventory.json` |
-| `--run-root` | 默认 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases` |
-| `--timeout-s` | 子技能子进程超时，默认 300 秒 |
+| `<model>` | 输入模型路径（STEP/STP） |
+| `--study-id <id>` | 必填；study 标识，匹配 `^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$`；study 目录若已存在则拒绝（不复用） |
+| `--decision skip\|optimize` | 必填，**必须来自用户**；门 1 的最终决定 |
+| `--mode structural\|thermal-steady\|thermal-transient\|icepak` | 可选；仅在 `--decision optimize` 时生效，不传时默认 `structural` |
+| `--config <YAML>` | 可选；SIM-GEOM-OPT YAML 配置（选项 C）；文件必须存在 |
+| `--study-root <DIR>` | 可选；study 根目录，默认 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\studies` |
+| `--timeout-s <int>` | 可选；优化器子进程超时，默认 300 秒，必须为正整数 |
 
-**skip**：纯离线。只把决定固化进派生 case，模型与配置路径写成绝对路径；case 旁若已有与源模型指纹一致的 inventory，会一并带到派生目录，方便后续 `plan` / `run-case` 直接使用。
+### 3.2 study 目录结构
 
-**optimize**（顺序）：
+study 目录为 `<study-root>/<study-id>/`（路径必须为纯 ASCII）。`skip` 与 `optimize` 都会建立以下结构：
 
-1. 离线预检：模型必须是 `.step` / `.stp`；`mode` 或 `config` 至少给一个；源 inventory 必须存在且 `model_sha256` 与源模型一致（没有则自动 `inventory` 一次，写回默认位置）。
-2. 解析全部面目标：`supports` / `loads` / `thermal.sources` / `thermal.convection_targets` / 谐响应与瞬态的 `excitation.target` / 拓扑 `exclude_regions` 中按面规则（`face_ids`、`body_extreme_centroid`）解析的选择器，加上 `bolts[].connection=beam` 匹配到的参考 / 移动孔面。**任何一个解析不了就拒绝**（退出码 2），不带着未保护的关键面去优化。
-3. 生成保护区并调用 `optimize-geometry`（见下）。
-4. 对优化后的模型强制重新 `inventory`。
-5. 选择器重映射与校验（见下）。
-6. 写出派生 case；有螺栓时在新 inventory 上重新匹配孔面。
-7. 写 `preparation_result.json`。
+```text
+<study-root>/<study-id>/
+  study.json                         # 研究状态文件（见 §3.4）
+  01_geometry/
+    source.<ext>                     # 源模型副本（SHA-256 与输入核对一致）
+    final.step                       # 仅 optimize：优化器输出的最终 STEP
+    optimization_result.json         # 仅 optimize：优化器 JSON 结果（模式、前后计数、删除特征摘要、警告等）
+  02_inventory/
+    observed_inventory.json          # 对最终模型做的真机盘点（含 model_sha256，与最终模型绑定）
+  03_case/
+    case.yaml                        # 骨架 case（见 §3.3）
+  runs/                              # run-case --study 的运行输出根
+```
 
-### 自动保护区
+- `skip`：最终模型就是 `01_geometry/source.<ext>`（源模型扩展名），无 `final.step` / `optimization_result.json`，`study.json` 的 `model.optimized=false`。
+- `optimize`：最终模型是 `01_geometry/final.step`；`start-case` 只调用一次几何优化，**随后对最终模型做一次真机盘点**并核对 `inventory.model_sha256 == final_sha256`；若优化未成功、输出为空、盘点或绑定失败，命令以退出码 1 失败（可能留下半成品 study 目录，见 §3.5）。
+- `start-case` 不做自动保护区、不做选择器重映射：边界条件尚未填写，选面在下一步基于最终几何的盘点清单手动完成（见 §4）。
 
-每个关键面生成一个球形保护区：球心取 inventory 的面质心，半径取 `max(50 µm, 1% × √(面积/π))`（按模型单位换算）。子技能把"包围盒包含球心"的候选面视为受保护，所以小球只命中关键面自身和它面上的特征，不会把周围一圈都冻住。类型按角色翻译：结构模式下固定面 → `constraint`、载荷面 → `load`、螺栓孔面 → `contact`；热模式下热源 → `heat_source`、对流面 → `cooling`；其余一律 `critical`（所有模式都接受）。按体选择的目标（例如整个体发热）不生成保护区，会列在结果的 `unprotected_body_targets` 里。
+### 3.3 骨架 `case.yaml`
 
-合并后的完整配置写在运行目录的 `geom_config.yaml`，用户原有配置原样保留，自动区追加在后；同名时自动区加序号而不是覆盖用户区。
+`03_case/case.yaml` 由 `start-case` 写出，内容为：
 
-> **注意**：结构模式只要存在任何一个保护区，子技能的"删小孔 / 删小凸台"就会启用（一个保护区都没有时才自动关闭）。自动保护区只覆盖上面列出的关键面，其余小孔会被删。另有必须保留的特征时，走"优化·精细"并在 YAML 里补 `protected_regions`。
+```yaml
+schema_version: "1.0"
+case_id: "<study_id>"
+title: ""
+model:
+  file: ../01_geometry/<最终模型文件名>   # skip 为 source.<ext>，optimize 为 final.step
+  units: mm
+mesh:
+  decision: ask
+# 待补全（用 02_inventory/observed_inventory.json 里的 face id）：
+# materials: [...]
+# loads: [...]
+# supports: [...]
+# selection_rules: {...}
+```
 
-### 选择器重映射
+- 骨架里 `materials` / `loads` / `supports` / `selection_rules` 是注释掉的，**补全前不满足 CaseSpec 必填项属于正常**（此时 `plan` 会因契约缺必填项报错，补全后再 `plan`）。
+- `mesh.decision: ask` 让骨架天然带上**门 2**：不处理它，`plan` 退出码 3、`run-case` 拒绝。
+- `model.file` 是相对 `03_case/` 的路径，指向最终几何。
 
-优化后 face ID 会整体漂移。`prepare-case` 按"质心 + 面积"在新旧两份 inventory 之间给每个旧面找回对应的新面（质心绝对容差 1 µm，面积相对容差 1e-4，均按模型单位换算）：
+### 3.4 `study.json` 字段
 
-- `face_ids` 规则：每个旧 ID 都唯一匹配才改写成新 ID；否则该选择器失败。
-- `body_extreme_centroid` 规则：在新 inventory 上重新解析，必须与"旧结果经映射后的面集合"完全一致；规则本身不变。
-- `body_ids` / `body_name` 规则：在新 inventory 上重新解析，解析到的实体必须不变；体积变化记入报告。
-- 螺栓手工指定的 `reference_face_ids` / `mobile_face_ids` 按同一映射改写。
+`start-case` 成功后写出（`schema_version: "1.0"`），后续 `run-case --study` 与 `study-status` 会更新/使用它：
 
-状态有四种：`verified`（ID 没变）、`remapped`（已改写）、`failed`（被字段引用但对不上：`lost` 找不到、`ambiguous` 多个候选、`merged` 被合并）、`kept_unreferenced`（没有被任何字段引用，对不上也原样保留并给出警告）。**不猜**：找不到或有歧义一律算失败。
-
-### 失败处理与退出码
-
-| 退出码 | 含义 | 现场 |
-|---|---|---|
-| 0 | 成功 | 派生 case 与 `preparation_result.json` 可用 |
-| 2 | 输入被拒绝，未做任何改动 | `ask` 未给 `--decision`、选择器未填、inventory 指纹不一致、模型不是 STEP、运行目录已存在、子技能拒绝等 |
-| 1 | 已优化但结果不可用 | 被引用的选择器或螺栓孔面对不上。派生 case 已被改回 `decision: ask`，`run-case` 会继续拒绝；优化后的 STEP、新 inventory 与结果报告保留在运行目录供排查 |
-
-结果为 1 时，向用户报告 `preparation_result.json` 的 `selector_remap` 与 `error`，由用户决定重试（把相关面加入保护区，或关闭 `unify_same_domain`）还是改选不优化。
-
-### 产物
-
-运行目录 `<run-root>\<case_id>\prepare_<run-id>\`：
-
-| 文件 | 说明 |
+| 字段 | 说明 |
 |---|---|
-| `case_prepared.yaml` | 派生 case：`geometry_optimization` 已固化、`model.file` 指向实际使用的模型、`face_ids` 已重映射。后续 `plan` / `run-case` 一律传它 |
-| `observed_inventory.json` | 优化后模型（skip 时为源模型）的盘点，带 `model_sha256` |
-| `optimized.step` | 优化后的 STEP（仅 optimize） |
-| `geom_config.yaml` | 合并后的完整几何前处理配置（仅 optimize） |
-| `preparation_result.json` | 完整结果：决定、保护区、优化摘要、逐选择器重映射报告、失败明细、假设与警告 |
+| `study_id` / `created_at` / `updated_at` / `tool_version` | 标识、UTC 时间戳（`YYYY-MM-DDTHH:MM:SSZ`）、生成时的工具版本 |
+| `model.source` | 源模型绝对路径与 SHA-256 |
+| `model.final` | 最终模型相对 study 的 POSIX 路径与 SHA-256 |
+| `model.optimized` | 是否执行了几何优化 |
+| `geometry_gate` | 门 1 决定：`decision`、`mode`（skip 为 `null`）、`config`（绝对路径或 `null`）、`executed_at` |
+| `inventory` | `02_inventory/observed_inventory.json` 的相对路径、SHA-256、`model_sha256`（等于最终模型 SHA-256） |
+| `case` | `03_case/case.yaml` 的相对路径与 SHA-256 |
+| `mesh_gate` | 门 2 状态：start-case 写出 `{"decision": "ask"}`；`run-case --study` 结束后更新为 case 的 `mesh.decision`（未声明时为 `default`） |
+| `runs` | 运行记录列表，初始为空；`run-case --study` 逐条追加/按 `run_id` 去重更新 |
 
-## 单独调用 `optimize-geometry`
+`start-case` 成功时 stdout 为 JSON，包含 `status: "succeeded"`、`study_id`、`study_dir`、`decision`、`final_model`、`final_model_sha256`、`inventory`、`inventory_model_sha256`、`case` 与完整 `study` 对象。
 
-不经决策门直接使用子技能的入口保持不变：
+### 3.5 退出码与失败现场
+
+| 退出码 | 含义 | 典型情形 |
+|---|---|---|
+| 0 | 成功 | study 目录、最终模型、盘点、骨架 case 与 `study.json` 均可用 |
+| 2 | 拒绝（参数/输入错误，或优化器拒绝） | `--decision` 非 `skip`/`optimize`；study-id 非法或 study 目录已存在；模型不存在/不是文件；`--config` 不存在；未知 `--mode`；`--config` 的 `mode` 与 `--mode` 冲突；优化器子技能被拒绝（`GeometryOptimizationError`，含找不到子技能/隔离 venv、子技能返回 `rejected`） |
+| 1 | 运行失败 | 优化器超时；优化未成功/输出模型不存在或为空；源模型副本 SHA-256 不一致；真机盘点失败或 `inventory.model_sha256` 与最终模型不一致；其它 `RuntimeError` / `OSError` |
+
+- 参数校验在创建 study 目录之前完成，拒绝（退出码 2）不会留下目录。
+- 运行期失败（退出码 1）**可能在 study 目录下留下半成品**（例如已复制源模型或已建子目录）；想用同一个 `study-id` 重试，先清理该 study 目录再运行（`start-case` 也会因目录已存在而拒绝复用）。
+
+## 4. 门 1 之后的步骤：边界条件（手动点选面）与门 2
+
+**边界条件**（`SKILL.md` 步骤 1）：在最终几何上手动选面，Agent 不要猜。
+
+1. 读 `02_inventory/observed_inventory.json` 的面清单：每个面给出 `id`、`area_raw`、`centroid_raw`、`surface_type`；圆柱面另有 `radius_raw`、`axis_point_raw`、`axis_direction_raw`（可据此识别螺栓孔）。
+2. 把清单（或与工况相关的候选面摘要）给用户，由用户手动指定 face id，写进 `selection_rules` 的 `face_ids` 规则（`mode: face_ids` + `ids: [...]`）；也可沿用 `body_extreme_centroid` / `body_ids` / `body_name` 规则选择体或按体求极值面。
+3. 补全 `03_case/case.yaml` 的 `materials`、`loads`、`supports`、`selection_rules`。
+
+**v0.9.1 不提供按几何特征自动选面的新规则，也没有面法向字段**（inventory 面记录不含法向向量；`face_ids`、`body_extreme_centroid`、`body_ids`、`body_name` 是全部选择规则模式）。模型若被改动或重新优化，必须重开 study 重新盘点，旧 face id 不作数。
+
+**门 2**（case 级网格决策）：`case.mesh` 可选块，`decision: ask|default|explicit|convergence`（不写 `mesh` 等同 `default`；骨架是 `ask`，`plan` 退出码 3、`run-case` 拒绝）。用户选 A 原生默认 → `decision: default`；B 指定全局尺寸 → `explicit` + `global_size_mm`；C 精细 → `explicit` + `refinements` / `quality_gates` 等（可先 `mesh-structural` 预览）；D 收敛研究 → `decision: convergence` 后运行 `mesh-convergence`。字段、约束、指标与退出码详见 `docs/MESHING.md` 与 `SKILL.md` 步骤 1。
+
+## 5. study 状态与运行登记
+
+### 5.1 `study-status <study_dir>`
+
+```powershell
+& $py -X utf8 -m cae_auto.cli study-status <study_dir>
+```
+
+- 重算 `study.json` 记录的最终模型、inventory、case 的 SHA-256，并与记录值比对；同时核对 inventory 的 `model_sha256` 是否等于当前最终模型 SHA-256、inventory 是否可读。
+- stdout JSON 顶层含：`study_id`、`study_dir`、`status`（`ok` 或 `stale`）、`stale_reasons`、`model`、`inventory`、`case`、`runs`、`next_step`。
+- `stale_reasons` 取值：`final_model_changed`、`inventory_changed`、`case_changed`。
+- `runs` 列出 `study.json` 中每条运行记录：`run_id`、`kind`、`status`、`stale`、`error`。任一 `stale_reasons` 非空、或最终模型/case 文件缺失、或该 run 记录的 `case_sha256` / `model_sha256` 与当前值不一致时，`stale=true`。
+- `next_step`：有过期产物时提示按 final 模型 → inventory → case 顺序重新生成并更新 runs；仅有过期 run 时提示重跑；有 run 且无过期时提示查看结果或修改 case 后重新 `plan`；无 run 时提示填写 `03_case/case.yaml`（materials/loads/supports/selection_rules）再运行 `plan`。
+- 退出码：**0** 成功（即使 `status: "stale"` 也返回 0，以 `status` 字段判断）；**2** 拒绝（`study.json` 不存在/无法解析/`schema_version` 非法等）；**1** 运行失败（`OSError` 等）。
+
+**典型过期情形**：人手动改了 `03_case/case.yaml` 后，`study-status` 报 `case_changed`，旧 runs 全部标 `stale=true`。当前 `run-case --study` 只登记新 run 与更新 `mesh_gate`，**不会**刷新 `study.json` 里记录的 `case.sha256`——没有自动刷新命令；确认改动是预期的后可重建 study（换新 study-id），或由维护者更新 `study.json` 中的哈希记录。
+
+### 5.2 `run-case --study <study_dir>`
+
+```powershell
+& $py -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01 --study <study_dir> [--timeout-s 1800] [--setup-timeout-s 600]
+```
+
+- `--study` 指向含 `study.json` 的 study 目录（先校验 `study.json` 可加载，否则拒绝退出码 2）。
+- 运行根变为 `<study>/runs`（忽略/覆盖 `--run-root`）：产物在 `<study>/runs/<case_id>/<run_id>/`。
+- 运行结束后在 `study.json` 的 `runs` 中登记（按 `run_id` 去重更新）：`run_id`、`kind: "run-case"`、`run_dir`（study 内为相对 study 的 POSIX 路径）、`status`、`case_sha256`、`model_sha256`、`metrics`（仅 `succeeded` 时写入指标，否则 `{}`）、`error`、`recorded_at`、`updated_at`；同时把 `mesh_gate` 更新为 case 的 `mesh.decision`（未声明 `mesh` 块时为 `default`）。
+- **登记失败只打印一条 warning JSON**（`{"status": "warning", "study_record_error": "..."}`），**不改变** `run-case` 的判定与退出码。
+- 同一 `run_id` 已有运行目录时 `run-case` 按既有规则拒绝复用（退出码 2）。
+
+以上由 CLI 完成；`mesh-convergence` 没有 `--study` 参数，不写入 `study.json`。
+
+## 6. 单独调用 `optimize-geometry`
+
+`optimize-geometry` 命令保留，仍可手工直接驱动子技能（流程中应走 `start-case`，由它建立 study 并冻结最终模型与盘点）：
 
 ```powershell
 & $py -X utf8 -m cae_auto.cli optimize-geometry <original.step> `
-  --mode structural --config <sim_geom_opt.yaml> --output <optimized.step>
+  --mode structural [--config <sim_geom_opt.yaml>] --output <optimized.step> [--timeout-s 300]
 ```
 
-`--mode` 可选值：`structural`、`thermal-steady`、`thermal-transient`、`icepak`；`--config` 可省略，省略时使用该模式的保守默认规则。这种方式不会做保护区生成、重新盘点与选择器重映射，流程中应走 `prepare-case`。
+- `--mode` 可选值：`structural`、`thermal-steady`、`thermal-transient`、`icepak`；不传时由子技能采用配置文件里的 `mode` 或默认 `structural`；`--config` 可省略（省略时用该模式的保守默认规则）。
+- `--output` 必填，必须与输入不同；原模型只读。
+- 退出码：0 成功（stdout 为单个 JSON）；2 输入被拒绝（`GeometryOptimizationError` / `ValueError` / `FileNotFoundError` / `FileExistsError`）。
+- 这种方式不做 study 目录、不自动盘点、不写 `study.json`，也不做任何保护区或选择器映射。
 
-桥接层只使用标准库，优先读取：
+桥接层（`src/cae_auto/geometry_optimization.py`）只使用标准库，定位子技能与解释器：
 
 - `SIM_GEOM_OPT_HOME`：覆盖子技能根路径；默认定位本仓库 `subskills/sim-geom-opt`；
 - `SIM_GEOM_OPT_PYTHON`：优化器 Python 解释器；否则使用其 `.venv\Scripts\python.exe`。
 
-优化器在独立子进程中运行，**不会向 ANSYS-SKILL 的 `.venv` 安装 OCP/VTK**。标准输出为单个 JSON，包含模式、优化前后实体/面/边数量、体积、被移除特征摘要和警告。原模型始终只读，优化结果写入 `--output`；输入输出不能为同一路径。
+优化器在独立子进程中运行，**不会向 ANSYS-SKILL 的 `.venv` 安装 OCP/VTK**。标准输出为单个 JSON，包含模式、优化前后实体/面/边数量、体积、被移除特征摘要和警告。
 
-## 已知边界与未验证项
+## 7. 已知边界与未验证项
 
-- **尚未做真机端到端验证**：本功能的离线单测用假的优化器与盘点器覆盖了门控、保护区、重映射与全部失败路径（`tests/unit/test_case_preparation.py`），但没有在真实 Workbench + OpenCascade 上跑过完整链路。
-- 重映射依赖两个未被真机证实的假设：ANSYS 导入 STEP 后的面质心 / 面积与优化前对未受影响的面保持一致（1 µm / 1e-4 以内）；ANSYS inventory 的质心与 OCP 的面包围盒处于同一坐标系与单位。任一假设不成立会表现为选择器"对不上"而失败（不会静默放过），届时需要放宽容差或改用别的匹配依据。
-- 自动保护区只保护关键面自身，不保护关键面附近的特征；关键面被邻近删除连带合并的情况由重映射校验拦截。
-- 匹配容差目前是模块常量（`case_preparation.py` 顶部），CLI 未暴露。
-
-规则、阈值、`protected_regions` 的完整语法见 `subskills/sim-geom-opt/README.md` 与 `subskills/sim-geom-opt/docs/USER_GUIDE.md`。
+- **无自动保护区 / 无选择器重映射**：`start-case` 在边界条件填写之前执行，不做关键面自动保护，也不重映射 `face_ids`。需要保留特定面或特征时，用户走 C 并在 YAML 里写 `protected_regions` / `rules`；结构模式无保护区时子技能自动不删小孔/小凸台（只清理小圆角、小倒角、碎面等）。
+- **`--config` 的 `mode` 与 `--mode` 必须一致**：`start-case --decision optimize` 不传 `--mode` 时固定传 `structural` 给优化器；YAML 里写了 `mode: thermal-steady` 等其它模式时必须同时传匹配的 `--mode`，否则被拒绝（退出码 2）。
+- **study-id / study 路径为纯 ASCII**：`study-id` 需匹配 `^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$`，解析后的 study 路径也必须纯 ASCII。
+- **运行失败可能留半成品目录**：退出码 1 的 `start-case` 可能已创建 study 目录；复用同一 `study-id` 前先清理它。
+- **study 哈希不自动刷新**：`run-case --study` 只追加 run 记录与更新 `mesh_gate`，不改写 `case.sha256`；手动改 `case.yaml` 后 `study-status` 会报 `case_changed` 并把旧 runs 标 stale。
+- **真机端到端验证**：离线单测覆盖了 `start-case` 的 skip/optimize 分支、study 状态与收敛研究逻辑；`start-case` 的 Workbench 盘点 + 子技能 OpenCascade 优化完整链路的真机结果见 `CHANGELOG.md` `[0.9.1]`。
+- 子技能本身的规则、阈值、`protected_regions` 完整语法见 `subskills/sim-geom-opt/README.md` 与 `subskills/sim-geom-opt/docs/USER_GUIDE.md`；几何前处理只做 CAD 几何简化，不生成网格、不运行 ANSYS 求解、不生成验证报告。

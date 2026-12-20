@@ -132,4 +132,4 @@ workflow:
 - 疲劳的 harmonic/transient/random_vibration 上游；
 - 拓扑优化的 modal/harmonic/thermal 准则链与 Design Validation 几何/模型下游验证链；
 - 多材料/多活动体/接触、螺栓预紧、参数化阻尼、更多模态、输出指标选择；
-- 独立网格交接（`mesh-structural/thermal → run-case`）与统一 study 编排，另行处理。
+- 独立网格交接与统一 study 编排：v0.9.1 已落地——求解阶段的网格设置经门 2 的 `case.mesh`（`explicit`）交给 `run-case`（15 个求解模板网格段统一由 `ansys/mesh_script.py` 生成），网格收敛研究用 `mesh-convergence`；study 目录由 `start-case` 建立，`run-case --study` 登记运行、`study-status` 查过期（见 `docs/GEOMETRY_OPTIMIZATION.md`、`docs/MESHING.md`）。`mesh-structural` / `mesh-thermal` 保留为独立预览/评估命令（不消费 `case.yaml`）。
