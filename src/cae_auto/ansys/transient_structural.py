@@ -54,6 +54,7 @@ import re
 from dataclasses import dataclass
 
 from .mechanical_static import SingleMaterialOverride
+from .mesh_script import MeshOptions, render_mesh_block
 
 METHOD_MSUP = "msup"
 METHOD_DIRECT = "direct"
@@ -788,10 +789,8 @@ def configure_mesh(model):
     mesh = model.Mesh
     # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
     # ElementSize; disable adaptive sizing before assigning ElementSize last.
-    mesh.UseAdaptiveSizing = False
-    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
     DATA["mesh"] = mesh
-    result = mesh.GenerateMesh()
+@MESH_GENERATE_BLOCK@
     RES["mesh_generate_return"] = clean(result) if result is not None else "None"
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
@@ -1235,7 +1234,9 @@ def _python_literal(value: object) -> str:
     raise TypeError(f"unsupported literal type: {type(value)!r}")
 
 
-def render_transient_structural_setup(config: TransientStructuralSetup) -> str:
+def render_transient_structural_setup(
+    config: TransientStructuralSetup, *, mesh_options: MeshOptions | None = None
+) -> str:
     """Render an ASCII IronPython 2.7 Mechanical setup script."""
 
     config.validate()
@@ -1273,6 +1274,9 @@ def render_transient_structural_setup(config: TransientStructuralSetup) -> str:
             material.density_kg_m3 if material is not None else 0.0
         ),
         "@RESULT_PREFIX@": json.dumps(config.result_prefix),
+        "@MESH_GENERATE_BLOCK@": render_mesh_block(
+            mesh_options, indent="    ", result_var="result"
+        ),
     }
     script = _SETUP_TEMPLATE
     for token, value in replacements.items():

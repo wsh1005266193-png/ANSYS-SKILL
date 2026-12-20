@@ -106,6 +106,180 @@ def _validate_element_size_mm(value: Any) -> float:
     return float(value)
 
 
+_MESH_DECISION_OPTIONS = ("default", "explicit", "convergence")
+
+
+def _mesh_settings_summary(spec: Any) -> dict[str, Any]:
+    return {
+        "global_size_mm": None if spec is None else spec.global_size_mm,
+        "growth_rate": None if spec is None else spec.growth_rate,
+        "capture_curvature": None if spec is None else spec.capture_curvature,
+        "curvature_normal_angle_deg": (
+            None if spec is None else spec.curvature_normal_angle_deg
+        ),
+        "element_order": None if spec is None else spec.element_order,
+        "refinement_count": 0 if spec is None else len(spec.refinements),
+        "quality_gates": {} if spec is None else dict(spec.quality_gates),
+    }
+
+
+def mesh_gate(case: CaseSpec) -> dict[str, Any]:
+    """门 2（网格方案）的当前状态，供 plan 输出与 run-case 门控判断。"""
+    spec = case.mesh
+    decision = spec.decision if spec is not None else "default"
+    pending = decision == "ask"
+    if spec is None:
+        note = "mesh 未声明，按 default 处理（原生默认网格）"
+    elif pending:
+        note = (
+            "网格方案待用户决策：请先询问用户（default 原生默认 / explicit 精细设置 / convergence 收敛研究），"
+            "再把 case.mesh.decision 改为对应值"
+        )
+    elif decision == "default":
+        note = "mesh.decision=default：原生默认网格（全局 --element-size-mm，默认 2.0 mm）"
+    elif decision == "explicit":
+        note = "mesh.decision=explicit：使用 case.mesh 给出的网格设置"
+    else:
+        note = "mesh.decision=convergence：请运行 mesh-convergence 做网格收敛研究"
+    return {
+        "declared": spec is not None,
+        "decision": decision,
+        "pending": pending,
+        "options": list(_MESH_DECISION_OPTIONS),
+        "note": note,
+        "settings": _mesh_settings_summary(spec),
+    }
+
+
+def _resolve_mesh_options(case: CaseSpec, *, element_size_mm: float) -> tuple[Any, float]:
+    """Resolve (MeshOptions | None, effective element size mm) for run-case/plan."""
+    spec = case.mesh
+    if spec is None or spec.decision == "default":
+        return None, element_size_mm
+    if spec.decision == "ask":
+        raise UnsupportedPipelineCase(
+            "网格方案尚未决策（mesh.decision=ask）：请先询问用户（default / explicit / convergence），"
+            "把 case.mesh.decision 改为对应值后再运行"
+        )
+    if spec.decision == "convergence":
+        raise UnsupportedPipelineCase(
+            "case.mesh.decision=convergence：请运行 mesh-convergence 做网格收敛研究；run-case 不直接执行"
+        )
+    effective_size = element_size_mm
+    if spec.global_size_mm is not None:
+        if (
+            abs(element_size_mm - 2.0) > 1e-12
+            and abs(element_size_mm - float(spec.global_size_mm)) > 1e-12
+        ):
+            raise ValueError(
+                f"网格尺寸冲突：case.mesh.global_size_mm={spec.global_size_mm} 与 "
+                f"--element-size-mm={element_size_mm} 不一致；只保留一个"
+            )
+        effective_size = float(spec.global_size_mm)
+    from cae_auto.ansys.mesh_script import MeshOptions
+
+    refinements = tuple(
+        {
+            "target": item.target,
+            "ids": list(item.body_indices if item.target == "body" else item.face_ids),
+            "size_mm": float(item.size_mm),
+            "behavior": item.behavior,
+        }
+        for item in spec.refinements
+    )
+    return (
+        MeshOptions(
+            growth_rate=spec.growth_rate,
+            capture_curvature=spec.capture_curvature,
+            curvature_normal_angle_deg=spec.curvature_normal_angle_deg,
+            element_order=spec.element_order,
+            refinements=refinements,
+            write_quality=True,
+        ),
+        effective_size,
+    )
+
+
+def _parse_mesh_count(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) and value.is_integer() else None
+    if isinstance(value, str):
+        token = value.strip().split()[0] if value.strip() else ""
+        try:
+            number = float(token)
+        except ValueError:
+            return None
+        return int(number) if math.isfinite(number) and number.is_integer() else None
+    return None
+
+
+def _apply_mesh_extras(
+    case: CaseSpec, run_dir: Path, metrics: dict[str, Any]
+) -> tuple[dict[str, Any], str | None]:
+    """Read mesh_extra.json (explicit mesh) and merge stats/quality into metrics.
+
+    Returns (extra_metrics, error_or_None). Only called when MeshOptions were passed,
+    i.e. the case asked for explicit mesh settings; quality_gates are evaluated only
+    when the case gives them explicitly (older/default cases keep old behavior).
+    """
+    extra_path = run_dir / "mesh_extra.json"
+    if not extra_path.is_file():
+        return {}, "缺少网格附加结果 mesh_extra.json（explicit 网格设置未生效或脚本未写出质量指标）"
+    try:
+        extra = json.loads(extra_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {}, f"mesh_extra.json 无法读取: {exc}"
+    if not isinstance(extra, dict):
+        return {}, "mesh_extra.json 不是 JSON 对象"
+
+    from cae_auto.meshing.common.defaults import structural_defaults
+    from cae_auto.meshing.common.quality import (
+        evaluate_quality_gates,
+        merge_quality_gates,
+        normalize_mechanical_metrics,
+    )
+
+    raw_stats = extra.get("mesh_stats") if isinstance(extra.get("mesh_stats"), dict) else {}
+    raw_quality = extra.get("quality") if isinstance(extra.get("quality"), dict) else {}
+    normalized = normalize_mechanical_metrics(raw_quality)
+
+    extra_metrics: dict[str, Any] = {}
+    nodes = _parse_mesh_count(raw_stats.get("nodes"))
+    elements = _parse_mesh_count(raw_stats.get("elements"))
+    if nodes is not None:
+        extra_metrics["mesh_nodes"] = nodes
+    if elements is not None:
+        extra_metrics["mesh_elements"] = elements
+    quality_pairs = (
+        ("mesh_min_element_quality", "ElementQuality", "minimum"),
+        ("mesh_avg_element_quality", "ElementQuality", "average"),
+        ("mesh_max_skewness", "Skewness", "maximum"),
+        ("mesh_max_aspect_ratio", "AspectRatio", "maximum"),
+        ("mesh_max_jacobian_ratio", "JacobianRatio", "maximum"),
+    )
+    for key, metric_name, field_name in quality_pairs:
+        value = (normalized.get(metric_name) or {}).get(field_name)
+        if value is not None:
+            extra_metrics[key] = value
+
+    override_gates = case.mesh.quality_gates if case.mesh is not None else {}
+    if not override_gates:
+        return extra_metrics, None
+
+    defaults = structural_defaults()["quality_gates"]
+    gates = merge_quality_gates(defaults, override_gates)
+    gate_result = evaluate_quality_gates(gates, normalized, raw_stats)
+    extra_metrics["mesh_quality_gates_passed"] = bool(gate_result["passed"])
+    if gate_result["passed"]:
+        return extra_metrics, None
+    failed = [item["name"] for item in gate_result["checks"] if not item["passed"]]
+    return extra_metrics, "网格质量门槛未通过: " + ", ".join(failed)
+
+
 def preview_case(
     case_path: str | Path,
     *,
@@ -253,6 +427,11 @@ def preview_case(
             blockers.append(f"bolts: {exc}")
         else:
             bolt_resolution_info = bolt_resolved.to_dict() if bolt_resolved is not None else None
+    mesh_gate_info = mesh_gate(case)
+    if mesh_gate_info["pending"]:
+        blockers.append(
+            "mesh.decision=ask 待用户决策；请先询问用户网格方案（default / explicit / convergence）后修改 case.mesh"
+        )
     one_shot = bool(
         route_error is None
         and single_route is not None
@@ -278,6 +457,7 @@ def preview_case(
         "blockers": blockers,
         "workflow_plan": workflow_dict,
         "bolt_resolution": bolt_resolution_info,
+        "mesh_gate": mesh_gate_info,
     }
 
 
@@ -1017,6 +1197,7 @@ def _prepare_route(
     *,
     element_size_mm: float,
     allow_model_default_material: bool,
+    mesh_options: Any = None,
 ) -> tuple[str, str, str, str, tuple[str, ...], dict[str, Any], Any]:
     element_size_mm = _validate_element_size_mm(element_size_mm)
     route = classify_case(case)
@@ -1028,7 +1209,7 @@ def _prepare_route(
             allow_model_default_material=allow_model_default_material,
         )
         setup, readback = (
-            render_thermal_structural_setup(resolved.setup),
+            render_thermal_structural_setup(resolved.setup, mesh_options=mesh_options),
             render_thermal_structural_readback(),
         )
         template = "Steady-State Thermal -> Static Structural"
@@ -1039,7 +1220,7 @@ def _prepare_route(
             case, inventory, element_size_mm=element_size_mm
         )
         setup, readback = (
-            render_mechanical_static_loads_setup(setup_config),
+            render_mechanical_static_loads_setup(setup_config, mesh_options=mesh_options),
             render_mechanical_static_readback(),
         )
         template = "Static Structural"
@@ -1060,7 +1241,7 @@ def _prepare_route(
             case, inventory, element_size_mm=element_size_mm
         )
         setup, readback = (
-            render_multi_material_static_setup(resolved.setup),
+            render_multi_material_static_setup(resolved.setup, mesh_options=mesh_options),
             render_multi_material_readback(),
         )
         template = "Static Structural"
@@ -1075,12 +1256,14 @@ def _prepare_route(
         )
         if resolved.thermal_property_override is not None:
             setup = render_thermal_setup_with_override(
-                resolved.setup, resolved.thermal_property_override
+                resolved.setup,
+                resolved.thermal_property_override,
+                mesh_options=mesh_options,
             )
             readback = render_thermal_material_readback()
         else:
             setup, readback = (
-                render_mechanical_thermal_setup(resolved.setup),
+                render_mechanical_thermal_setup(resolved.setup, mesh_options=mesh_options),
                 render_mechanical_thermal_readback(),
             )
         template = "Steady-State Thermal"
@@ -1093,7 +1276,10 @@ def _prepare_route(
             else case
         )
         resolved = build_modal_random_setup_from_case(resolve_case, inventory, element_size_mm=element_size_mm)
-        setup, readback = render_modal_random_setup(resolved.setup), render_modal_random_readback()
+        setup, readback = (
+            render_modal_random_setup(resolved.setup, mesh_options=mesh_options),
+            render_modal_random_readback(),
+        )
         template = "Random Vibration"
         assumptions = tuple(resolved.assumptions)
         resolution = {"active_body_ids": list(resolved.active_body_ids), "audits": [a.to_dict() for a in resolved.audits]}
@@ -1104,7 +1290,10 @@ def _prepare_route(
             else case
         )
         resolved = build_modal_shock_setup_from_case(resolve_case, inventory, element_size_mm=element_size_mm)
-        setup, readback = render_modal_shock_setup(resolved.setup), render_modal_shock_readback()
+        setup, readback = (
+            render_modal_shock_setup(resolved.setup, mesh_options=mesh_options),
+            render_modal_shock_readback(),
+        )
         template = "Modal+ResponseSpectrum"
         assumptions = tuple(resolved.assumptions)
         resolution = {"active_body_ids": list(resolved.active_body_ids), "audits": [a.to_dict() for a in resolved.audits]}
@@ -1113,7 +1302,7 @@ def _prepare_route(
             case, inventory, element_size_mm=element_size_mm
         )
         setup, readback = (
-            render_prestressed_modal_random_setup(resolved.setup),
+            render_prestressed_modal_random_setup(resolved.setup, mesh_options=mesh_options),
             render_prestressed_modal_random_readback(),
         )
         template = "Random Vibration"
@@ -1124,7 +1313,7 @@ def _prepare_route(
             case, inventory, element_size_mm=element_size_mm
         )
         setup, readback = (
-            render_prestressed_modal_setup(resolved.setup),
+            render_prestressed_modal_setup(resolved.setup, mesh_options=mesh_options),
             render_prestressed_modal_random_readback(),
         )
         template = "Static Structural"
@@ -1138,7 +1327,7 @@ def _prepare_route(
             allow_model_default_material=allow_model_default_material,
         )
         setup, readback = (
-            render_thermal_static_chain_setup(resolved.setup),
+            render_thermal_static_chain_setup(resolved.setup, mesh_options=mesh_options),
             render_thermal_static_chain_readback(resolved.setup),
         )
         template = "Steady-State Thermal -> Static Structural"
@@ -1152,7 +1341,7 @@ def _prepare_route(
             element_size_mm=element_size_mm,
         )
         setup, readback = (
-            render_mechanical_static_fatigue_setup(resolved.setup),
+            render_mechanical_static_fatigue_setup(resolved.setup, mesh_options=mesh_options),
             render_mechanical_static_fatigue_readback(resolved.setup),
         )
         template = "Static Structural"
@@ -1168,7 +1357,7 @@ def _prepare_route(
             resolve_case, inventory, element_size_mm=element_size_mm
         )
         setup, readback = (
-            render_harmonic_response_setup(resolved.setup),
+            render_harmonic_response_setup(resolved.setup, mesh_options=mesh_options),
             render_harmonic_response_readback(),
         )
         template = "Harmonic Response"
@@ -1184,7 +1373,7 @@ def _prepare_route(
             resolve_case, inventory, element_size_mm=element_size_mm
         )
         setup, readback = (
-            render_transient_structural_setup(resolved.setup),
+            render_transient_structural_setup(resolved.setup, mesh_options=mesh_options),
             render_transient_structural_readback(),
         )
         template = "Transient Structural"
@@ -1197,7 +1386,7 @@ def _prepare_route(
             element_size_mm=element_size_mm,
         )
         setup, readback = (
-            render_topology_static_setup(resolved.setup),
+            render_topology_static_setup(resolved.setup, mesh_options=mesh_options),
             render_topology_static_readback(),
         )
         template = "Static Structural"
@@ -1245,6 +1434,9 @@ def run_case(
     bundle = load_case_file(source_path)
     case = bundle.case
     _ensure_source_unchanged(bundle.source_path, case_bytes, "case")
+    # 门 2（网格方案）：ask 未决拒绝、convergence 交给 mesh-convergence；
+    # explicit 解析出 MeshOptions，并把 global_size_mm 作为有效全局尺寸传给下游。
+    mesh_options, element_size_mm = _resolve_mesh_options(case, element_size_mm=element_size_mm)
     inv_path = (
         Path(inventory_path).expanduser().resolve()
         if inventory_path
@@ -1262,7 +1454,16 @@ def run_case(
         inventory,
         element_size_mm=element_size_mm,
         allow_model_default_material=allow_model_default_material,
+        mesh_options=mesh_options,
     )
+    if mesh_options is not None:
+        from cae_auto.ansys.mesh_script import MESH_CONTROLS_MARKER
+
+        if MESH_CONTROLS_MARKER not in setup_script:
+            raise RuntimeError(
+                "mesh_options 未生效：生成的 Mechanical 脚本缺少网格控制标记 "
+                f"({MESH_CONTROLS_MARKER})"
+            )
     _ensure_source_unchanged(bundle.source_path, case_bytes, "case")
     _ensure_source_unchanged(inv_path, inv_bytes, "inventory")
     run_dir = (Path(run_root).expanduser() / case.case_id / run_id).resolve()
@@ -1355,6 +1556,13 @@ def run_case(
                     transport_ok = False
                     error = f"结果验证失败: {validation_error}"
                     metrics = {}
+                elif mesh_options is not None:
+                    extra_metrics, mesh_error = _apply_mesh_extras(case, run_dir, metrics)
+                    metrics.update(extra_metrics)
+                    if mesh_error is not None:
+                        transport_ok = False
+                        error = mesh_error
+                        metrics = {}
         else:
             transport_ok = False
             error = "results.json or results_after_update.json missing after reported success"
@@ -1435,6 +1643,7 @@ def run_case(
         "bolt_materials.xml",
         "results.json",
         "results_after_update.json",
+        "mesh_extra.json",
         "DONE",
         "FAILED",
         "workbench_stdout.log",
@@ -1506,40 +1715,46 @@ def run_case(
     return outcome
 
 
-def run_inventory_for_case(
-    case_path: str | Path,
+def run_inventory_for_model(
+    model_path: str | Path,
     *,
+    case_id: str,
     run_id: str,
     output_path: str | Path | None = None,
     run_root: str | Path = DEFAULT_RUN_ROOT,
 ) -> Path:
-    """Import model in real Workbench and save a portable observed_inventory.json."""
+    """Import a model in real Workbench and save a portable observed_inventory.json.
+
+    ``model_path`` is taken directly (no case file needed); ``case_id`` only
+    names the run directory ``<run_root>/<case_id>/inventory_<run_id>``.
+    """
     if not _RUN_ID.match(run_id):
         raise ValueError("run_id 格式非法")
-    bundle = load_case_file(case_path)
+    source_path = Path(model_path).expanduser().resolve()
+    if not source_path.is_file():
+        raise FileNotFoundError(f"模型文件不存在: {source_path}")
     target = (
         Path(output_path).expanduser()
         if output_path
-        else bundle.source_path.parent / "observed_inventory.json"
+        else source_path.parent / "observed_inventory.json"
     ).resolve()
-    for label, protected in (("模型", bundle.model_path), ("case", bundle.source_path)):
-        if _same_file_path(target, protected):
-            raise ValueError(f"inventory --output 不能指向{label}文件: {target}")
+    if _same_file_path(target, source_path):
+        raise ValueError(f"inventory --output 不能指向模型文件: {target}")
     if target.exists():
         if target.is_dir():
             raise ValueError(f"inventory --output 是目录: {target}")
         if target.suffix.lower() != ".json":
             raise FileExistsError(f"拒绝覆盖已有非 JSON 文件: {target}")
     run_dir = (
-        Path(run_root).expanduser() / bundle.case.case_id / f"inventory_{run_id}"
+        Path(run_root).expanduser() / case_id / f"inventory_{run_id}"
     ).resolve()
     if not str(run_dir).isascii():
         raise ValueError(f"run dir 必须为 ASCII: {run_dir}")
-    source_hash_before = sha256_file(bundle.model_path)
+    source_hash_before = sha256_file(source_path)
     batch = run_workbench_mechanical_batch(
         run_dir,
         template="Static Structural",
-        geometry_file=bundle.model_path,
+        geometry_file=source_path,
         mech_setup_script=mechanical_inventory_script(),
         mech_readback_script=None,
         timeout_s=600,
@@ -1567,7 +1782,7 @@ def run_inventory_for_case(
             "inventory 分阶段模型副本与启动前源模型 SHA-256 不一致，拒绝写入盘点绑定: "
             + ", ".join(mismatched)
         )
-    source_hash_after = sha256_file(bundle.model_path)
+    source_hash_after = sha256_file(source_path)
     if source_hash_after != source_hash_before:
         raise RuntimeError(
             "源模型在 inventory 运行期间被修改，拒绝写入盘点绑定；请重新运行 inventory"
@@ -1578,3 +1793,30 @@ def run_inventory_for_case(
     target.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_json(target, data)
     return target
+
+
+def run_inventory_for_case(
+    case_path: str | Path,
+    *,
+    run_id: str,
+    output_path: str | Path | None = None,
+    run_root: str | Path = DEFAULT_RUN_ROOT,
+) -> Path:
+    """Import model in real Workbench and save a portable observed_inventory.json."""
+    if not _RUN_ID.match(run_id):
+        raise ValueError("run_id 格式非法")
+    bundle = load_case_file(case_path)
+    target = (
+        Path(output_path).expanduser()
+        if output_path
+        else bundle.source_path.parent / "observed_inventory.json"
+    ).resolve()
+    if _same_file_path(target, bundle.source_path):
+        raise ValueError(f"inventory --output 不能指向case文件: {target}")
+    return run_inventory_for_model(
+        bundle.model_path,
+        case_id=bundle.case.case_id,
+        run_id=run_id,
+        output_path=target,
+        run_root=run_root,
+    )

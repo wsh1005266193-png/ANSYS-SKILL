@@ -1,0 +1,440 @@
+"""case 级网格收敛研究（v0.9.1）。
+
+当用户 case 顶层声明 ``mesh.decision: convergence`` 时，由本模块对同一 case
+生成若干档全局网格尺寸的显式网格 level case，逐档调用
+:func:`cae_auto.pipeline.run_case`，对比各档 ``metrics`` 中公共的有限数值指标，
+输出收敛判定与报告。
+
+本模块只做数值指标敏感性检查，不宣称物理模型或工程验收结论。
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from cae_auto import pipeline
+from cae_auto.contract import load_case_file
+from cae_auto.pipeline import DEFAULT_RUN_ROOT
+from cae_auto.run_manifest import atomic_write_json
+
+DEFAULT_TOLERANCE = 0.05
+DEFAULT_FACTOR = 1.4
+DEFAULT_LEVELS = 3
+
+_RUN_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,47}\Z")
+_MAX_RUN_ID_LENGTH = 48
+
+_NOTE = (
+    "网格收敛研究只对比各档成功运行中公共的有限数值指标："
+    "以最细相邻两档的最大相对变化是否不超过 tolerance 作为 converged 判定；"
+    "不构成物理模型、边界条件或工程验收结论。"
+)
+
+
+def _validate_run_id(run_id: Any) -> str:
+    if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
+        raise ValueError("run_id 必须匹配 [A-Za-z0-9][A-Za-z0-9_.-]{0,47}（最长 48 字符）")
+    return run_id
+
+
+def _validate_levels(levels: Any) -> int:
+    if isinstance(levels, bool) or not isinstance(levels, int) or not 2 <= levels <= 5:
+        raise ValueError(f"levels 必须是 2..5 的整数，收到 {levels!r}")
+    return int(levels)
+
+
+def _validate_factor(factor: Any) -> float:
+    if (
+        isinstance(factor, bool)
+        or not isinstance(factor, (int, float))
+        or not math.isfinite(float(factor))
+        or not 1.0 < float(factor) <= 5.0
+    ):
+        raise ValueError(f"factor 必须为有限数且满足 1.0 < factor <= 5.0，收到 {factor!r}")
+    return float(factor)
+
+
+def _validate_finite_positive(value: Any, name: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or float(value) <= 0.0
+    ):
+        raise ValueError(f"{name} 必须为有限正数，收到 {value!r}")
+    return float(value)
+
+
+def _resolve_sizes(
+    sizes: Any,
+    *,
+    levels: int,
+    factor: float,
+    element_size_mm: float,
+) -> list[float]:
+    if sizes is None:
+        derived = [
+            element_size_mm * factor ** ((levels - 1) / 2 - i)
+            for i in range(levels)
+        ]
+        return [
+            _validate_finite_positive(size, f"推导的第 {index} 档尺寸")
+            for index, size in enumerate(derived, start=1)
+        ]
+    if not isinstance(sizes, (list, tuple)) or len(sizes) == 0:
+        raise ValueError("sizes 必须是非空的正数列表，或留空以按 levels/factor 推导")
+    return [
+        _validate_finite_positive(size, f"sizes[{index}]")
+        for index, size in enumerate(sizes)
+    ]
+
+
+def _check_suffixed_run_ids(run_id: str, level_count: int) -> None:
+    longest = f"{run_id}_L{level_count}"
+    if len(longest) > _MAX_RUN_ID_LENGTH:
+        raise ValueError(
+            f"run_id 拼接档位后缀后超过 {_MAX_RUN_ID_LENGTH} 字符"
+            f"（{longest!r} 长度 {len(longest)}），请缩短 run_id"
+        )
+
+
+def _is_finite_number(value: Any) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(float(value))
+    )
+
+
+def _common_numeric_metric_names(runs: list[dict[str, Any]]) -> list[str]:
+    if not runs:
+        return []
+    common: set[str] | None = None
+    for run in runs:
+        numeric_keys = {
+            key
+            for key, value in run["metrics"].items()
+            if _is_finite_number(value)
+        }
+        common = numeric_keys if common is None else (common & numeric_keys)
+    return sorted(common or set())
+
+
+def _build_comparisons(
+    runs: list[dict[str, Any]], metric_names: list[str]
+) -> list[dict[str, Any]]:
+    comparisons: list[dict[str, Any]] = []
+    for previous, current in zip(runs, runs[1:]):
+        between = f"L{previous['level']}-L{current['level']}"
+        for name in metric_names:
+            a = float(previous["metrics"][name])
+            b = float(current["metrics"][name])
+            relative = abs(b - a) / max(abs(a), abs(b), 1e-300)
+            comparisons.append(
+                {
+                    "between": between,
+                    "metric": name,
+                    "a": a,
+                    "b": b,
+                    "relative_change": relative,
+                }
+            )
+    return comparisons
+
+
+def _finest_pair_summary(
+    runs: list[dict[str, Any]], comparisons: list[dict[str, Any]]
+) -> tuple[str | None, float | None]:
+    if len(runs) < 2:
+        return None, None
+    finest_pair = f"L{runs[-2]['level']}-L{runs[-1]['level']}"
+    relative_changes = [
+        item["relative_change"]
+        for item in comparisons
+        if item["between"] == finest_pair
+    ]
+    if not relative_changes:
+        return finest_pair, None
+    return finest_pair, max(relative_changes)
+
+
+def _format_number(value: Any) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, (int, float)):
+        return f"{float(value):.10g}"
+    return str(value)
+
+
+def _render_report(result: dict[str, Any]) -> str:
+    metric_names = result["metric_names"]
+    lines = [
+        "# Mesh Convergence Report",
+        "",
+        f"- case_id: `{result['case_id']}`",
+        f"- run_id: `{result['run_id']}`",
+        f"- status: `{result['status']}`",
+        "- sizes_mm (coarse -> fine): "
+        + ", ".join(_format_number(size) for size in result["sizes_mm"]),
+        f"- tolerance: {_format_number(result['tolerance'])}",
+        f"- factor: {_format_number(result['factor'])}",
+        f"- levels_requested: {result['levels_requested']}",
+        "",
+        "## Level summary",
+        "",
+    ]
+    header = ["Level", "Size (mm)", "Run ID", "Status", *metric_names, "Error"]
+    lines.append("| " + " | ".join(header) + " |")
+    lines.append("| " + " | ".join(["---"] * len(header)) + " |")
+    runs_by_level = {run["level"]: run for run in result["runs"]}
+    for level, size in enumerate(result["sizes_mm"], start=1):
+        run = runs_by_level.get(level)
+        if run is None:
+            row = [f"L{level}", _format_number(size), "-", "not_run", *("-" for _ in metric_names), "-"]
+            lines.append("| " + " | ".join(row) + " |")
+            continue
+        row = [
+            f"L{level}",
+            _format_number(run["size_mm"]),
+            str(run["run_id"]),
+            str(run["status"]),
+        ]
+        for name in metric_names:
+            value = run["metrics"].get(name)
+            row.append(_format_number(value) if _is_finite_number(value) else "-")
+        error_text = (
+            str(run["error"]).replace("|", "\\|").replace("\n", " ")
+            if run["error"]
+            else "-"
+        )
+        row.append(error_text)
+        lines.append("| " + " | ".join(row) + " |")
+
+    lines.extend(["", "## Comparisons", ""])
+    if result["comparisons"]:
+        lines.append("| Between | Metric | A | B | Relative Change |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for item in result["comparisons"]:
+            lines.append(
+                "| "
+                + " | ".join(
+                    (
+                        str(item["between"]),
+                        str(item["metric"]),
+                        _format_number(item["a"]),
+                        _format_number(item["b"]),
+                        _format_number(item["relative_change"]),
+                    )
+                )
+                + " |"
+            )
+    else:
+        lines.append("无可用数值指标对比。")
+
+    lines.extend(["", "## Conclusion", ""])
+    finest_pair = result["finest_pair"]
+    finest_relative = result["finest_pair_max_relative_change"]
+    tolerance = result["tolerance"]
+    converged = result["converged"]
+    if finest_pair is None:
+        lines.append("- finest_pair: 无（成功档位不足，无法判定）")
+    else:
+        lines.append(f"- finest_pair: {finest_pair}")
+    if finest_relative is None:
+        lines.append("- finest_pair_max_relative_change: 无（缺少可比数值指标，无法判定）")
+    else:
+        lines.append(
+            f"- finest_pair_max_relative_change: {_format_number(finest_relative)}"
+        )
+    lines.append(f"- tolerance: {_format_number(tolerance)}")
+    if converged is None:
+        lines.append("- converged: None（无法判定）")
+    else:
+        within = "是" if converged else "否"
+        lines.append(
+            f"- converged: {converged}"
+            f"（finest pair 最大相对变化 ≤ 阈值 {_format_number(tolerance)}: {within}）"
+        )
+    lines.append(
+        "- 说明：本报告仅对所选数值指标做网格敏感性/收敛性检查，"
+        "不构成物理模型、边界条件或工程验收结论。"
+    )
+    if result["error"]:
+        lines.append(f"- error: {result['error']}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run_mesh_convergence(
+    case_path: str | Path,
+    *,
+    run_id: str,
+    run_root: str | Path = DEFAULT_RUN_ROOT,
+    sizes: list[float] | None = None,
+    levels: int = DEFAULT_LEVELS,
+    factor: float = DEFAULT_FACTOR,
+    tolerance: float = DEFAULT_TOLERANCE,
+    element_size_mm: float = 2.0,
+    timeout_s: int = 1800,
+    setup_timeout_s: int = 600,
+) -> dict[str, Any]:
+    """对 ``mesh.decision == "convergence"`` 的 case 执行多档网格收敛研究。"""
+
+    run_id = _validate_run_id(run_id)
+    levels = _validate_levels(levels)
+    factor = _validate_factor(factor)
+    tolerance = _validate_finite_positive(tolerance, "tolerance")
+    element_size_mm = _validate_finite_positive(element_size_mm, "element_size_mm")
+    resolved_sizes = _resolve_sizes(
+        sizes,
+        levels=levels,
+        factor=factor,
+        element_size_mm=element_size_mm,
+    )
+
+    bundle = load_case_file(case_path)
+    case = bundle.case
+    mesh = case.mesh
+    if mesh is None or mesh.decision != "convergence":
+        actual = (
+            "未声明 mesh 块（等同 default）"
+            if mesh is None
+            else f"decision={mesh.decision!r}"
+        )
+        raise ValueError(
+            f"mesh.decision 不是 convergence：{actual}；"
+            "本命令只用于用户选择网格收敛研究（mesh.decision: convergence）的 case"
+        )
+    inv_path = bundle.source_path.parent / "observed_inventory.json"
+    if not inv_path.is_file():
+        raise FileNotFoundError(
+            f"inventory 不存在: {inv_path}；请先生成 observed_inventory.json"
+        )
+
+    _check_suffixed_run_ids(run_id, len(resolved_sizes))
+
+    run_dir = (Path(run_root).expanduser() / case.case_id / run_id).resolve()
+    if not str(run_dir).isascii():
+        raise ValueError(f"run dir 必须为 ASCII: {run_dir}")
+    level_cases_dir = run_dir / "level_cases"
+    level_cases_dir.mkdir(parents=True, exist_ok=True)
+
+    raw_case_data = yaml.safe_load(
+        bundle.source_path.read_text(encoding="utf-8-sig")
+    )
+    if not isinstance(raw_case_data, dict):
+        raise ValueError(f"case YAML 顶层必须是 mapping: {bundle.source_path}")
+
+    runs: list[dict[str, Any]] = []
+    error: str | None = None
+    status = "succeeded"
+
+    for level, size in enumerate(resolved_sizes, start=1):
+        level_run_id = f"{run_id}_L{level}"
+        level_data = copy.deepcopy(raw_case_data)
+        level_data["mesh"] = {"decision": "explicit", "global_size_mm": size}
+        model_section = level_data.get("model")
+        if isinstance(model_section, dict):
+            model_file = model_section.get("file")
+            if isinstance(model_file, str) and not Path(model_file).expanduser().is_absolute():
+                # level case 位于 run_dir/level_cases，相对 model.file 会解析到错误目录；
+                # 改写为解析后的绝对路径，确保仍指向原 case 的模型文件。
+                model_section["file"] = str(bundle.model_path)
+        level_case_path = level_cases_dir / f"level_{level}.yaml"
+        level_case_path.write_text(
+            yaml.safe_dump(level_data, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        try:
+            outcome = pipeline.run_case(
+                level_case_path,
+                run_id=level_run_id,
+                inventory_path=inv_path,
+                run_root=run_root,
+                timeout_s=timeout_s,
+                setup_timeout_s=setup_timeout_s,
+            )
+        except Exception as exc:
+            detail = f"{type(exc).__name__}: {exc}"
+            runs.append(
+                {
+                    "level": level,
+                    "size_mm": size,
+                    "run_id": level_run_id,
+                    "status": "failed",
+                    "metrics": {},
+                    "error": detail,
+                }
+            )
+            status = "failed"
+            error = f"档位 L{level} 运行异常: {detail}"
+            break
+        runs.append(
+            {
+                "level": level,
+                "size_mm": size,
+                "run_id": level_run_id,
+                "status": outcome.status,
+                "metrics": dict(outcome.metrics),
+                "error": outcome.error,
+            }
+        )
+        if outcome.status != "succeeded":
+            status = "failed"
+            error = f"档位 L{level} 运行失败: status={outcome.status!r}"
+            if outcome.error:
+                error = f"{error}; {outcome.error}"
+            break
+
+    successful_runs = [run for run in runs if run["status"] == "succeeded"]
+    metric_names = _common_numeric_metric_names(successful_runs)
+    comparisons = _build_comparisons(successful_runs, metric_names)
+    finest_pair, finest_relative = _finest_pair_summary(successful_runs, comparisons)
+    converged: bool | None
+    if finest_relative is None:
+        converged = None
+    else:
+        converged = bool(finest_relative <= tolerance)
+
+    result_path = run_dir / "convergence_result.json"
+    report_path = run_dir / "convergence_report.md"
+    result: dict[str, Any] = {
+        "schema_version": "1.0",
+        "status": status,
+        "case_id": case.case_id,
+        "run_id": run_id,
+        "run_dir": str(run_dir),
+        "sizes_mm": resolved_sizes,
+        "tolerance": tolerance,
+        "factor": factor,
+        "levels_requested": levels,
+        "runs": runs,
+        "metric_names": metric_names,
+        "comparisons": comparisons,
+        "finest_pair": finest_pair,
+        "finest_pair_max_relative_change": finest_relative,
+        "converged": converged,
+        "note": _NOTE,
+        "error": error,
+        "result_path": str(result_path),
+        "report_path": str(report_path),
+    }
+    report_path.write_text(_render_report(result), encoding="utf-8")
+    atomic_write_json(result_path, result)
+    return result
+
+
+__all__ = [
+    "DEFAULT_FACTOR",
+    "DEFAULT_LEVELS",
+    "DEFAULT_TOLERANCE",
+    "run_mesh_convergence",
+]

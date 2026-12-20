@@ -39,6 +39,7 @@ import re
 from dataclasses import dataclass
 
 from .mechanical_thermal import MechanicalThermalSetup, render_mechanical_thermal_setup
+from .mesh_script import MeshOptions
 
 
 @dataclass(frozen=True)
@@ -486,6 +487,8 @@ _MAIN_ANCHOR = "\ndef main():\n"
 def render_thermal_setup_with_override(
     config: MechanicalThermalSetup,
     override: ThermalPropertyOverride,
+    *,
+    mesh_options: MeshOptions | None = None,
 ) -> str:
     """Compose the verified mechanical_thermal setup script with a thermal
     material property override applied before loads/mesh/solve.
@@ -497,7 +500,10 @@ def render_thermal_setup_with_override(
     are missing, rather than emitting a silently un-overridden script.
     """
     helpers = _render_helper_block(override)
-    script = render_mechanical_thermal_setup(config)
+    if mesh_options is None:
+        script = render_mechanical_thermal_setup(config)
+    else:
+        script = render_mechanical_thermal_setup(config, mesh_options=mesh_options)
     if script.count(_THERMAL_SETUP_ANCHOR) != 1:
         raise RuntimeError("mechanical_thermal setup 模板锚点已变化，无法安全注入热物性覆盖")
     if script.count(_MAIN_ANCHOR) != 1:

@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .mechanical_static_loads import ForceLoad, GravityLoad, PressureLoad
+from .mesh_script import MeshOptions, render_mesh_block
 from .runtime import SolverLease, workbench_executable
 from .thermal_structural import render_thermal_structural_journal
 from .workbench_batch import WorkbenchBatchResult
@@ -997,9 +998,7 @@ def do_mesh(model):
     mesh = model.Mesh
     # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
     # ElementSize; disable adaptive sizing before assigning ElementSize last.
-    mesh.UseAdaptiveSizing = False
-    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
-    mesh.GenerateMesh()
+@MESH_GENERATE_BLOCK@
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
         raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
@@ -1595,7 +1594,12 @@ def _render_template(template: str, replacements: dict[str, str], allowed_leftov
     return script
 
 
-def render_thermal_static_chain_setup(config: ThermalStaticChainSetup, *, diagnostic_only: bool = False) -> str:
+def render_thermal_static_chain_setup(
+    config: ThermalStaticChainSetup,
+    *,
+    diagnostic_only: bool = False,
+    mesh_options: MeshOptions | None = None,
+) -> str:
     """Render the ASCII IronPython 2.7 setup for both analyses in the shared model."""
 
     config.validate()
@@ -1642,6 +1646,7 @@ def render_thermal_static_chain_setup(config: ThermalStaticChainSetup, *, diagno
         "@MATERIAL_CP@": repr(float(material.specific_heat_J_kgK) if material is not None else 0.0),
         "@RESULT_PREFIX@": json.dumps(config.result_prefix),
         "@DIAGNOSTIC_ONLY@": "True" if diagnostic_only else "False",
+        "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
     return _render_template(_SETUP_TEMPLATE, replacements, ("@ROUND_DIR@",))
 

@@ -45,6 +45,8 @@ import math
 import re
 from dataclasses import dataclass
 
+from .mesh_script import MeshOptions, render_mesh_block
+
 ALLOWED_SCOPING = ("direct", "remote_deformable", "remote_rigid")
 _IDENT_RE = re.compile(r"[A-Za-z0-9_]+")
 _PREFIX_RE = re.compile(r"[A-Za-z0-9_]+")
@@ -322,9 +324,7 @@ def parse_length_mm(raw):
 def apply_mesh(mesh):
     # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
     # ElementSize; disable adaptive sizing before assigning ElementSize last.
-    mesh.UseAdaptiveSizing = False
-    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
-    mesh.GenerateMesh()
+@MESH_GENERATE_BLOCK@
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
         raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
@@ -678,7 +678,9 @@ finally:
 '''
 
 
-def render_mechanical_bolts_static_setup(config: MechanicalBoltStaticSetup) -> str:
+def render_mechanical_bolts_static_setup(
+    config: MechanicalBoltStaticSetup, *, mesh_options: MeshOptions | None = None
+) -> str:
     """Render ASCII IronPython 2.7 setup script for ``config``."""
     config.validate()
     replacements = {
@@ -693,6 +695,7 @@ def render_mechanical_bolts_static_setup(config: MechanicalBoltStaticSetup) -> s
         # IronPython's json.loads then turns null into None (a bare JSON null
         # inside Python source would be a NameError).
         "@BOLTS_JSON@": json.dumps(json.dumps([bolt.to_payload() for bolt in config.bolts])),
+        "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
     script = _SETUP_TEMPLATE
     for token, value in replacements.items():

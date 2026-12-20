@@ -49,6 +49,7 @@ from dataclasses import dataclass
 
 from .mechanical_static import SingleMaterialOverride
 from .mechanical_static_loads import MechanicalStaticLoadsSetup
+from .mesh_script import MeshOptions, render_mesh_block
 
 STRESS_UNIT_TO_PA: dict[str, float] = {
     "pa": 1.0,
@@ -619,9 +620,7 @@ def parse_length_mm(raw):
 def apply_mesh(mesh):
     # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
     # ElementSize; disable adaptive sizing before assigning ElementSize last.
-    mesh.UseAdaptiveSizing = False
-    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
-    mesh.GenerateMesh()
+@MESH_GENERATE_BLOCK@
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
         raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
@@ -1318,7 +1317,9 @@ finally:
 '''
 
 
-def render_mechanical_static_fatigue_setup(config: StaticFatigueSetup) -> str:
+def render_mechanical_static_fatigue_setup(
+    config: StaticFatigueSetup, *, mesh_options: MeshOptions | None = None
+) -> str:
     """Render the ASCII IronPython 2.7 static -> stress-life fatigue setup."""
     config.validate()
     static = config.static
@@ -1351,6 +1352,7 @@ def render_mechanical_static_fatigue_setup(config: StaticFatigueSetup) -> str:
                 for load in static.pressures
             ]
         ),
+        "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
     main_script = _SETUP_MAIN_TEMPLATE
     for token, value in replacements.items():

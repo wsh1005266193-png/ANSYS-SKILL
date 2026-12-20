@@ -1,0 +1,444 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from cae_auto import pipeline
+from cae_auto.convergence import (
+    DEFAULT_FACTOR,
+    DEFAULT_LEVELS,
+    DEFAULT_TOLERANCE,
+    run_mesh_convergence,
+)
+from cae_auto.pipeline import PipelineOutcome
+
+
+def _write_case(
+    root: Path,
+    *,
+    decision: str | None = "convergence",
+    case_id: str = "conv_case",
+    with_inventory: bool = True,
+) -> tuple[Path, Path]:
+    model_path = root / "model.step"
+    model_path.write_text("ISO-10303-21;", encoding="utf-8")
+    case: dict[str, Any] = {
+        "schema_version": "1.0",
+        "case_id": case_id,
+        "model": {"file": "model.step", "units": "mm"},
+        "materials": [{"target": "body:beam", "grade": "DEFAULT"}],
+        "supports": [{"type": "fixed", "target": "face:F_fixed"}],
+        "loads": [
+            {"type": "force", "target": "face:F_load", "vector_N": [0.0, 1.0, 0.0]}
+        ],
+    }
+    if decision is not None:
+        case["mesh"] = {"decision": decision}
+    case_path = root / "case.yaml"
+    case_path.write_text(
+        yaml.safe_dump(case, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    inv_path = root / "observed_inventory.json"
+    if with_inventory:
+        inv_path.write_text(
+            json.dumps({"schema_version": "1.0", "bodies": []}), encoding="utf-8"
+        )
+    return case_path, inv_path
+
+
+def _outcome(
+    run_id: str,
+    *,
+    status: str = "succeeded",
+    metrics: dict[str, Any] | None = None,
+    error: str | None = None,
+) -> PipelineOutcome:
+    return PipelineOutcome(
+        case_id="conv_case",
+        run_id=run_id,
+        analysis="static_loads",
+        status=status,
+        run_dir=f"run/{run_id}",
+        manifest_path=None,
+        manifest_verified=status == "succeeded",
+        transport_ok=status == "succeeded",
+        duration_s=0.1,
+        metrics=dict(metrics or {}),
+        assumptions=(),
+        error=error,
+    )
+
+
+def _install_fake_run_case(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    metrics_by_level: dict[int, dict[str, Any]],
+    calls: list[dict[str, Any]] | None = None,
+    fail_exception: set[int] | None = None,
+    failed_status: set[int] | None = None,
+    error_by_level: dict[int, str] | None = None,
+) -> list[dict[str, Any]]:
+    calls = calls if calls is not None else []
+    fail_exception = fail_exception or set()
+    failed_status = failed_status or set()
+    error_by_level = error_by_level or {}
+
+    def fake_run_case(case_path: Any, *, run_id: str, **kwargs: Any) -> PipelineOutcome:
+        level = int(run_id.rsplit("_L", 1)[1])
+        calls.append({"case_path": Path(case_path), "run_id": run_id, **kwargs})
+        if level in fail_exception:
+            raise RuntimeError(f"boom L{level}")
+        if level in failed_status:
+            return _outcome(
+                run_id,
+                status="failed",
+                metrics={},
+                error=error_by_level.get(level, "solver failed"),
+            )
+        return _outcome(run_id, metrics=metrics_by_level.get(level, {}))
+
+    monkeypatch.setattr(pipeline, "run_case", fake_run_case)
+    return calls
+
+
+def test_derived_sizes_calls_and_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, inv_path = _write_case(tmp_path)
+    calls = _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={
+            1: {
+                "max_equivalent_stress_Pa": 100.0,
+                "analysis_state": "Solved",
+                "flag": True,
+            },
+            2: {
+                "max_equivalent_stress_Pa": 102.0,
+                "analysis_state": "Solved",
+                "flag": True,
+                "only_l2": 1.0,
+            },
+            3: {
+                "max_equivalent_stress_Pa": 102.5,
+                "analysis_state": "Solved",
+                "flag": True,
+            },
+        },
+    )
+    run_root = tmp_path / "runs"
+    result = run_mesh_convergence(
+        case_path,
+        run_id="convA",
+        run_root=run_root,
+        timeout_s=30,
+        setup_timeout_s=10,
+    )
+
+    base, factor = 2.0, DEFAULT_FACTOR
+    assert result["sizes_mm"] == [
+        pytest.approx(base * factor),
+        pytest.approx(base),
+        pytest.approx(base / factor),
+    ]
+    assert result["levels_requested"] == DEFAULT_LEVELS
+    assert result["factor"] == pytest.approx(DEFAULT_FACTOR)
+    assert result["tolerance"] == pytest.approx(DEFAULT_TOLERANCE)
+    assert result["status"] == "succeeded"
+    assert result["case_id"] == "conv_case"
+    assert result["run_id"] == "convA"
+    assert result["error"] is None
+    assert isinstance(result["note"], str) and result["note"]
+    assert result["schema_version"] == "1.0"
+
+    assert len(calls) == 3
+    for index, call in enumerate(calls, start=1):
+        assert call["run_id"] == f"convA_L{index}"
+        assert Path(call["inventory_path"]) == inv_path.resolve()
+        assert call["run_root"] == run_root
+        assert call["timeout_s"] == 30
+        assert call["setup_timeout_s"] == 10
+        assert "element_size_mm" not in call
+        assert Path(call["case_path"]) == (
+            Path(result["run_dir"]) / "level_cases" / f"level_{index}.yaml"
+        )
+
+    assert result["metric_names"] == ["max_equivalent_stress_Pa"]
+    assert result["finest_pair"] == "L2-L3"
+    assert result["converged"] is True
+    expected_finest = abs(102.5 - 102.0) / max(102.5, 102.0)
+    assert result["finest_pair_max_relative_change"] == pytest.approx(expected_finest)
+    assert len(result["comparisons"]) == 2
+    assert [item["between"] for item in result["comparisons"]] == ["L1-L2", "L2-L3"]
+    first = result["comparisons"][0]
+    assert first["metric"] == "max_equivalent_stress_Pa"
+    assert first["a"] == pytest.approx(100.0)
+    assert first["b"] == pytest.approx(102.0)
+    assert first["relative_change"] == pytest.approx(abs(102.0 - 100.0) / 102.0)
+
+    run_dir = Path(result["run_dir"])
+    assert run_dir == (run_root / "conv_case" / "convA").resolve()
+    result_path = run_dir / "convergence_result.json"
+    report_path = run_dir / "convergence_report.md"
+    assert result["result_path"] == str(result_path)
+    assert result["report_path"] == str(report_path)
+    assert result_path.is_file()
+    assert report_path.is_file()
+    assert json.loads(result_path.read_text(encoding="utf-8")) == result
+    report = report_path.read_text(encoding="utf-8")
+    assert "L2-L3" in report
+    assert "max_equivalent_stress_Pa" in report
+
+    for level, size in enumerate(result["sizes_mm"], start=1):
+        level_path = run_dir / "level_cases" / f"level_{level}.yaml"
+        assert level_path.is_file()
+        level_data = yaml.safe_load(level_path.read_text(encoding="utf-8"))
+        assert level_data["mesh"]["decision"] == "explicit"
+        assert level_data["mesh"]["global_size_mm"] == pytest.approx(size)
+        assert level_data["case_id"] == "conv_case"
+        assert level_data["model"]["units"] == "mm"
+        assert Path(level_data["model"]["file"]).is_absolute()
+        assert Path(level_data["model"]["file"]) == (tmp_path / "model.step").resolve()
+
+
+@pytest.mark.parametrize(
+    ("values", "expected_converged", "expected_finest"),
+    [
+        ([100.0, 102.0, 102.5], True, abs(102.5 - 102.0) / 102.5),
+        ([100.0, 130.0, 190.0], False, 60.0 / 190.0),
+    ],
+)
+def test_convergence_decision_for_separated_and_converging_sequences(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    values: list[float],
+    expected_converged: bool,
+    expected_finest: float,
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={
+            level: {"max_equivalent_stress_Pa": value}
+            for level, value in enumerate(values, start=1)
+        },
+    )
+    result = run_mesh_convergence(
+        case_path, run_id="convB", run_root=tmp_path / "runs"
+    )
+    assert result["finest_pair"] == "L2-L3"
+    assert result["finest_pair_max_relative_change"] == pytest.approx(expected_finest)
+    assert result["converged"] is expected_converged
+    assert result["status"] == "succeeded"
+
+
+def test_explicit_sizes_are_used_as_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    calls = _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={1: {"stress": 10.0}, 2: {"stress": 10.1}},
+    )
+    result = run_mesh_convergence(
+        case_path,
+        run_id="convC",
+        run_root=tmp_path / "runs",
+        sizes=[3, 1.5],
+    )
+    assert result["sizes_mm"] == [3.0, 1.5]
+    assert [run["size_mm"] for run in result["runs"]] == [3.0, 1.5]
+    assert len(calls) == 2
+    assert [call["run_id"] for call in calls] == ["convC_L1", "convC_L2"]
+    run_dir = Path(result["run_dir"])
+    for level, size in enumerate([3.0, 1.5], start=1):
+        level_data = yaml.safe_load(
+            (run_dir / "level_cases" / f"level_{level}.yaml").read_text(encoding="utf-8")
+        )
+        assert level_data["mesh"]["decision"] == "explicit"
+        assert level_data["mesh"]["global_size_mm"] == pytest.approx(size)
+    assert result["finest_pair"] == "L1-L2"
+    assert result["converged"] is True
+
+
+@pytest.mark.parametrize("decision", [None, "ask", "default", "explicit"])
+def test_rejects_non_convergence_mesh_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str | None
+) -> None:
+    case_path, _ = _write_case(tmp_path, decision=decision)
+    calls = _install_fake_run_case(
+        monkeypatch, metrics_by_level={1: {"stress": 1.0}}
+    )
+    with pytest.raises(ValueError, match="mesh.decision 不是 convergence"):
+        run_mesh_convergence(
+            case_path, run_id="convD", run_root=tmp_path / "runs"
+        )
+    assert calls == []
+
+
+def test_missing_inventory_raises_file_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path, with_inventory=False)
+    calls = _install_fake_run_case(
+        monkeypatch, metrics_by_level={1: {"stress": 1.0}}
+    )
+    with pytest.raises(FileNotFoundError, match="inventory"):
+        run_mesh_convergence(
+            case_path, run_id="convE", run_root=tmp_path / "runs"
+        )
+    assert calls == []
+
+
+@pytest.mark.parametrize("bad_run_id", ["", "-bad", "bad/id", "a" * 49])
+def test_invalid_run_id_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_run_id: str,
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    calls = _install_fake_run_case(
+        monkeypatch, metrics_by_level={1: {"stress": 1.0}}
+    )
+    with pytest.raises(ValueError, match="run_id"):
+        run_mesh_convergence(
+            case_path, run_id=bad_run_id, run_root=tmp_path / "runs"
+        )
+    assert calls == []
+
+
+def test_run_id_plus_level_suffix_length_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    calls = _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={level: {"stress": 1.0} for level in (1, 2, 3)},
+    )
+    with pytest.raises(ValueError, match="48"):
+        run_mesh_convergence(
+            case_path, run_id="a" * 46, run_root=tmp_path / "runs"
+        )
+    assert calls == []
+
+    result = run_mesh_convergence(
+        case_path, run_id="a" * 45, run_root=tmp_path / "runs"
+    )
+    assert result["status"] == "succeeded"
+    assert [call["run_id"] for call in calls] == [
+        f"{'a' * 45}_L{level}" for level in (1, 2, 3)
+    ]
+
+
+def test_exception_mid_run_marks_failed_and_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    calls = _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={
+            1: {"max_equivalent_stress_Pa": 100.0},
+            2: {"max_equivalent_stress_Pa": 101.0},
+            3: {"max_equivalent_stress_Pa": 101.1},
+        },
+        fail_exception={2},
+    )
+    result = run_mesh_convergence(
+        case_path, run_id="convF", run_root=tmp_path / "runs"
+    )
+    assert result["status"] == "failed"
+    assert result["error"] is not None
+    assert "boom" in result["error"]
+    assert [call["run_id"] for call in calls] == ["convF_L1", "convF_L2"]
+    assert [run["level"] for run in result["runs"]] == [1, 2]
+    assert result["runs"][0]["status"] == "succeeded"
+    assert result["runs"][1]["status"] == "failed"
+    assert result["runs"][1]["metrics"] == {}
+    assert "boom" in (result["runs"][1]["error"] or "")
+    assert result["finest_pair"] is None
+    assert result["converged"] is None
+    assert Path(result["result_path"]).is_file()
+    assert Path(result["report_path"]).is_file()
+
+
+def test_failed_outcome_stops_and_marks_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    calls = _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={
+            1: {"max_equivalent_stress_Pa": 100.0},
+            2: {"max_equivalent_stress_Pa": 101.0},
+            3: {"max_equivalent_stress_Pa": 101.1},
+        },
+        failed_status={2},
+        error_by_level={2: "solver diverged"},
+    )
+    result = run_mesh_convergence(
+        case_path, run_id="convG", run_root=tmp_path / "runs"
+    )
+    assert result["status"] == "failed"
+    assert result["error"] is not None
+    assert "solver diverged" in result["error"]
+    assert [call["run_id"] for call in calls] == ["convG_L1", "convG_L2"]
+    assert len(result["runs"]) == 2
+    assert result["runs"][1]["status"] == "failed"
+    assert result["runs"][1]["error"] == "solver diverged"
+    assert result["finest_pair"] is None
+    assert result["converged"] is None
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"levels": 1}, "levels"),
+        ({"levels": 6}, "levels"),
+        ({"levels": 3.0}, "levels"),
+        ({"factor": 1.0}, "factor"),
+        ({"factor": 6.0}, "factor"),
+        ({"factor": float("nan")}, "factor"),
+        ({"tolerance": 0.0}, "tolerance"),
+        ({"tolerance": -0.1}, "tolerance"),
+        ({"tolerance": float("inf")}, "tolerance"),
+        ({"element_size_mm": 0}, "element_size_mm"),
+        ({"element_size_mm": float("nan")}, "element_size_mm"),
+        ({"sizes": []}, "sizes"),
+        ({"sizes": [1.0, 0.0]}, r"sizes\[1\]"),
+        ({"sizes": [1.0, float("inf")]}, r"sizes\[1\]"),
+        ({"sizes": "1,2"}, "sizes"),
+    ],
+)
+def test_argument_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kwargs: dict[str, Any],
+    match: str,
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    calls = _install_fake_run_case(
+        monkeypatch, metrics_by_level={1: {"stress": 1.0}}
+    )
+    with pytest.raises(ValueError, match=match):
+        run_mesh_convergence(
+            case_path, run_id="convH", run_root=tmp_path / "runs", **kwargs
+        )
+    assert calls == []
+
+
+def test_non_ascii_run_root_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    calls = _install_fake_run_case(
+        monkeypatch, metrics_by_level={1: {"stress": 1.0}}
+    )
+    with pytest.raises(ValueError, match="ASCII"):
+        run_mesh_convergence(
+            case_path, run_id="convI", run_root=tmp_path / "运行"
+        )
+    assert calls == []

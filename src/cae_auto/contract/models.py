@@ -575,6 +575,95 @@ class TopologyOptimizationSpec(StrictModel):
         return self
 
 
+class MeshRefinementSpec(StrictModel):
+    """局部网格加密（与 mesh-structural 的 refinements 字段同义，v0.9.1）。"""
+
+    target: Literal["body", "face"]
+    size_mm: PositiveFinite
+    behavior: Literal["soft", "hard"] = "soft"
+    body_indices: list[int] | None = None
+    face_ids: list[int] | None = None
+
+    @model_validator(mode="after")
+    def validate_target(self) -> "MeshRefinementSpec":
+        if self.target == "body":
+            if not self.body_indices or self.face_ids is not None:
+                raise ValueError("refinements target=body 必须给非空 body_indices 且不能给 face_ids")
+            if any(i < 0 for i in self.body_indices) or len(self.body_indices) != len(set(self.body_indices)):
+                raise ValueError("body_indices 必须是非负且不重复的整数列表")
+        else:
+            if not self.face_ids or self.body_indices is not None:
+                raise ValueError("refinements target=face 必须给非空 face_ids 且不能给 body_indices")
+            if any(i <= 0 for i in self.face_ids) or len(self.face_ids) != len(set(self.face_ids)):
+                raise ValueError("face_ids 必须为正且不重复的整数列表")
+        return self
+
+
+_MESH_QUALITY_GATE_KEYS = (
+    "min_element_quality",
+    "min_average_element_quality",
+    "max_skewness",
+    "max_aspect_ratio",
+    "max_jacobian_ratio",
+    "require_mesh_nonempty",
+)
+
+
+class MeshSpec(StrictModel):
+    """case 级网格决定（门 2，v0.9.1）。
+
+    ``decision="ask"`` 待用户决策（plan 退出码 3、run-case 拒绝）；
+    ``default`` 原生默认（2.0 mm，全局尺寸可由 --element-size-mm 覆盖）；
+    ``explicit`` 使用给出的网格设置；``convergence`` 交由 ``mesh-convergence``
+    做网格收敛研究（run-case 直接拒绝）。未声明本块等同 default。
+    """
+
+    decision: Literal["ask", "default", "explicit", "convergence"] = "ask"
+    global_size_mm: PositiveFinite | None = None
+    growth_rate: float | None = Field(default=None, ge=1.0, le=5.0, allow_inf_nan=False)
+    capture_curvature: bool | None = None
+    curvature_normal_angle_deg: float | None = Field(
+        default=None, gt=0.0, lt=180.0, allow_inf_nan=False
+    )
+    element_order: Literal["linear", "quadratic", "program_controlled"] | None = None
+    refinements: list[MeshRefinementSpec] = Field(default_factory=list)
+    quality_gates: dict[str, float | bool] = Field(default_factory=dict)
+
+    @field_validator("quality_gates")
+    @classmethod
+    def validate_quality_gate_keys(cls, value: dict[str, float | bool]) -> dict[str, float | bool]:
+        unknown = sorted(set(value) - set(_MESH_QUALITY_GATE_KEYS))
+        if unknown:
+            raise ValueError(
+                f"mesh.quality_gates 未知键: {unknown}；可用键: {list(_MESH_QUALITY_GATE_KEYS)}"
+            )
+        for key, item in value.items():
+            if key == "require_mesh_nonempty":
+                if not isinstance(item, bool):
+                    raise ValueError("quality_gates.require_mesh_nonempty 必须是布尔值")
+            elif isinstance(item, bool) or not isinstance(item, (int, float)):
+                raise ValueError(f"quality_gates.{key} 必须是数值")
+        return value
+
+    @model_validator(mode="after")
+    def validate_decision_shape(self) -> "MeshSpec":
+        has_settings = (
+            self.global_size_mm is not None
+            or self.growth_rate is not None
+            or self.capture_curvature is not None
+            or self.curvature_normal_angle_deg is not None
+            or self.element_order is not None
+            or bool(self.refinements)
+            or bool(self.quality_gates)
+        )
+        if self.decision != "explicit" and has_settings:
+            raise ValueError(
+                "mesh.decision 为 ask/default/convergence 时不能同时给网格设置；"
+                "需要显式设置请用 decision: explicit"
+            )
+        return self
+
+
 class CaseSpec(StrictModel):
     schema_version: Literal["1.0"] = "1.0"
     case_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
@@ -593,6 +682,7 @@ class CaseSpec(StrictModel):
     transient_structural: TransientStructuralSpec | None = None
     fatigue: FatigueSpec | None = None
     topology_optimization: TopologyOptimizationSpec | None = None
+    mesh: MeshSpec | None = None
     workflow: list[WorkflowStep] | None = None
     requested_metrics: list[str] = Field(default_factory=list)
     selection_rules: dict[Selector, SelectionRule] = Field(default_factory=dict)

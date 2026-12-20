@@ -12,6 +12,8 @@ import json
 import math
 from dataclasses import dataclass
 
+from .mesh_script import MeshOptions, render_mesh_block
+
 
 @dataclass(frozen=True)
 class SingleMaterialOverride:
@@ -172,9 +174,7 @@ def parse_length_mm(raw):
 def apply_mesh(mesh):
     # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
     # ElementSize; disable adaptive sizing before assigning ElementSize last.
-    mesh.UseAdaptiveSizing = False
-    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
-    mesh.GenerateMesh()
+@MESH_GENERATE_BLOCK@
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
         raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
@@ -369,7 +369,9 @@ write_text(STATUS_PATH, status)
 '''
 
 
-def render_mechanical_static_setup(config: MechanicalStaticSetup) -> str:
+def render_mechanical_static_setup(
+    config: MechanicalStaticSetup, *, mesh_options: MeshOptions | None = None
+) -> str:
     config.validate()
     if not config.result_prefix.replace("_", "").isalnum():
         raise ValueError("result_prefix 只能含字母数字下划线")
@@ -386,6 +388,7 @@ def render_mechanical_static_setup(config: MechanicalStaticSetup) -> str:
         "@MATERIAL_E_PA@": repr(float(config.material.youngs_modulus_Pa) if config.material else 0.0),
         "@MATERIAL_NU@": repr(float(config.material.poisson_ratio) if config.material else 0.0),
         "@MATERIAL_DENSITY@": repr(float(config.material.density_kg_m3) if config.material else 0.0),
+        "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
     script = _TEMPLATE
     for token, value in replacements.items():

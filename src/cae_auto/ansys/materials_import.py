@@ -26,6 +26,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
+from .mesh_script import MeshOptions, render_mesh_block
+
 _NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_. -]{0,63}$")
 _RESERVED_NAMES = {"structural steel"}
 
@@ -541,9 +543,7 @@ def parse_length_mm(raw):
 def apply_mesh(mesh):
     # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
     # ElementSize; disable adaptive sizing before assigning ElementSize last.
-    mesh.UseAdaptiveSizing = False
-    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
-    mesh.GenerateMesh()
+@MESH_GENERATE_BLOCK@
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
         raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
@@ -785,7 +785,9 @@ write_text(STATUS_PATH, status)
 '''
 
 
-def render_multi_material_static_setup(config: MultiMaterialStaticSetup) -> str:
+def render_multi_material_static_setup(
+    config: MultiMaterialStaticSetup, *, mesh_options: MeshOptions | None = None
+) -> str:
     """Return an ASCII IronPython 2.7 Mechanical script for the setup."""
     config.validate()
     expected = [
@@ -812,6 +814,7 @@ def render_multi_material_static_setup(config: MultiMaterialStaticSetup) -> str:
         "@FORCE_VECTOR_N@": json.dumps(list(config.force_vector_N)),
         "@ELEMENT_SIZE_MM@": repr(float(config.element_size_mm)),
         "@RESULT_PREFIX@": json.dumps(config.result_prefix),
+        "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
     script = _SETUP_TEMPLATE
     for token, value in replacements.items():

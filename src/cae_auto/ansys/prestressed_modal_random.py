@@ -26,6 +26,7 @@ import re
 from dataclasses import dataclass
 
 from .mechanical_static_loads import MechanicalStaticLoadsSetup
+from .mesh_script import MeshOptions, render_mesh_block
 from .modal_random import (
     OUTPUT_DIRECTIONAL_DEFORMATION,
     OUTPUT_EQUIVALENT_STRESS,
@@ -554,10 +555,8 @@ def configure_mesh():
     mesh = model.Mesh
     # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
     # ElementSize; disable adaptive sizing before assigning ElementSize last.
-    mesh.UseAdaptiveSizing = False
-    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
     DATA["mesh"] = mesh
-    result = mesh.GenerateMesh()
+@MESH_GENERATE_BLOCK@
     RES["mesh_generate_return"] = clean(result) if result is not None else "None"
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
@@ -993,7 +992,9 @@ def _iron_number(value: float) -> str:
     return repr(float(value))
 
 
-def render_prestressed_modal_random_setup(config: PrestressedModalRandomSetup) -> str:
+def render_prestressed_modal_random_setup(
+    config: PrestressedModalRandomSetup, *, mesh_options: MeshOptions | None = None
+) -> str:
     """Render the ASCII IronPython 2.7 three-analysis setup script."""
 
     config.validate()
@@ -1037,6 +1038,9 @@ def render_prestressed_modal_random_setup(config: PrestressedModalRandomSetup) -
         "@GRAVITY_ACCEL_VECTOR_M_S2@": json.dumps(gravity_vector),
         "@FORCE_LOADS@": json.dumps(force_payload),
         "@PRESSURE_LOADS@": json.dumps(pressure_payload),
+        "@MESH_GENERATE_BLOCK@": render_mesh_block(
+            mesh_options, indent="    ", result_var="result"
+        ),
     }
     script = _SETUP_TEMPLATE
     for token, value in replacements.items():

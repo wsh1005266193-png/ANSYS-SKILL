@@ -32,6 +32,7 @@ import re
 from dataclasses import dataclass
 
 from .mechanical_static import SingleMaterialOverride
+from .mesh_script import MeshOptions, render_mesh_block
 
 
 OUTPUT_DIRECTIONAL_DEFORMATION = "directional_deformation"
@@ -625,10 +626,8 @@ def configure_mesh():
     mesh = model.Mesh
     # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
     # ElementSize; disable adaptive sizing before assigning ElementSize last.
-    mesh.UseAdaptiveSizing = False
-    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
     DATA["mesh"] = mesh
-    result = mesh.GenerateMesh()
+@MESH_GENERATE_BLOCK@
     RES["mesh_generate_return"] = clean(result) if result is not None else "None"
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
@@ -1051,7 +1050,9 @@ def _iron_number(value: float) -> str:
     return repr(float(value))
 
 
-def render_modal_random_setup(config: ModalRandomSetup) -> str:
+def render_modal_random_setup(
+    config: ModalRandomSetup, *, mesh_options: MeshOptions | None = None
+) -> str:
     """Render an ASCII IronPython 2.7 Mechanical setup script."""
 
     config.validate()
@@ -1087,6 +1088,9 @@ def render_modal_random_setup(config: ModalRandomSetup) -> str:
         ),
         "@MATERIAL_DENSITY@": _iron_number(
             config.material.density_kg_m3 if config.material is not None else 0.0
+        ),
+        "@MESH_GENERATE_BLOCK@": render_mesh_block(
+            mesh_options, indent="    ", result_var="result"
         ),
     }
     script = _SETUP_TEMPLATE

@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from .materials_import import LinearElasticMaterial, build_matml_library
 from .mechanical_bolts import BeamBoltEquivalent
 from .mechanical_static import SingleMaterialOverride
+from .mesh_script import MeshOptions, render_mesh_block
 
 _STANDARD_GRAVITY_M_S2 = 9.80665
 
@@ -394,9 +395,7 @@ def parse_length_mm(raw):
 def apply_mesh(mesh):
     # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
     # ElementSize; disable adaptive sizing before assigning ElementSize last.
-    mesh.UseAdaptiveSizing = False
-    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
-    mesh.GenerateMesh()
+@MESH_GENERATE_BLOCK@
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
         raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
@@ -902,7 +901,9 @@ write_text(STATUS_PATH, status)
 '''
 
 
-def render_mechanical_static_loads_setup(config: MechanicalStaticLoadsSetup) -> str:
+def render_mechanical_static_loads_setup(
+    config: MechanicalStaticLoadsSetup, *, mesh_options: MeshOptions | None = None
+) -> str:
     """Render the IronPython 2.7 Mechanical setup script for ``config``."""
     config.validate()
     gravity_enabled = config.gravity is not None
@@ -946,6 +947,7 @@ def render_mechanical_static_loads_setup(config: MechanicalStaticLoadsSetup) -> 
         # (null -> None etc.) rather than bare Python literals.
         "@BOLTS_JSON@": json.dumps(json.dumps(bolt_payload)),
         "@BOLT_MATERIALS_XML@": json.dumps(bolt_materials_xml),
+        "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
     script = _TEMPLATE
     for token, value in replacements.items():

@@ -21,6 +21,8 @@ import math
 import re
 from dataclasses import dataclass
 
+from .mesh_script import MeshOptions, render_mesh_block
+
 
 def _check_finite(name: str, value: float) -> None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -352,9 +354,7 @@ def parse_length_mm(raw):
 def apply_mesh(mesh):
     # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
     # ElementSize; disable adaptive sizing before assigning ElementSize last.
-    mesh.UseAdaptiveSizing = False
-    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
-    mesh.GenerateMesh()
+@MESH_GENERATE_BLOCK@
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
         raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
@@ -688,7 +688,9 @@ finally:
 _TOKEN_PATTERN = re.compile(r"@[A-Z0-9_]+@")
 
 
-def render_mechanical_thermal_setup(config: MechanicalThermalSetup) -> str:
+def render_mechanical_thermal_setup(
+    config: MechanicalThermalSetup, *, mesh_options: MeshOptions | None = None
+) -> str:
     config.validate()
     temperature_enabled = config.temperature_C is not None
     heat_flow_enabled = config.heat_flow_W is not None
@@ -715,6 +717,7 @@ def render_mechanical_thermal_setup(config: MechanicalThermalSetup) -> str:
         "@PROBE_FACE_IDS@": json.dumps([int(x) for x in config.probe_face_ids]),
         "@ELEMENT_SIZE_MM@": repr(float(config.element_size_mm)),
         "@RESULT_PREFIX@": json.dumps(config.result_prefix),
+        "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
     script = _SETUP_TEMPLATE
     for token, value in replacements.items():

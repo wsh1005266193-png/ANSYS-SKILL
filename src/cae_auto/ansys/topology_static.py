@@ -28,6 +28,7 @@ from dataclasses import dataclass
 
 from .mechanical_static import SingleMaterialOverride
 from .mechanical_static_loads import ForceLoad, GravityLoad, PressureLoad, _finite_number, _validate_face_ids
+from .mesh_script import MeshOptions, render_mesh_block
 
 _TOPOLOGY_OBJECTIVES = ("minimize_compliance", "minimize_mass", "minimize_volume")
 _OBJECTIVE_ENUM = {
@@ -313,9 +314,7 @@ def parse_length_mm(raw):
 
 def apply_mesh(mesh):
     # v252 defaults UseAdaptiveSizing=True and ignores an explicit ElementSize.
-    mesh.UseAdaptiveSizing = False
-    mesh.ElementSize = Quantity(float(ELEMENT_SIZE_MM), "mm")
-    mesh.GenerateMesh()
+@MESH_GENERATE_BLOCK@
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
         raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
@@ -1283,7 +1282,9 @@ def _iron_optional_int(value: int | None) -> str:
     return "None" if value is None else str(int(value))
 
 
-def render_topology_static_setup(config: TopologyOptimizationSetup) -> str:
+def render_topology_static_setup(
+    config: TopologyOptimizationSetup, *, mesh_options: MeshOptions | None = None
+) -> str:
     """Render the ASCII IronPython 2.7 static -> topology setup script."""
     config.validate()
     gravity_vector = (
@@ -1324,6 +1325,7 @@ def render_topology_static_setup(config: TopologyOptimizationSetup) -> str:
         "@SMOOTHING_ENABLED@": "True" if config.smoothing else "False",
         "@EXPORT_STL_ENABLED@": "True" if config.export_stl else "False",
         "@MAX_ITERATIONS@": _iron_optional_int(config.max_iterations),
+        "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
     script = _TOPOLOGY_SETUP_TEMPLATE
     for token, value in replacements.items():
