@@ -106,57 +106,6 @@ def _validate_element_size_mm(value: Any) -> float:
     return float(value)
 
 
-# 几何前处理决策门（v0.9.0）。decision=ask 表示用户尚未决定：plan 报告待决策并以
-# 退出码 3 结束，run-case 拒绝启动；决定由 prepare-case 执行并写入派生 case。
-GEOMETRY_DECISIONS: tuple[str, ...] = ("ask", "skip", "optimize")
-GEOMETRY_MODES: tuple[str, ...] = (
-    "structural",
-    "thermal-steady",
-    "thermal-transient",
-    "icepak",
-)
-_GATE_NOTES = {
-    "skip": "已决定不做几何前处理，直接使用 model.file",
-    "optimize": "已决定做几何前处理；须经 prepare-case 执行，并对其派生 case 做 plan / run-case",
-}
-
-
-def recommended_geometry_mode(case: CaseSpec) -> str:
-    """按分析族给出几何前处理的推荐模式；只是建议，用户可改。"""
-    if case.thermal is not None:
-        return "thermal-steady"
-    return "structural"
-
-
-def geometry_optimization_gate(case: CaseSpec) -> dict[str, Any]:
-    """几何前处理决策门的当前状态，供 plan 与调用方判断是否必须先问用户。"""
-    spec = case.geometry_optimization
-    decision = spec.decision if spec is not None else "skip"
-    pending = decision == "ask"
-    if spec is None:
-        note = (
-            "geometry_optimization 未声明，按 skip 处理；按 SKILL.md 步骤 0 仍须先询问用户是否做几何前处理，"
-            "需要强制门控时显式写 decision: ask"
-        )
-    elif pending:
-        note = (
-            "几何前处理待用户决策：请先询问用户（不优化 / 优化·保守 / 优化·精细），"
-            "再运行 prepare-case --decision skip|optimize"
-        )
-    else:
-        note = _GATE_NOTES[decision]
-    return {
-        "declared": spec is not None,
-        "decision": decision,
-        "pending": pending,
-        "mode": spec.mode if spec is not None else None,
-        "config": spec.config if spec is not None else None,
-        "recommended_mode": recommended_geometry_mode(case),
-        "options": ["skip", "optimize"],
-        "note": note,
-    }
-
-
 def preview_case(
     case_path: str | Path,
     *,
@@ -257,11 +206,6 @@ def preview_case(
             _build_workflow_resolved(case, inventory_data, workflow_route, element_size_mm)
         except Exception as exc:
             blockers.append(f"workflow resolver scope: {exc}")
-    geometry_gate = geometry_optimization_gate(case)
-    if geometry_gate["pending"]:
-        blockers.append(
-            "geometry_optimization.decision=ask 待用户决策；请先询问用户并运行 prepare-case --decision skip|optimize"
-        )
     if case.requested_metrics:
         blockers.append("requested_metrics is non-empty but no resolver consumes it; leave empty for now")
     rules = set(case.selection_rules)
@@ -334,7 +278,6 @@ def preview_case(
         "blockers": blockers,
         "workflow_plan": workflow_dict,
         "bolt_resolution": bolt_resolution_info,
-        "geometry_optimization_gate": geometry_gate,
     }
 
 
@@ -1302,23 +1245,6 @@ def run_case(
     bundle = load_case_file(source_path)
     case = bundle.case
     _ensure_source_unchanged(bundle.source_path, case_bytes, "case")
-    # 几何前处理决策门：ask 未决时不得启动求解；派生 case 记录的优化模型指纹必须与
-    # 当前 model.file 一致，避免"选了优化却拿原始模型求解"被静默放过。
-    geometry_spec = case.geometry_optimization
-    if geometry_spec is not None and geometry_spec.decision == "ask":
-        raise UnsupportedPipelineCase(
-            "几何前处理尚未决策（geometry_optimization.decision=ask）："
-            "请先询问用户并运行 prepare-case --decision skip|optimize，再对其派生 case 执行 run-case"
-        )
-    if (
-        geometry_spec is not None
-        and geometry_spec.prepared_model_sha256 is not None
-        and sha256_file(bundle.model_path) != geometry_spec.prepared_model_sha256
-    ):
-        raise ValueError(
-            "case 记录的几何前处理产物指纹（prepared_model_sha256）与当前 model.file 不一致；"
-            "请对 prepare-case 输出的派生 case 及其模型运行，或重新运行 prepare-case"
-        )
     inv_path = (
         Path(inventory_path).expanduser().resolve()
         if inventory_path

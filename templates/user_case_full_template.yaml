@@ -166,15 +166,6 @@ shock:
 #   material must give E/nu/rho AND k/cp together (unified card); see
 #   templates/thermal_static_chain_template.yaml.
 #
-# 几何前处理决策门（v0.9.0）。仿真流程跑到这一步必须停下来让用户选择：
-#   A 不优化 / B 优化·保守（用该模式默认规则）/ C 优化·精细（给一份 SIM-GEOM-OPT YAML）。
-#   ask      -> plan 输出 geometry_optimization_gate.pending=true 并以退出码 3 结束；run-case 拒绝启动。
-#   skip     -> 不做几何前处理（未写本块的旧 case 行为与此相同）。
-#   optimize -> 必须经 prepare-case 执行，由它产出派生 case 供 plan / run-case 使用。
-geometry_optimization:
-  decision: ask
-  # mode: structural          # 可选："优化"的预设模式 structural | thermal-steady | thermal-transient | icepak
-  # config: geom.yaml         # 可选：方式 C 的 SIM-GEOM-OPT 配置，相对路径相对本 case 文件所在目录
 
 requested_metrics: []               # leave empty until result-metric routing is implemented
 
