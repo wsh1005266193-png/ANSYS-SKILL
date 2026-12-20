@@ -31,7 +31,8 @@ _RUN_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,47}\Z")
 _MAX_RUN_ID_LENGTH = 48
 
 _NOTE = (
-    "网格收敛研究只对比各档成功运行中公共的有限数值指标："
+    "网格收敛研究只对比各档成功运行中公共的有限数值指标"
+    "（mesh_ 前缀的网格统计/质量指标不参与对比）："
     "以最细相邻两档的最大相对变化是否不超过 tolerance 作为 converged 判定；"
     "不构成物理模型、边界条件或工程验收结论。"
 )
@@ -120,7 +121,9 @@ def _common_numeric_metric_names(runs: list[dict[str, Any]]) -> list[str]:
         numeric_keys = {
             key
             for key, value in run["metrics"].items()
-            if _is_finite_number(value)
+            # 网格统计（mesh_nodes/mesh_elements/mesh_*_quality）随网格必然变化，
+            # 只描述网格本身，不是解是否稳定的判据；不参与收敛对比。
+            if _is_finite_number(value) and not key.startswith("mesh_")
         }
         common = numeric_keys if common is None else (common & numeric_keys)
     return sorted(common or set())

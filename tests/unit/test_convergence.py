@@ -442,3 +442,37 @@ def test_non_ascii_run_root_rejected(
             case_path, run_id="convI", run_root=tmp_path / "运行"
         )
     assert calls == []
+
+
+def test_mesh_statistics_excluded_from_convergence_comparison(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """mesh_ 前缀的网格统计/质量指标随网格必然变化，不得参与收敛判定。"""
+    case_path, _ = _write_case(tmp_path)
+    _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={
+            1: {
+                "max_equivalent_stress_Pa": 100.0,
+                "mesh_nodes": 1000,
+                "mesh_elements": 500,
+                "mesh_min_element_quality": 0.95,
+            },
+            2: {
+                "max_equivalent_stress_Pa": 101.0,
+                "mesh_nodes": 4000,
+                "mesh_elements": 2500,
+                "mesh_min_element_quality": 0.99,
+            },
+        },
+    )
+    result = run_mesh_convergence(
+        case_path, run_id="convJ", run_root=tmp_path / "runs", levels=2
+    )
+    assert result["metric_names"] == ["max_equivalent_stress_Pa"]
+    assert all(
+        not item["metric"].startswith("mesh_") for item in result["comparisons"]
+    )
+    assert result["finest_pair"] == "L1-L2"
+    assert result["finest_pair_max_relative_change"] == pytest.approx(1.0 / 101.0)
+    assert result["converged"] is True
