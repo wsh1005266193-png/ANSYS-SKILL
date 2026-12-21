@@ -21,7 +21,7 @@ from cae_auto.run_manifest import (
     write_manifest_atomic,
 )
 
-DEFAULT_RUN_ROOT = Path(r"G:\ansys_work\cae_auto\mesh")
+DEFAULT_RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\mesh")
 TOOL_NAME = "cae-auto-mesh"
 _NAME_PATTERN = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _GEOMETRY_SUFFIXES = {".step", ".stp", ".x_t", ".x_b", ".parasolid", ".igs", ".iges", ".sat", ".sldprt", ".sldasm"}

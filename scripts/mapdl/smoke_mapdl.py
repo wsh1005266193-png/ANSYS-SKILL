@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
 from logging_setup import setup  # noqa: E402
 from solver_lock import SolverLock  # noqa: E402
 
-JOB = Path(r"G:\ansys_work\smoke_mapdl")
+JOB = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\smoke_mapdl")
 DEFAULT_AWP_ROOT = Path(r"G:\Program Files\ANSYS Inc\v252")
 _VERIFICATION_MARKER = "VERIFICATION RUN"
 

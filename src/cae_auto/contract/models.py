@@ -6,6 +6,7 @@ single solver unit system and record the conversion in the run manifest.
 
 from __future__ import annotations
 
+import math
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
@@ -641,9 +642,31 @@ class MeshSpec(StrictModel):
             if key == "require_mesh_nonempty":
                 if not isinstance(item, bool):
                     raise ValueError("quality_gates.require_mesh_nonempty 必须是布尔值")
-            elif isinstance(item, bool) or not isinstance(item, (int, float)):
+                continue
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
                 raise ValueError(f"quality_gates.{key} 必须是数值")
+            number = float(item)
+            if not math.isfinite(number):
+                raise ValueError(f"quality_gates.{key} 必须是有限数，实际 {item!r}")
+            if key in ("min_element_quality", "min_average_element_quality", "max_skewness"):
+                if not 0.0 <= number <= 1.0:
+                    raise ValueError(
+                        f"quality_gates.{key} 必须在 [0, 1] 范围内，实际 {item!r}"
+                    )
+            elif number < 1.0:
+                raise ValueError(
+                    f"quality_gates.{key} 必须在 [1, +inf) 范围内且为有限数，实际 {item!r}"
+                )
         return value
+
+    @model_validator(mode="after")
+    def validate_curvature_capture(self) -> "MeshSpec":
+        if self.curvature_normal_angle_deg is not None and self.capture_curvature is not True:
+            raise ValueError(
+                "mesh.curvature_normal_angle_deg 需要 capture_curvature: true"
+                "（未启用曲率捕获时该角度会被忽略）"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_decision_shape(self) -> "MeshSpec":

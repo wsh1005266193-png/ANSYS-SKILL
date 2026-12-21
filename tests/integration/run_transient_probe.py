@@ -28,8 +28,8 @@ from cae_auto.planning.transient_resolver import (  # noqa: E402
     build_transient_structural_setup_from_case,
 )
 
-PROBE_DIR = Path(r"G:\测试文件\phase1_transient_probe")
-RUN_ROOT = Path(r"G:\ansys_work\cae_auto\phase1_transient_probe")
+PROBE_DIR = Path(r"G:\AI\04_tests\phase1_transient_probe")
+RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\phase1_transient_probe")
 CASE_FILE = PROBE_DIR / "case" / "case.yaml"
 INVENTORY_FILE = PROBE_DIR / "case" / "observed_inventory.json"
 ELEMENT_SIZE_MM = 2.0

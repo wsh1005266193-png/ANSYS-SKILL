@@ -64,7 +64,7 @@ workflow:
 | `templates/mesh_structural_template.yaml`、`templates/mesh_thermal_solid_template.yaml` | `mesh-structural` / `mesh-thermal` | 独立网格 spec（非 CaseSpec，不走 `run_case`） |
 
 - 新增模板的 `selection_rules` 均为占位别名（`REPLACE_WITH_REAL_BODY_NAME` / face ID 1、2 等），运行前必须 `inventory` 并用真实 body/face ID 替换；`plan` 可先把缺失规则/范围问题列出来。
-- 完整示例还可见 `cases/_benchmarks/prestressed_rv_case/case.yaml`；真机测试文件在 `G:\测试文件\prestressed_rv_case\`（外部证据，不入库）。
+- 完整示例还可见 `cases/_benchmarks/prestressed_rv_case/case.yaml`；真机测试文件在 `G:\AI\04_tests\prestressed_rv_case\`（外部证据，不入库）。
 
 ## 3. 基线链（v0.6.0：`static_structural → modal → random_vibration`）的物理语义与 v252 实测事实
 

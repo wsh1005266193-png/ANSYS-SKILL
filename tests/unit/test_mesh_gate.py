@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import shutil
 from pathlib import Path
@@ -144,6 +145,34 @@ def test_resolve_mesh_options_explicit(tmp_path: Path) -> None:
     )
 
 
+def test_curvature_angle_only_rejected_by_case_load(tmp_path: Path) -> None:
+    case_path = _copy_fixture(
+        tmp_path, mesh={"decision": "explicit", "curvature_normal_angle_deg": 30.0}
+    )
+    with pytest.raises(ValueError, match="capture_curvature: true"):
+        load_case_file(case_path)
+
+
+def test_explicit_curvature_capture_renders_angle(tmp_path: Path) -> None:
+    from cae_auto.ansys.mesh_script import MeshOptions, render_mesh_block
+
+    case = load_case_file(
+        _copy_fixture(
+            tmp_path,
+            mesh={
+                "decision": "explicit",
+                "capture_curvature": True,
+                "curvature_normal_angle_deg": 35.0,
+            },
+        )
+    ).case
+    options, _effective = pipeline._resolve_mesh_options(case, element_size_mm=2.0)
+    assert isinstance(options, MeshOptions)
+    block = render_mesh_block(options, indent="    ")
+    assert "mesh.CaptureCurvature = True" in block
+    assert 'mesh.CurvatureNormalAngle = Quantity(35.0, "deg")' in block
+
+
 def test_resolve_mesh_options_conflict_with_cli_size(tmp_path: Path) -> None:
     case = load_case_file(
         _copy_fixture(tmp_path, mesh={"decision": "explicit", "global_size_mm": 1.5})
@@ -218,3 +247,67 @@ def test_apply_mesh_extras_requires_extra_file(tmp_path: Path) -> None:
     extra, error = pipeline._apply_mesh_extras(case, run_dir, {})
     assert extra == {}
     assert error is not None and "mesh_extra.json" in error
+
+
+@pytest.mark.parametrize(
+    ("module_name", "attr"),
+    [
+        ("cae_auto.meshing.common.defaults", "structural_defaults"),
+        ("cae_auto.meshing.common.quality", "merge_quality_gates"),
+        ("cae_auto.meshing.common.quality", "evaluate_quality_gates"),
+    ],
+)
+def test_apply_mesh_extras_wraps_gate_exceptions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    module_name: str,
+    attr: str,
+) -> None:
+    module = importlib.import_module(module_name)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("gate boom")
+
+    monkeypatch.setattr(module, attr, boom)
+    case = load_case_file(
+        _copy_fixture(
+            tmp_path,
+            mesh={"decision": "explicit", "quality_gates": {"min_element_quality": 0.30}},
+        )
+    ).case
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "mesh_extra.json").write_text(
+        json.dumps(_extra_doc(min_eq=0.50)), encoding="utf-8"
+    )
+    extra, error = pipeline._apply_mesh_extras(case, run_dir, {})
+    assert error == "网格质量门槛校验/评估失败: gate boom"
+    assert "mesh_quality_gates_passed" not in extra
+    assert extra["mesh_nodes"] == 100
+    assert extra["mesh_elements"] == 200
+
+
+def test_apply_mesh_extras_invalid_gate_from_constructed_spec_returns_error(
+    tmp_path: Path,
+) -> None:
+    from cae_auto.contract.models import MeshSpec
+
+    case = load_case_file(
+        _copy_fixture(
+            tmp_path,
+            mesh={"decision": "explicit", "quality_gates": {"max_skewness": 0.5}},
+        )
+    ).case
+    # 绕过契约校验构造越界门槛，确认 _apply_mesh_extras 仍 fail-closed 返回 error 而非抛出。
+    bad_spec = MeshSpec.model_construct(decision="explicit", quality_gates={"max_skewness": 1.5})
+    bad_case = case.model_copy(update={"mesh": bad_spec})
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "mesh_extra.json").write_text(
+        json.dumps(_extra_doc(min_eq=0.50)), encoding="utf-8"
+    )
+    extra, error = pipeline._apply_mesh_extras(bad_case, run_dir, {})
+    assert error is not None
+    assert error.startswith("网格质量门槛校验/评估失败: ")
+    assert "max_skewness" in error
+    assert "mesh_quality_gates_passed" not in extra

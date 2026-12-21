@@ -36,7 +36,7 @@ from cae_auto.ansys.thermal_structural import (  # noqa: E402
     run_thermal_structural_coupled,
 )
 
-DEFAULT_RUN_ROOT = Path(r"G:\ansys_work\cae_auto\probes")
+DEFAULT_RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\probes")
 DEFAULT_GEOMETRY = DEFAULT_RUN_ROOT / "thermal_inputs_r01" / "beam_100x12x12.step"
 
 # Controlled 100 x 12 x 12 mm Structural Steel bar (G4 thermal fixture):

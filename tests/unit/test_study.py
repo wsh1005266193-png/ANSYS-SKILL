@@ -413,7 +413,7 @@ def test_start_case_optimize_rejects_non_succeeded_outcome(
         )
 
     study_dir = (tmp_path / "studies" / "opt_fail").resolve()
-    assert study_dir.is_dir()
+    assert not study_dir.exists()
     assert not (study_dir / "01_geometry" / "optimization_result.json").exists()
     assert inv_calls == []
 
@@ -436,6 +436,7 @@ def test_start_case_optimize_propagates_optimizer_error(
             study_id="opt_raises",
             study_root=tmp_path / "studies",
         )
+    assert not (tmp_path / "studies" / "opt_raises").exists()
     assert inv_calls == []
 
 
@@ -456,6 +457,7 @@ def test_start_case_optimize_requires_output_file(
             study_root=tmp_path / "studies",
         )
     study_dir = Path(tmp_path / "studies" / "opt_no_output").resolve()
+    assert not study_dir.exists()
     assert not (study_dir / "01_geometry" / "optimization_result.json").exists()
     assert inv_calls == []
 
@@ -594,7 +596,67 @@ def test_start_case_rejects_inventory_model_binding_mismatch(
             decision="skip",
             study_id="bad_inventory",
             study_root=tmp_path / "studies",
+    )
+    assert not (tmp_path / "studies" / "bad_inventory").exists()
+
+
+def test_start_case_inventory_failure_cleans_up_study_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = tmp_path / "part.step"
+    model.write_bytes(b"orig")
+    study_root = tmp_path / "studies"
+
+    def failing_inventory(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("inventory boom")
+
+    monkeypatch.setattr(pipeline, "run_inventory_for_model", failing_inventory)
+    with pytest.raises(RuntimeError, match="inventory boom"):
+        start_case(
+            model,
+            decision="skip",
+            study_id="inv_fail",
+            study_root=study_root,
         )
+    assert not (study_root / "inv_fail").exists()
+
+
+def test_start_case_same_study_id_can_retry_after_optimizer_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = tmp_path / "part.step"
+    model.write_bytes(b"orig")
+    study_root = tmp_path / "studies"
+    install_fake_inventory(monkeypatch)
+    install_fake_optimizer(
+        monkeypatch,
+        raise_error=geo.GeometryOptimizationError("fake optimizer rejected"),
+    )
+
+    with pytest.raises(
+        geo.GeometryOptimizationError, match="fake optimizer rejected"
+    ):
+        start_case(
+            model,
+            decision="optimize",
+            study_id="retry_01",
+            study_root=study_root,
+        )
+    failed_dir = (study_root / "retry_01").resolve()
+    assert not failed_dir.exists()
+
+    install_fake_optimizer(monkeypatch)
+    result = start_case(
+        model,
+        decision="optimize",
+        study_id="retry_01",
+        study_root=study_root,
+    )
+    assert result["status"] == "succeeded"
+    study_dir = Path(result["study_dir"])
+    assert study_dir.is_dir()
+    assert (study_dir / "01_geometry" / "final.step").is_file()
+    assert load_study(study_dir)["study_id"] == "retry_01"
 
 
 def test_study_status_detects_case_change(

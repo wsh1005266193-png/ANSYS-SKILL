@@ -59,7 +59,7 @@ class SolverLease:
         self,
         holder: str,
         *,
-        lock_path: str | Path = r"G:\ansys_work\.cae_auto_solver.lock",
+        lock_path: str | Path = r"G:\AI\01_projects\simulation-automation\ansys_work\.cae_auto_solver.lock",
         timeout_s: float = 600.0,
         poll_s: float = 1.0,
         corrupt_stale_s: float = 600.0,

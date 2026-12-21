@@ -29,7 +29,7 @@ def numeric(text: str) -> float:
 def main() -> int:
     tag = sys.argv[1] if len(sys.argv) > 1 else "r03"
     case = ROOT / "cases" / "_benchmarks" / "cantilever_static"
-    run_dir = Path(r"G:\ansys_work\cae_auto\benchmarks\cantilever_static") / tag
+    run_dir = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\benchmarks\cantilever_static") / tag
     setup_script = render_mechanical_static_setup(
         MechanicalStaticSetup(
             active_body_indices=(1,),

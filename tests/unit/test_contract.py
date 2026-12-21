@@ -86,7 +86,10 @@ def test_defaults_yaml_is_versioned_and_loadable() -> None:
     assert defaults["thermal"]["ambient_C"] is None
     assert "no implicit ambient" in defaults["thermal"]["note"]
     assert defaults["solver"]["serialized_license_access"] is True
-    assert defaults["solver"]["run_root"] == "G:/ansys_work"
+    assert (
+        defaults["solver"]["run_root"]
+        == "G:/AI/01_projects/simulation-automation/ansys_work"
+    )
     # These were removed: not wired into code / not loaded from this file.
     assert "radiation_enabled" not in defaults["thermal"]
     assert "fail_on_verification_mode" not in defaults["solver"]

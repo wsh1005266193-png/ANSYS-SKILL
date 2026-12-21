@@ -15,7 +15,7 @@ sys.path.insert(0, str(REPO / "src"))
 from cae_auto.ansys.workbench_batch import run_workbench_mechanical_batch  # noqa: E402
 
 GEOM = REPO / "cases" / "_benchmarks" / "cantilever_static" / "input" / "Cantilever.stp"
-RUN = Path(r"G:\ansys_work\cae_auto\probes\chain_api_probe_r01")
+RUN = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\probes\chain_api_probe_r01")
 
 SCRIPT = r'''# -*- coding: utf-8 -*-
 import json

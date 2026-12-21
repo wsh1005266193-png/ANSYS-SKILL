@@ -32,7 +32,7 @@ from cae_auto.ansys.modal_shock import (  # noqa: E402
     run_modal_shock_linked,
 )
 
-RUN_ROOT = Path(r"G:\ansys_work\cae_auto\probes")
+RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\probes")
 GEOMETRY = ROOT / "cases" / "_benchmarks" / "cantilever_static" / "input" / "Cantilever.stp"
 INVENTORY = ROOT / "cases" / "_benchmarks" / "cantilever_static" / "observed_inventory.json"
 TRANSPORT_REPORT = ROOT / "reports" / "G3_shock_transport.json"

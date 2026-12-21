@@ -42,7 +42,7 @@ from cae_auto.planning.modal_random_resolver import (  # noqa: E402
     build_modal_random_setup_from_case,
 )
 
-RUN_ROOT = Path(r"G:\ansys_work\cae_auto\cases\j_rv_case")
+RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases\j_rv_case")
 FIXTURE_DIR = ROOT / "cases" / "_benchmarks" / "rv_case"
 CASE_YAML = FIXTURE_DIR / "case.yaml"
 INVENTORY = FIXTURE_DIR / "observed_inventory.json"

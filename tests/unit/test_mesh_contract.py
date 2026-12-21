@@ -98,11 +98,111 @@ def test_quality_gates_keys_and_types_validated() -> None:
         MeshSpec(decision="explicit", quality_gates={"min_element_quality": True})
 
 
-def test_quality_gates_numeric_bounds_checked_by_consumer_not_contract() -> None:
-    # 契约只查键与类型（bool/数值）；具体 0..1、>=1 的域限制由 meshing 的
-    # validate_quality_gates/merge_quality_gates 在评估时执行。
-    spec = MeshSpec(decision="explicit", quality_gates={"max_skewness": 0.85})
-    assert spec.quality_gates["max_skewness"] == 0.85
+@pytest.mark.parametrize(
+    ("key", "bad"),
+    [
+        ("min_element_quality", 1.5),
+        ("min_element_quality", -0.1),
+        ("min_average_element_quality", 1.01),
+        ("min_average_element_quality", -0.01),
+        ("max_skewness", 1.5),
+        ("max_skewness", -0.01),
+        ("max_aspect_ratio", 0.99),
+        ("max_jacobian_ratio", 0.0),
+    ],
+)
+def test_quality_gates_out_of_range_rejected(key: str, bad: float) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        MeshSpec(decision="explicit", quality_gates={key: bad})
+    message = str(exc_info.value)
+    assert key in message
+    assert "范围" in message
+    assert repr(bad) in message
+
+
+@pytest.mark.parametrize("key", [
+    "min_element_quality",
+    "min_average_element_quality",
+    "max_skewness",
+    "max_aspect_ratio",
+    "max_jacobian_ratio",
+])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_quality_gates_non_finite_rejected(key: str, bad: float) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        MeshSpec(decision="explicit", quality_gates={key: bad})
+    message = str(exc_info.value)
+    assert key in message
+    assert "finite" in message or "有限" in message
+
+
+@pytest.mark.parametrize(
+    ("key", "bad"),
+    [
+        ("min_element_quality", True),
+        ("max_skewness", "0.5"),
+        ("max_aspect_ratio", "2.0"),
+        ("max_jacobian_ratio", None),
+    ],
+)
+def test_quality_gates_wrong_type_rejected(key: str, bad: object) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        MeshSpec(decision="explicit", quality_gates={key: bad})
+    assert key in str(exc_info.value)
+
+
+@pytest.mark.parametrize("key", ["min_element_quality", "min_average_element_quality", "max_skewness"])
+@pytest.mark.parametrize("value", [0.0, 1.0, 0, 1])
+def test_quality_gates_unit_interval_boundaries_accepted(key: str, value: float) -> None:
+    spec = MeshSpec(decision="explicit", quality_gates={key: value})
+    assert spec.quality_gates[key] == value
+
+
+@pytest.mark.parametrize("key", ["max_aspect_ratio", "max_jacobian_ratio"])
+@pytest.mark.parametrize("value", [1.0, 1, 2.5])
+def test_quality_gates_lower_bound_and_above_accepted(key: str, value: float) -> None:
+    spec = MeshSpec(decision="explicit", quality_gates={key: value})
+    assert spec.quality_gates[key] == value
+
+
+def test_quality_gates_nonempty_flag_requires_bool() -> None:
+    assert MeshSpec(
+        decision="explicit", quality_gates={"require_mesh_nonempty": True}
+    ).quality_gates["require_mesh_nonempty"] is True
+    assert MeshSpec(
+        decision="explicit", quality_gates={"require_mesh_nonempty": False}
+    ).quality_gates["require_mesh_nonempty"] is False
+    with pytest.raises(ValidationError):
+        MeshSpec(decision="explicit", quality_gates={"require_mesh_nonempty": "true"})
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"curvature_normal_angle_deg": 30.0},
+        {"capture_curvature": False, "curvature_normal_angle_deg": 30.0},
+    ],
+)
+def test_curvature_angle_requires_capture_curvature(kwargs: dict) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        MeshSpec(decision="explicit", **kwargs)
+    message = str(exc_info.value)
+    assert "curvature_normal_angle_deg" in message
+    assert "capture_curvature: true" in message
+
+
+def test_curvature_capture_true_with_angle_accepted() -> None:
+    spec = MeshSpec(
+        decision="explicit", capture_curvature=True, curvature_normal_angle_deg=30.0
+    )
+    assert spec.capture_curvature is True
+    assert spec.curvature_normal_angle_deg == 30.0
+
+
+def test_capture_curvature_false_without_angle_accepted() -> None:
+    spec = MeshSpec(decision="explicit", capture_curvature=False)
+    assert spec.capture_curvature is False
+    assert spec.curvature_normal_angle_deg is None
 
 
 def test_growth_rate_and_angle_bounds() -> None:
@@ -111,6 +211,12 @@ def test_growth_rate_and_angle_bounds() -> None:
     with pytest.raises(ValidationError):
         MeshSpec(decision="explicit", growth_rate=6.0)
     with pytest.raises(ValidationError):
-        MeshSpec(decision="explicit", curvature_normal_angle_deg=180.0)
+        MeshSpec(
+            decision="explicit", capture_curvature=True, curvature_normal_angle_deg=180.0
+        )
+    with pytest.raises(ValidationError):
+        MeshSpec(
+            decision="explicit", capture_curvature=True, curvature_normal_angle_deg=0.0
+        )
     with pytest.raises(ValidationError):
         MeshSpec(decision="explicit", global_size_mm=0.0)

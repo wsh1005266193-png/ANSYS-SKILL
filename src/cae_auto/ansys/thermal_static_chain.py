@@ -1693,6 +1693,7 @@ def run_thermal_static_chain(
     *,
     geometry_file: str | Path,
     config: ThermalStaticChainSetup,
+    mesh_options: MeshOptions | None = None,
     timeout_s: int = 1800,
     setup_timeout_s: int = 420,
     lease_timeout_s: float | None = None,
@@ -1717,7 +1718,9 @@ def run_thermal_static_chain(
     geometry = Path(geometry_file).resolve()
     if not geometry.is_file():
         raise FileNotFoundError(f"geometry_file 不存在: {geometry}")
-    setup_script = render_thermal_static_chain_setup(config, diagnostic_only=diagnostic_only)
+    setup_script = render_thermal_static_chain_setup(
+        config, diagnostic_only=diagnostic_only, mesh_options=mesh_options
+    )
     readback_script = render_thermal_static_chain_readback(config) if finalize_update else None
     run_dir.mkdir(parents=True)
     input_dir = run_dir / "input"

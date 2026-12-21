@@ -88,12 +88,51 @@ def _resolve_sizes(
             _validate_finite_positive(size, f"推导的第 {index} 档尺寸")
             for index, size in enumerate(derived, start=1)
         ]
-    if not isinstance(sizes, (list, tuple)) or len(sizes) == 0:
-        raise ValueError("sizes 必须是非空的正数列表，或留空以按 levels/factor 推导")
-    return [
+    if not isinstance(sizes, (list, tuple)):
+        raise ValueError(
+            "sizes 必须是 2..5 个有限正数的列表，或留空以按 levels/factor 推导；"
+            f"收到 {type(sizes).__name__}: {sizes!r}"
+        )
+    if not 2 <= len(sizes) <= 5:
+        raise ValueError(
+            "sizes 必须包含 2..5 档尺寸（coarse -> fine 严格递减），"
+            f"收到 {len(sizes)} 个: {list(sizes)!r}"
+        )
+    resolved = [
         _validate_finite_positive(size, f"sizes[{index}]")
         for index, size in enumerate(sizes)
     ]
+    for index in range(1, len(resolved)):
+        if not resolved[index] < resolved[index - 1]:
+            raise ValueError(
+                "sizes 必须严格递减（coarse -> fine，每一档 < 前一档），"
+                f"收到 sizes[{index - 1}]={resolved[index - 1]!r}, "
+                f"sizes[{index}]={resolved[index]!r}"
+            )
+    return resolved
+
+
+def _resolve_inventory_path(
+    case_source_path: Path, inventory_path: str | Path | None
+) -> Path:
+    if inventory_path:
+        resolved = Path(inventory_path).expanduser().resolve()
+        if not resolved.is_file():
+            raise FileNotFoundError(
+                f"inventory 不存在: {resolved}；请先生成 observed_inventory.json"
+            )
+        return resolved
+    default = case_source_path.parent / "observed_inventory.json"
+    if default.is_file():
+        return default
+    if case_source_path.parent.name == "03_case":
+        study_dir = case_source_path.parent.parent
+        candidate = study_dir / "02_inventory" / "observed_inventory.json"
+        if (study_dir / "study.json").is_file() and candidate.is_file():
+            return candidate
+    raise FileNotFoundError(
+        f"inventory 不存在: {default}；请先生成 observed_inventory.json"
+    )
 
 
 def _check_suffixed_run_ids(run_id: str, level_count: int) -> None:
@@ -281,6 +320,7 @@ def run_mesh_convergence(
     *,
     run_id: str,
     run_root: str | Path = DEFAULT_RUN_ROOT,
+    inventory_path: str | Path | None = None,
     sizes: list[float] | None = None,
     levels: int = DEFAULT_LEVELS,
     factor: float = DEFAULT_FACTOR,
@@ -316,11 +356,8 @@ def run_mesh_convergence(
             f"mesh.decision 不是 convergence：{actual}；"
             "本命令只用于用户选择网格收敛研究（mesh.decision: convergence）的 case"
         )
-    inv_path = bundle.source_path.parent / "observed_inventory.json"
-    if not inv_path.is_file():
-        raise FileNotFoundError(
-            f"inventory 不存在: {inv_path}；请先生成 observed_inventory.json"
-        )
+    inv_path = _resolve_inventory_path(bundle.source_path, inventory_path)
+    levels_requested = len(resolved_sizes) if sizes is not None else levels
 
     _check_suffixed_run_ids(run_id, len(resolved_sizes))
 
@@ -406,6 +443,9 @@ def run_mesh_convergence(
         converged = None
     else:
         converged = bool(finest_relative <= tolerance)
+    if status == "succeeded" and converged is None:
+        status = "failed"
+        error = "无法判定收敛：成功档位不足或缺少公共有限数值指标"
 
     result_path = run_dir / "convergence_result.json"
     report_path = run_dir / "convergence_report.md"
@@ -418,7 +458,7 @@ def run_mesh_convergence(
         "sizes_mm": resolved_sizes,
         "tolerance": tolerance,
         "factor": factor,
-        "levels_requested": levels,
+        "levels_requested": levels_requested,
         "runs": runs,
         "metric_names": metric_names,
         "comparisons": comparisons,

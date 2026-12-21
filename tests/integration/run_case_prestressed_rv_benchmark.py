@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from cae_auto.pipeline import run_case  # noqa: E402
 
-G_TEST_DIR = Path(r"G:\测试文件\prestressed_rv_case")
+G_TEST_DIR = Path(r"G:\AI\04_tests\prestressed_rv_case")
 CASE_DIR = (
     G_TEST_DIR
     if (G_TEST_DIR / "case.yaml").is_file()

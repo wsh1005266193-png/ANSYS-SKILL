@@ -82,7 +82,7 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"; $py = "$PWD\.venv\Scripts\pytho
 - 命令签名：`start-case <model> --decision skip|optimize --study-id <id> [--mode structural|thermal-steady|thermal-transient|icepak] [--config YAML] [--study-root DIR] [--timeout-s 300]`。`--study-id` 匹配 `^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$`；`--timeout-s` 是优化器子进程超时（默认 300 秒）。
 - 产物在 `<study-root>/<study-id>/`：`study.json`、`01_geometry/`（skip 为 `source.<ext>`；optimize 另有 `final.step` 与 `optimization_result.json`）、`02_inventory/observed_inventory.json`（对**最终模型**真机盘点一次，含与最终模型一致的 `model_sha256`）、`03_case/case.yaml`（骨架）、`runs/`。
 - 骨架 `case.yaml`：`model.file: ../01_geometry/<最终模型>`、`mesh.decision: ask`，`materials`/`loads`/`supports`/`selection_rules` 被注释待用户补全（补全前不满足 CaseSpec 必填项属于正常）。
-- `start-case` 退出码：**0** 成功；**2** 拒绝（`--decision` 非法、study-id 非法、**study 目录已存在**、模型/配置不存在、未知 mode、`--config` 的 mode 与 `--mode` 冲突、优化器拒绝等，未创建目录）；**1** 运行失败（优化器超时、优化未成功/输出为空、源模型副本 SHA 不一致、盘点失败或绑定不一致）。运行期失败**可能在 study 下留半成品目录**，复用同一 `study-id` 前先清理。
+- `start-case` 退出码：**0** 成功；**2** 拒绝（`--decision` 非法、study-id 非法、**study 目录已存在**、模型/配置不存在、未知 mode、`--config` 的 mode 与 `--mode` 冲突、优化器拒绝等，不创建目录）；**1** 运行失败（优化器超时、优化未成功/输出为空、源模型副本 SHA 不一致、盘点失败或绑定不一致）。**本次新建的 study 目录在任意失败时自动清理**（已存在的 study 目录不会被删除），同一 `study-id` 可直接重试。
 - 门 1 不与 case 的 `geometry_optimization` 块耦合：v0.9.0 的 `prepare-case` 命令、`case_preparation.py`、`GeometryOptimizationSpec` 与 case 级 `geometry_optimization` 块已在 v0.9.1 移除（旧 v0.9.0 case 带该块会被契约当未知字段拒绝，删掉该块即可；不带该块的老 case 行为不变）。`optimize-geometry` 单独命令保留，仍可手动使用。
 - 选"优化"时不再有自动保护区与选择器重映射：边界条件在**最终几何**上手动选面（下节）。用户要保留某些特征时走 C，在 YAML 里给 `protected_regions`（语法见 `subskills/sim-geom-opt/README.md`）。
 - 字段、产物、`study.json` 结构与失败处理详见 `docs/GEOMETRY_OPTIMIZATION.md`；子技能在独立 venv 子进程运行，不改现有 OCP/VTK/PyANSYS 环境。
@@ -106,11 +106,11 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"; $py = "$PWD\.venv\Scripts\pytho
 | 未声明 `mesh` | 照旧（`mesh_gate.decision=default`） | 照旧 | 等同 `default`：原生默认网格，全局 `--element-size-mm`（默认 2.0）；老 case 行为不变 |
 | `ask` | `mesh_gate.pending=true`、`blockers` 含待决策说明，**退出码 3** | **拒绝**（退出码 2） | 骨架默认；必须先问用户把 `decision` 改掉 |
 | `default` | 照旧 | 照旧 | 原生默认网格（`--element-size-mm` 可覆盖全局尺寸） |
-| `explicit` | 照旧 | 使用 `case.mesh` 设置 | 可选设置：`global_size_mm`、`growth_rate`（1.0..5.0）、`capture_curvature`（bool）、`curvature_normal_angle_deg`（0<角度<180）、`element_order`（`linear` / `quadratic` / `program_controlled`）、`refinements[{target: body/face, body_indices/face_ids, size_mm, behavior: soft/hard}]`、`quality_gates`（可用键 `min_element_quality`、`min_average_element_quality`、`max_skewness`、`max_aspect_ratio`、`max_jacobian_ratio`、`require_mesh_nonempty`） |
+| `explicit` | 照旧 | 使用 `case.mesh` 设置（三条链式路由同样生效；落盘 `mech_setup.py` 缺网格控制标记会 fail-closed） | 可选设置：`global_size_mm`、`growth_rate`（1.0..5.0）、`capture_curvature`（bool）、`curvature_normal_angle_deg`（0<角度<180，**必须同时 `capture_curvature: true`**）、`element_order`（`linear` / `quadratic` / `program_controlled`）、`refinements[{target: body/face, body_indices/face_ids, size_mm, behavior: soft/hard}]`、`quality_gates`（可用键 `min_element_quality`、`min_average_element_quality`、`max_skewness`、`max_aspect_ratio`、`max_jacobian_ratio`、`require_mesh_nonempty`；契约校验范围：前三项 0..1，`max_aspect_ratio`/`max_jacobian_ratio` ≥1，`require_mesh_nonempty` 为 bool） |
 | `convergence` | 照旧 | **拒绝**并提示用 `mesh-convergence` | 用户选 D 后执行 `mesh-convergence <case.yaml> --run-id <id>` |
 
 - `explicit` 不给 `global_size_mm` 时用 `--element-size-mm`（默认 2.0）；两处都给且不一致会抛 `ValueError`（退出码 2）。
-- `quality_gates` **只有显式写出时才评估并强制**（不写不判门槛、只记录网格指标）；默认阈值取 `config/mesh_defaults.yaml` 的 `structural` 段（`min_element_quality 0.30` / `min_average_element_quality 0.70` / `max_skewness 0.85` / `max_aspect_ratio 5.0` / `max_jacobian_ratio 10.0` / `require_mesh_nonempty true`），显式给出的键覆盖默认后合并判定。
+- `quality_gates` **只有显式写出时才评估并强制**（不写不判门槛、只记录网格指标）；默认阈值取 `config/mesh_defaults.yaml` 的 `structural` 段（`min_element_quality 0.30` / `min_average_element_quality 0.70` / `max_skewness 0.85` / `max_aspect_ratio 5.0` / `max_jacobian_ratio 10.0` / `require_mesh_nonempty true`），显式给出的键覆盖默认后合并判定。越界值在契约加载阶段即拒绝（`plan`/`run-case` 退出码 2，不会等求解跑完才报错）；评估阶段异常由 `_apply_mesh_extras` 返回 error → `run-case` 判 `failed` 并写 manifest。
 - `run-case` 成功时（`explicit`）`metrics` 会含 `mesh_nodes`、`mesh_elements`、`mesh_min_element_quality`、`mesh_avg_element_quality`、`mesh_max_skewness`、`mesh_max_aspect_ratio`、`mesh_max_jacobian_ratio`；门槛不过则 `run-case` 判 `failed`（`error` 含「网格质量门槛未通过」）。网格附加结果在运行目录 `mesh_extra.json`（进入 manifest 证据清单）。
 
 **门 2 问法模板**（`mesh.decision: ask` 时按此向用户提问，不得代选）：
@@ -160,10 +160,10 @@ mesh:
   [--element-size-mm 2.0] [--timeout-s 1800] [--setup-timeout-s 600]
 ```
 
-  - 要求 case 的 `mesh.decision == convergence`（否则拒绝，退出码 2），且 **case 同目录**有 `observed_inventory.json`（否则退出码 2）。参数：`--levels` 为 2..5 的整数；`--factor` 满足 `1.0 < factor <= 5.0`；`--sizes` 逗号分隔、coarse→fine（不给时按 `element_size_mm`/`levels`/`factor` 推导，如 levels=3、factor=1.4、2.0 → 约 2.8 / 2.0 / 1.43 mm）；`--tolerance` 默认 0.05；`run-id` 加 `_L<i>` 后缀后总长不得超过 48。
-  - 行为：对每档尺寸写 `<run-root>/<case_id>/<run-id>/level_cases/level_<i>.yaml`（复制原 case，`mesh` 改成 `{decision: explicit, global_size_mm: <该档>}`，相对 `model.file` 改写为绝对路径），逐档调用 `run_case`（`run_id` 加 `_L<i>` 后缀，运行在 `<run-root>/<case_id>/<run-id>_L<i>/`）；比较各成功档共有的有限数值指标（排除 `mesh_` 前缀的网格统计/质量指标：它们随网格加密必然变化）并报告相邻档相对变化；**最细相邻两档**的最大相对变化 ≤ tolerance 才 `converged=true`（否则 false；无法判定为 null）。任一档失败即停止后续档，结果 `status: failed`。
+  - 要求 case 的 `mesh.decision == convergence`（否则拒绝，退出码 2），且能找到 `observed_inventory.json`：`--inventory PATH` 优先；缺省先查 case 同目录；若 case 位于 `<study>/03_case` 且 `<study>/study.json` 存在，则用 `<study>/02_inventory/observed_inventory.json`；都不存在则退出码 2。参数：`--levels` 为 2..5 的整数；`--factor` 满足 `1.0 < factor <= 5.0`；`--sizes` 逗号分隔、coarse→fine、**必须 2..5 档且严格递减**（不给时按 `element_size_mm`/`levels`/`factor` 推导，如 levels=3、factor=1.4、2.0 → 约 2.8 / 2.0 / 1.43 mm）；`--tolerance` 默认 0.05；`run-id` 加 `_L<i>` 后缀后总长不得超过 48；`levels_requested` 记录实际档数。
+  - 行为：对每档尺寸写 `<run-root>/<case_id>/<run-id>/level_cases/level_<i>.yaml`（复制原 case，`mesh` 改成 `{decision: explicit, global_size_mm: <该档>}`，相对 `model.file` 改写为绝对路径），逐档调用 `run_case`（`run_id` 加 `_L<i>` 后缀，运行在 `<run-root>/<case_id>/<run-id>_L<i>/`）；比较各成功档共有的有限数值指标（排除 `mesh_` 前缀的网格统计/质量指标：它们随网格加密必然变化）并报告相邻档相对变化；**最细相邻两档**的最大相对变化 ≤ tolerance 才 `converged=true`（否则 false；成功档不足两档或缺少可比指标时无法判定为 null，且整体 `status: failed`）。任一档失败即停止后续档，结果 `status: failed`。
   - 产物：`<run-root>/<case_id>/<run-id>/convergence_result.json`（含 `sizes_mm`、`runs`、`comparisons`、`finest_pair`、`finest_pair_max_relative_change`、`converged`、`note`、`error` 等）与 `convergence_report.md`。
-  - 退出码：**0** 成功（`status: succeeded`）；**1** 失败（任一档失败/异常）；**2** 拒绝（decision 非 `convergence`、缺 inventory、参数非法、run_id 超长、契约错误等）。
+  - 退出码：**0** 成功（`status: succeeded`）；**1** 失败（任一档失败/异常、或无法判定收敛 `converged: null`）；**2** 拒绝（decision 非 `convergence`、缺 inventory、参数非法、`--sizes` 非 2..5 档或未严格递减、run_id 超长、契约错误等）。
   - 明确口径：收敛研究只对比网格变化下指标是否稳定，**不构成物理验收**；level case 的 `mesh` 只保留 `decision: explicit` 与 `global_size_mm`（原 case 的 refinements/quality_gates 不会带入）。
 
 ### 3. `run-case --study` 与 `study-status`
@@ -176,7 +176,7 @@ mesh:
 & $py -X utf8 -m cae_auto.cli study-status <study>
 ```
 
-- `run-case --study <study_dir>`：先校验 `<study_dir>/study.json` 可加载（否则拒绝，退出码 2）；运行根变为 `<study>/runs`（忽略 `--run-root`）；结束后在 `study.json` 的 `runs` 里登记 `run_id` / `kind=run-case` / `run_dir` / `status` / `case_sha256` / `model_sha256` / `metrics` / `error`，并把 `mesh_gate` 更新为 case 的 `mesh.decision`（未声明为 `default`）。**登记失败只打印一条 warning JSON**（`{"status": "warning", "study_record_error": "..."}`），不改变 `run-case` 的判定与退出码。
+- `run-case --study <study_dir>`：先校验 `<study_dir>/study.json` 可加载（否则拒绝，退出码 2）；运行根变为 `<study>/runs`（忽略 `--run-root`）；**未显式给 `--inventory` 时自动使用 `<study>/02_inventory/observed_inventory.json`**（不带 `--study` 但 case 位于 `<study>/03_case` 且 `study.json` 存在时同样自动识别；`--inventory` 始终优先）；结束后在 `study.json` 的 `runs` 里登记 `run_id` / `kind=run-case` / `run_dir` / `status` / `case_sha256` / `model_sha256` / `metrics` / `error`，并把 `mesh_gate` 更新为 case 的 `mesh.decision`（未声明为 `default`）。**登记失败只打印一条 warning JSON**（`{"status": "warning", "study_record_error": "..."}`），不改变 `run-case` 的判定与退出码。
 - `study-status <study_dir>`：重算 final 模型 / inventory / case 的 SHA-256，输出 `status: ok|stale`、`stale_reasons`（`final_model_changed`、`inventory_changed`、`case_changed`）、runs 的 `stale` 标记与 `next_step`。退出码 **0** 成功（即使 `stale` 也返回 0，看 `status` 字段）；**2** 拒绝（study.json 缺失/非法）；**1** 运行失败。人手动改了 `case.yaml` 后 `study-status` 会报 `case_changed` 并把旧 runs 标 `stale`（当前没有自动刷新 `case.sha256` 的命令）。
 - `mesh-convergence` 不接 `--study`，不写入 `study.json`。
 
@@ -184,10 +184,10 @@ mesh:
 
 | 命令 | 0 | 1 | 2 | 3 |
 |---|---|---|---|---|
-| `start-case` | 成功 | 运行失败（可能留半成品 study 目录） | 拒绝（参数/模型/study 已存在/优化器拒绝） | - |
+| `start-case` | 成功 | 运行失败（本次新建的 study 目录已自动清理） | 拒绝（参数/模型/study 已存在/优化器拒绝，不建目录） | - |
 | `plan` | 正常（`mesh_gate.pending` 为 false） | - | 拒绝 | `mesh.decision=ask` 待用户决策（`mesh_gate.pending=true`） |
 | `run-case` | `succeeded` | `failed`（含网格质量门槛未通过） | 拒绝（含 `mesh.decision=ask`/`convergence`、缺 inventory、study.json 非法） | - |
-| `mesh-convergence` | 研究成功（`status: succeeded`） | 任档失败/异常 | 拒绝（`decision != convergence`、缺 inventory、参数非法） | - |
+| `mesh-convergence` | 研究成功（`status: succeeded`） | 任档失败/异常、或无法判定收敛（`converged: null` → `status: failed`） | 拒绝（`decision != convergence`、缺 inventory、参数非法含 `--sizes` 非 2..5 档/非严格递减） | - |
 | `study-status` | 成功（`status` 可为 `ok` 或 `stale`） | 运行失败 | 拒绝（study.json 缺失/非法） | - |
 
 ## 统一入口（优先使用）
@@ -217,6 +217,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 #    （骨架已是 ask；不写 mesh 等同 default；网格设置项只在 explicit 下允许）
 
 # 3. 离线输入预检（不启动 ANSYS）；mesh.decision=ask 时输出 mesh_gate.pending=true 并以退出码 3 结束
+#    未给 --inventory 时自动用 <study>\02_inventory\observed_inventory.json（也可 --inventory 或 --study 显式指定）
 & $py -X utf8 -m cae_auto.cli plan <study>\03_case\case.yaml
 
 # 4. 执行一个当前支持的分析族；每次使用全新 ASCII run-id；--study 把运行落到 <study>\runs\<case_id>\<run_id>
@@ -229,7 +230,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 # 5. 查 study 产物是否过期（status: ok|stale、stale_reasons、runs 的 stale 标记与 next_step）
 & $py -X utf8 -m cae_auto.cli study-status <study>
 
-# 可选：门 2 选项 D 网格收敛研究（要求 case.mesh.decision: convergence，且 case 同目录有 observed_inventory.json）
+# 可选：门 2 选项 D 网格收敛研究（要求 case.mesh.decision: convergence；--inventory 可选，缺省自动查 case 同目录或 study 的 02_inventory/observed_inventory.json）
 & $py -X utf8 -m cae_auto.cli mesh-convergence <case.yaml> --run-id c01 --sizes 2.8,2.0,1.43 --tolerance 0.05
 
 # 可选：单独几何盘点（老流程或自定义模型；start-case 已对最终模型自动盘点一次）
@@ -243,7 +244,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 - `pipeline_resolution.json`：选择/材料/物理假设审计、transport、回读；
 - 原始 `journal.wbjn`、`journal_log.txt`、`mech_setup.py`、`mech_readback.py`、`results.json`、`results_after_update.json`、`DONE/FAILED` 与完整 Workbench 项目。
 
-所有真实求解必须经 `cae_auto.ansys.run_workbench_mechanical_batch` / 同 Semaphore 租约包装器（`G:\ansys_work\.cae_auto_solver.lock`），不得绕过许可或并发抢许可。失败禁止伪造结果。
+所有真实求解必须经 `cae_auto.ansys.run_workbench_mechanical_batch` / 同 Semaphore 租约包装器（`G:\AI\01_projects\simulation-automation\ansys_work\.cae_auto_solver.lock`），不得绕过许可或并发抢许可。失败禁止伪造结果。
 
 ### 成功判定与输入绑定（v0.6.1）
 
@@ -276,7 +277,7 @@ workflow:
 
 - 以上是 v0.6.0 基线链 `static_structural → modal → random_vibration` 的语义（v0.6.1 真机基准 `chain05`）：顶层 `loads`/`gravity` 是 Static 段载荷；`random_vibration` 是 RV 段输入；`supports` 的 fixed 约束只施加在 Static，经预应力链传给 Modal，PSD 的 `BoundaryCondition` 引用 Static 的 FixedSupport（v252 实测；Modal/RV 上另加 FixedSupport 会停留在 UnderDefined）。
 - 基线链范围：单链且每步只依赖紧邻前一步；单材料（显式 E/ν/ρ）、单活动体、单 fixed；仅 force/pressure/gravity；不接 bolts/thermal/shock/requested_metrics。该范围只描述这条基线链；v0.7.0 已扩展的 9 条链见下一节与 `docs/WORKFLOW_CHAINS.md`，未编排的链/顶层字段仍会被 `plan`/`run-case` 显式拒绝。
-- 真机夹具：`cases/_benchmarks/prestressed_rv_case/case.yaml`（用户测试副本与证据在 `G:\测试文件\`）；v0.6.1 正式证据在 `G:\ansys_work\cae_auto\cases\prestressed_rv_case\chain05`；报告 `reports/G6_prestressed_modal_random.md`。
+- 真机夹具：`cases/_benchmarks/prestressed_rv_case/case.yaml`（用户测试副本与证据在 `G:\AI\04_tests\`）；v0.6.1 正式证据在 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases\prestressed_rv_case\chain05`；报告 `reports/G6_prestressed_modal_random.md`。
 - 设计、物理语义、假设与扩展点：`docs/WORKFLOW_CHAINS.md`；模板 `templates/prestressed_modal_rv_case.yaml` 与 `templates/` 下其余 v0.7.0 链模板。
 
 ## v0.7.0 新增单组与组合链（均已真机验证）
@@ -297,7 +298,7 @@ workflow:
 - `static_structural → fatigue` → `static_fatigue`
 - `static_structural → topology_optimization` → `static_topology_optimization`
 
-仍不支持/未接入（`plan` 显式拒绝）：`static→modal→SRS`、预应力 harmonic/transient、热-结构下游动力学链、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、transient direct、harmonic full、多材料动态、接触/非线性等。所有真机证据与限制见 `CHANGELOG.md` `[0.7.0]` 与 `G:\测试文件\phase*`。
+仍不支持/未接入（`plan` 显式拒绝）：`static→modal→SRS`、预应力 harmonic/transient、热-结构下游动力学链、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、transient direct、harmonic full、多材料动态、接触/非线性等。所有真机证据与限制见 `CHANGELOG.md` `[0.7.0]` 与 `G:\AI\04_tests\phase*`。
 
 ## 独立网格能力（mesh-structural / mesh-thermal，v0.5.0；v0.9.1 起定位为网格预览/评估）
 
@@ -313,7 +314,7 @@ workflow:
 & $py -X utf8 -m cae_auto.cli mesh-thermal <mesh_spec.yaml> --run-id study01 --all-levels
 ```
 
-- 运行目录：`G:\ansys_work\cae_auto\mesh\<case_id>\<run_id>\`；退出码 0=全过、1=质量/运行失败、2=输入拒绝。`--all-levels` 在**单次 Workbench/Mechanical 冷启动**内按 coarse→medium→fine 逐档删除旧 sizing、`ClearGeneratedData()`、重设控制项并 GenerateMesh（冷启动只付一次；不再为每档各起一次 Workbench）。
+- 运行目录：`G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\mesh\<case_id>\<run_id>\`；退出码 0=全过、1=质量/运行失败、2=输入拒绝。`--all-levels` 在**单次 Workbench/Mechanical 冷启动**内按 coarse→medium→fine 逐档删除旧 sizing、`ClearGeneratedData()`、重设控制项并 GenerateMesh（冷启动只付一次；不再为每档各起一次 Workbench）。
 - 单档产物：`mesh_outcome.json`、`mesh_quality.json`、`mesh_report.md`、`mesh_preview.png`、`run_manifest.json`（SHA-256 复验）、`mesh_mechanical_result.json`、原生 Workbench `proj\proj.wbpj`、`mech_setup.py`/`journal.wbjn`。
 - 三档产物（同一 run 目录）：`mesh_study_outcome.json`、`mesh_study_quality.json`、`mesh_study_report.md`、`mesh_study_mechanical.json`、每档 `mesh_preview_<level>.png`、`run_manifest.json`、`proj\proj.wbpj`（保留最后一档网格）。
 - **只划网不求解**：`finalize_update=False`，仅调用 `mesh.GenerateMesh()`；三档只证明网格按档细化且质量达标，数值收敛研究走 `case.mesh.decision: convergence` + `mesh-convergence`（对比各档求解指标），本命令不宣称数值收敛。Manifest 阶段状态与结果一致（quality_failed/failed 不写 succeeded）。
@@ -321,7 +322,7 @@ workflow:
 - **真实件教训（已固化）**：v252 默认 `UseAdaptiveSizing=True` 会忽略显式全局 `ElementSize`（同一真实件 2.0/1.5/1.0 mm 网格逐位相同），脚本固定设 `UseAdaptiveSizing=False` 并在 GenerateMesh 后回读核对；`MeshOptimization=True + TargetQuality=0.30` 的实验虽可改善质量，但按用户要求**暂缓，不在默认中**。
 - 输入：`global_size_mm: auto` 或显式 mm；`auto` 或给出 `refinements` 时必须给 `inventory`（含 `model_sha256`；缺失或不匹配当前模型默认拒绝，旧盘点需显式 `allow_unverified_inventory: true` 才接受并标记未验证）；`raw_length_unit` 默认 `mm`；`refinements`: `target: body` + `body_indices`（0-based）或 `target: face` + `face_ids`，重叠/越界/未知 ID 启动前拒绝。宿主模板固定 `Static Structural` / `Steady-State Thermal`（网格规则适用于同类其他分析，但未在各分析系统自动生成/求解）。这两条命令不消费 `case.yaml`；`run-case` 的精细网格设置在 `case.mesh`（explicit）里给，契约见 `docs/MESHING.md`。
 - **你的分析不包含 Fluent 流体网格**：稳态/瞬态热、结构/模态/PSD、导热垫/硅脂/灌封胶都在 Mechanical 固体域里。`medium: fluid` 显式报错；探测记录见 `docs/mesh_fluid_notes.md`。
-- 使用指南/证据/边界：`docs/MESHING.md`；报告 `reports/mesh_structural.md`、`reports/mesh_thermal_solid.md`；模板 `templates/mesh_structural_template.yaml`、`templates/mesh_thermal_solid_template.yaml`；真实参考件交付 `G:\能力\网格划分结果\`。
+- 使用指南/证据/边界：`docs/MESHING.md`；报告 `reports/mesh_structural.md`、`reports/mesh_thermal_solid.md`；模板 `templates/mesh_structural_template.yaml`、`templates/mesh_thermal_solid_template.yaml`；真实参考件交付 `G:\AI\04_tests\evidence\mesh-division-results\`。
 
 ## 输入与文档
 
@@ -335,7 +336,7 @@ workflow:
 - 总体方案/变更记录：`docs/ANSYS_AUTO_SIMULATION_PLAN.md`
 - 统一流水线验证与限制：`reports/G5_unified_pipeline.md`
 - 解析基准（注意：实际 SOLID186 KEYOPT(2)=0 缩减积分，报告已更正）：`reports/G2_analytic_cantilever.md`
-- 其他基准/可行性/复核汇总在 `reports/*.md`；原始运行证据在外部 `G:\ansys_work\cae_auto`（不入库）。
+- 其他基准/可行性/复核汇总在 `reports/*.md`；原始运行证据在外部 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto`（不入库）。
 
 ## 代码结构
 
@@ -385,4 +386,4 @@ workflow:
 
 ## 来源与同步
 
-唯一源码维护位置：`wsh1005266193-png/ANSYS-SKILL`（private）。本机通常 checkout 到 `G:\GITHUB\MAVIS\ANSYS-SKILL`，它是 MAVIS 的发布引用子模块；本机 DSH 技能目录联接指向该工作树，`~/.dsh/skills/sim-geom-opt` 指向其 `subskills/sim-geom-opt`。同步时先推送本仓库，再更新父仓库 MAVIS 的引用子模块指针。
+唯一源码维护位置：`wsh1005266193-png/ANSYS-SKILL`（private）。本机通常 checkout 到 `G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL`，它是 MAVIS 的发布引用子模块；本机 DSH 技能目录联接指向该工作树，`~/.dsh/skills/sim-geom-opt` 指向其 `subskills/sim-geom-opt`。同步时先推送本仓库，再更新父仓库 MAVIS 的引用子模块指针。

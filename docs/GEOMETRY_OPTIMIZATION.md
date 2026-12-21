@@ -92,7 +92,7 @@ study 目录为 `<study-root>/<study-id>/`（路径必须为纯 ASCII）。`skip
 ```
 
 - `skip`：最终模型就是 `01_geometry/source.<ext>`（源模型扩展名），无 `final.step` / `optimization_result.json`，`study.json` 的 `model.optimized=false`。
-- `optimize`：最终模型是 `01_geometry/final.step`；`start-case` 只调用一次几何优化，**随后对最终模型做一次真机盘点**并核对 `inventory.model_sha256 == final_sha256`；若优化未成功、输出为空、盘点或绑定失败，命令以退出码 1 失败（可能留下半成品 study 目录，见 §3.5）。
+- `optimize`：最终模型是 `01_geometry/final.step`；`start-case` 只调用一次几何优化，**随后对最终模型做一次真机盘点**并核对 `inventory.model_sha256 == final_sha256`；若优化未成功、输出为空、盘点或绑定失败，命令以退出码 1 失败，并自动清理本次新建的 study 目录（见 §3.5）。
 - `start-case` 不做自动保护区、不做选择器重映射：边界条件尚未填写，选面在下一步基于最终几何的盘点清单手动完成（见 §4）。
 
 ### 3.3 骨架 `case.yaml`
@@ -145,8 +145,9 @@ mesh:
 | 2 | 拒绝（参数/输入错误，或优化器拒绝） | `--decision` 非 `skip`/`optimize`；study-id 非法或 study 目录已存在；模型不存在/不是文件；`--config` 不存在；未知 `--mode`；`--config` 的 `mode` 与 `--mode` 冲突；优化器子技能被拒绝（`GeometryOptimizationError`，含找不到子技能/隔离 venv、子技能返回 `rejected`） |
 | 1 | 运行失败 | 优化器超时；优化未成功/输出模型不存在或为空；源模型副本 SHA-256 不一致；真机盘点失败或 `inventory.model_sha256` 与最终模型不一致；其它 `RuntimeError` / `OSError` |
 
-- 参数校验在创建 study 目录之前完成，拒绝（退出码 2）不会留下目录。
-- 运行期失败（退出码 1）**可能在 study 目录下留下半成品**（例如已复制源模型或已建子目录）；想用同一个 `study-id` 重试，先清理该 study 目录再运行（`start-case` 也会因目录已存在而拒绝复用）。
+- 参数校验在创建 study 目录之前完成；study 目录已存在时直接拒绝（退出码 2），**不会删除或复用已有 study 目录**。
+- `create_study_dir` 成功之后的任意失败（优化器拒绝、优化超时/未成功/输出为空、源模型副本 SHA 不一致、盘点失败或绑定不一致、写文件异常、`KeyboardInterrupt` 等）都会在重抛前 `shutil.rmtree(study_dir, ignore_errors=True)` 清理本次新建的整个 study 目录；因此退出码 2 与 1 都不留半成品，同一 `study-id` 重试不会被「目录已存在」挡住。
+- 极端边界：`create_study_dir` 自身在子目录创建中途失败（例如权限/磁盘错误）不在清理 try 内，可能残留半成品；清理时若 `rmtree` 失败也会静默（低概率路径）。
 
 ## 4. 门 1 之后的步骤：边界条件（手动点选面）与门 2
 
@@ -184,6 +185,7 @@ mesh:
 ```
 
 - `--study` 指向含 `study.json` 的 study 目录（先校验 `study.json` 可加载，否则拒绝退出码 2）。
+- **inventory 自动定位**：未显式给 `--inventory` 时，`run-case --study <study>` 自动使用 `<study>/02_inventory/observed_inventory.json`；不带 `--study` 但 case 位于 `<study>/03_case` 且 `<study>/study.json` 存在时同样自动识别；`--inventory` 显式路径始终优先，显式路径不存在仍按缺 inventory 拒绝（退出码 2）。`plan` 同样支持 `--study` 与上述自动识别（`--inventory` > `--study` > 03_case 隐式 study > case 同目录）。
 - 运行根变为 `<study>/runs`（忽略/覆盖 `--run-root`）：产物在 `<study>/runs/<case_id>/<run_id>/`。
 - 运行结束后在 `study.json` 的 `runs` 中登记（按 `run_id` 去重更新）：`run_id`、`kind: "run-case"`、`run_dir`（study 内为相对 study 的 POSIX 路径）、`status`、`case_sha256`、`model_sha256`、`metrics`（仅 `succeeded` 时写入指标，否则 `{}`）、`error`、`recorded_at`、`updated_at`；同时把 `mesh_gate` 更新为 case 的 `mesh.decision`（未声明 `mesh` 块时为 `default`）。
 - **登记失败只打印一条 warning JSON**（`{"status": "warning", "study_record_error": "..."}`），**不改变** `run-case` 的判定与退出码。
@@ -217,7 +219,7 @@ mesh:
 - **无自动保护区 / 无选择器重映射**：`start-case` 在边界条件填写之前执行，不做关键面自动保护，也不重映射 `face_ids`。需要保留特定面或特征时，用户走 C 并在 YAML 里写 `protected_regions` / `rules`；结构模式无保护区时子技能自动不删小孔/小凸台（只清理小圆角、小倒角、碎面等）。
 - **`--config` 的 `mode` 与 `--mode` 必须一致**：`start-case --decision optimize` 不传 `--mode` 时固定传 `structural` 给优化器；YAML 里写了 `mode: thermal-steady` 等其它模式时必须同时传匹配的 `--mode`，否则被拒绝（退出码 2）。
 - **study-id / study 路径为纯 ASCII**：`study-id` 需匹配 `^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$`，解析后的 study 路径也必须纯 ASCII。
-- **运行失败可能留半成品目录**：退出码 1 的 `start-case` 可能已创建 study 目录；复用同一 `study-id` 前先清理它。
+- **失败自动清理**：`start-case` 在 `create_study_dir` 成功后的任意失败都会清理本次新建的 study 目录后重抛；已存在的 study 目录（`FileExistsError`）不会被删除。
 - **study 哈希不自动刷新**：`run-case --study` 只追加 run 记录与更新 `mesh_gate`，不改写 `case.sha256`；手动改 `case.yaml` 后 `study-status` 会报 `case_changed` 并把旧 runs 标 stale。
 - **真机端到端验证**：离线单测覆盖了 `start-case` 的 skip/optimize 分支、study 状态与收敛研究逻辑；`start-case` 的 Workbench 盘点 + 子技能 OpenCascade 优化完整链路的真机结果见 `CHANGELOG.md` `[0.9.1]`。
 - 子技能本身的规则、阈值、`protected_regions` 完整语法见 `subskills/sim-geom-opt/README.md` 与 `subskills/sim-geom-opt/docs/USER_GUIDE.md`；几何前处理只做 CAD 几何简化，不生成网格、不运行 ANSYS 求解、不生成验证报告。

@@ -205,6 +205,21 @@ def test_derived_sizes_calls_and_artifacts(
         assert Path(level_data["model"]["file"]) == (tmp_path / "model.step").resolve()
 
 
+def test_derived_sizes_formula_unchanged_with_default_levels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={level: {"stress": 1.0} for level in (1, 2, 3)},
+    )
+    result = run_mesh_convergence(
+        case_path, run_id="convDerived", run_root=tmp_path / "runs"
+    )
+    assert result["sizes_mm"] == pytest.approx([2.8, 2.0, 2.0 / 1.4])
+    assert result["levels_requested"] == 3
+
+
 @pytest.mark.parametrize(
     ("values", "expected_converged", "expected_finest"),
     [
@@ -263,6 +278,108 @@ def test_explicit_sizes_are_used_as_given(
         assert level_data["mesh"]["global_size_mm"] == pytest.approx(size)
     assert result["finest_pair"] == "L1-L2"
     assert result["converged"] is True
+    assert result["levels_requested"] == 2
+
+
+def test_five_decreasing_sizes_accepted_and_levels_requested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    calls = _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={level: {"stress": 1.0} for level in range(1, 6)},
+    )
+    sizes = [5.0, 4.0, 3.0, 2.0, 1.0]
+    result = run_mesh_convergence(
+        case_path,
+        run_id="convSizes5",
+        run_root=tmp_path / "runs",
+        sizes=sizes,
+    )
+    assert result["sizes_mm"] == sizes
+    assert result["levels_requested"] == 5
+    assert result["status"] == "succeeded"
+    assert len(calls) == 5
+
+
+def test_undeterminable_convergence_marks_failed_and_writes_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    calls = _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={
+            1: {"mesh_nodes": 100, "only_a": 1.0},
+            2: {"mesh_nodes": 200, "only_b": 2.0},
+        },
+    )
+    result = run_mesh_convergence(
+        case_path,
+        run_id="convNull",
+        run_root=tmp_path / "runs",
+        levels=2,
+    )
+    assert len(calls) == 2
+    assert result["status"] == "failed"
+    assert result["converged"] is None
+    assert result["finest_pair_max_relative_change"] is None
+    assert result["metric_names"] == []
+    assert result["error"] is not None
+    assert "无法判定收敛" in result["error"]
+    result_path = Path(result["result_path"])
+    report_path = Path(result["report_path"])
+    assert result_path.is_file()
+    assert report_path.is_file()
+    assert json.loads(result_path.read_text(encoding="utf-8")) == result
+    report = report_path.read_text(encoding="utf-8")
+    assert "status: `failed`" in report
+    assert "无法判定收敛" in report
+
+
+def test_cli_mesh_convergence_returns_1_when_undeterminable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from types import SimpleNamespace
+
+    from cae_auto import cli
+
+    case_path, _ = _write_case(tmp_path)
+    calls: list[str] = []
+
+    def fake_run_case(
+        case_yaml: Any, *, run_id: str, **kwargs: Any
+    ) -> SimpleNamespace:
+        level = int(run_id.rsplit("_L", 1)[1])
+        calls.append(run_id)
+        return SimpleNamespace(
+            status="succeeded",
+            metrics={"mesh_nodes": 100 * level, f"only_L{level}": float(level)},
+            error=None,
+        )
+
+    monkeypatch.setattr(pipeline, "run_case", fake_run_case)
+    rc = cli.main(
+        [
+            "mesh-convergence",
+            str(case_path),
+            "--run-id",
+            "cliInconclusive",
+            "--run-root",
+            str(tmp_path / "runs"),
+            "--levels",
+            "2",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload["status"] == "failed"
+    assert payload["converged"] is None
+    assert "无法判定收敛" in payload["error"]
+    assert len(calls) == 2
+    assert Path(payload["result_path"]).is_file()
+    assert Path(payload["report_path"]).is_file()
 
 
 @pytest.mark.parametrize("decision", [None, "ask", "default", "explicit"])
@@ -408,6 +525,10 @@ def test_failed_outcome_stops_and_marks_failed(
         ({"element_size_mm": 0}, "element_size_mm"),
         ({"element_size_mm": float("nan")}, "element_size_mm"),
         ({"sizes": []}, "sizes"),
+        ({"sizes": [1.0]}, "sizes"),
+        ({"sizes": [6.0, 5.0, 4.0, 3.0, 2.0, 1.0]}, "sizes"),
+        ({"sizes": [2.0, 2.0]}, "严格递减"),
+        ({"sizes": [1.0, 2.0]}, "严格递减"),
         ({"sizes": [1.0, 0.0]}, r"sizes\[1\]"),
         ({"sizes": [1.0, float("inf")]}, r"sizes\[1\]"),
         ({"sizes": "1,2"}, "sizes"),

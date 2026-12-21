@@ -612,7 +612,7 @@ def test_summarize_rst_full_and_excluded_fields(monkeypatch: pytest.MonkeyPatch,
 # Real RST regression tests (skipped automatically off this machine)
 # ---------------------------------------------------------------------------
 
-_BENCHMARKS = Path(r"G:\ansys_work\cae_auto\benchmarks")
+_BENCHMARKS = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\benchmarks")
 _R04_RUN = _BENCHMARKS / "cantilever_static" / "r04"
 _R05_RUN = _BENCHMARKS / "cantilever_static" / "r05"
 _M1P0_RUN = _BENCHMARKS / "rectangular_cantilever" / "m1p0_r01"

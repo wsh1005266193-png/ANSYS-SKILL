@@ -39,8 +39,8 @@ from cae_auto.planning.fatigue_resolver import (  # noqa: E402
     build_fatigue_static_setup_from_case,
 )
 
-CASE_DIR = Path(r"G:\测试文件\phase3_fatigue_probe")
-RUN_ROOT = Path(r"G:\ansys_work\cae_auto\phase3_fatigue_probe")
+CASE_DIR = Path(r"G:\AI\04_tests\phase3_fatigue_probe")
+RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\phase3_fatigue_probe")
 DEFAULT_CASE = CASE_DIR / "case.yaml"
 DEFAULT_INVENTORY = CASE_DIR / "observed_inventory.json"
 DEFAULT_OUTPUT = CASE_DIR / "phase3_fatigue_probe_verification.json"

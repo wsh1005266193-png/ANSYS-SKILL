@@ -1467,6 +1467,7 @@ def run_modal_shock_linked(
     *,
     geometry_file: str | Path,
     config: ModalShockSetup,
+    mesh_options: MeshOptions | None = None,
     timeout_s: int = 2400,
     setup_timeout_s: int = 1200,
     lease_timeout_s: float | None = None,
@@ -1498,7 +1499,9 @@ def run_modal_shock_linked(
         return text.replace("@ROUND_DIR@", str(run_dir).replace("\\", "\\\\"))
 
     (run_dir / "mech_setup.py").write_text(
-        substitute(render_modal_shock_setup(config)), encoding="ascii", newline="\n"
+        substitute(render_modal_shock_setup(config, mesh_options=mesh_options)),
+        encoding="ascii",
+        newline="\n",
     )
     (run_dir / "mech_readback.py").write_text(
         substitute(render_modal_shock_readback()), encoding="ascii", newline="\n"

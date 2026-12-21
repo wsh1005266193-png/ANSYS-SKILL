@@ -81,7 +81,7 @@ from cae_auto.run_manifest import (
     write_manifest_atomic,
 )
 
-DEFAULT_RUN_ROOT = Path(r"G:\ansys_work\cae_auto\cases")
+DEFAULT_RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases")
 _RUN_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,47}\Z")
 
 
@@ -270,9 +270,12 @@ def _apply_mesh_extras(
     if not override_gates:
         return extra_metrics, None
 
-    defaults = structural_defaults()["quality_gates"]
-    gates = merge_quality_gates(defaults, override_gates)
-    gate_result = evaluate_quality_gates(gates, normalized, raw_stats)
+    try:
+        defaults = structural_defaults()["quality_gates"]
+        gates = merge_quality_gates(defaults, override_gates)
+        gate_result = evaluate_quality_gates(gates, normalized, raw_stats)
+    except Exception as exc:
+        return extra_metrics, "网格质量门槛校验/评估失败: " + str(exc)
     extra_metrics["mesh_quality_gates_passed"] = bool(gate_result["passed"])
     if gate_result["passed"]:
         return extra_metrics, None
@@ -1498,6 +1501,7 @@ def run_case(
             run_dir,
             geometry_file=bundle.model_path,
             config=resolved_obj.setup,
+            mesh_options=mesh_options,
             timeout_s=timeout_s,
             setup_timeout_s=setup_timeout_s,
         )
@@ -1506,6 +1510,7 @@ def run_case(
             run_dir,
             geometry_file=bundle.model_path,
             config=resolved_obj.setup,
+            mesh_options=mesh_options,
             timeout_s=timeout_s,
             setup_timeout_s=setup_timeout_s,
         )
@@ -1514,6 +1519,7 @@ def run_case(
             run_dir,
             geometry_file=bundle.model_path,
             config=resolved_obj.setup,
+            mesh_options=mesh_options,
             timeout_s=timeout_s,
             setup_timeout_s=setup_timeout_s,
         )
@@ -1535,6 +1541,21 @@ def run_case(
     after: dict[str, Any] = {}
     error: str | None = None
     metrics: dict[str, Any] = {}
+    if mesh_options is not None:
+        from cae_auto.ansys.mesh_script import MESH_CONTROLS_MARKER
+
+        mech_setup_path = run_dir / "mech_setup.py"
+        try:
+            mech_setup_text = mech_setup_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            mech_setup_text = ""
+        if MESH_CONTROLS_MARKER not in mech_setup_text:
+            transport_ok = False
+            missing_note = "" if mech_setup_path.is_file() else "（文件缺失）"
+            error = (
+                "mesh_options 未生效：实际 mech_setup.py 缺少网格控制标记 "
+                f"({MESH_CONTROLS_MARKER}){missing_note}: {mech_setup_path}"
+            )
     if transport_ok:
         raw_path, after_path = run_dir / "results.json", run_dir / "results_after_update.json"
         if raw_path.is_file() and after_path.is_file():

@@ -33,8 +33,8 @@ from cae_auto.ansys.workbench_batch import run_workbench_mechanical_batch  # noq
 from cae_auto.contract import load_case_file  # noqa: E402
 from cae_auto.planning.topology_resolver import build_topology_static_setup_from_case  # noqa: E402
 
-DEFAULT_RUN_ROOT = Path(r"G:\ansys_work\cae_auto\phase4_topology_probe")
-DEFAULT_TEST_ROOT = Path(r"G:\测试文件\phase4_topology_probe")
+DEFAULT_RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\phase4_topology_probe")
+DEFAULT_TEST_ROOT = Path(r"G:\AI\04_tests\phase4_topology_probe")
 DEFAULT_CASE_DIR = DEFAULT_TEST_ROOT / "cantilever_topology_case"
 ELEMENT_SIZE_MM = 2.0
 RESULT_PREFIX = "topo"

@@ -15,6 +15,23 @@ from .pipeline import (
 )
 
 
+def _study_inventory_path(study_dir: str | Path) -> Path:
+    return Path(study_dir) / "02_inventory" / "observed_inventory.json"
+
+
+def _implicit_study_inventory(case_yaml: str | Path) -> Path | None:
+    case_path = Path(case_yaml).expanduser().resolve()
+    if case_path.parent.name != "03_case":
+        return None
+    study_dir = case_path.parent.parent
+    if not (study_dir / "study.json").is_file():
+        return None
+    inventory_path = _study_inventory_path(study_dir)
+    if not inventory_path.is_file():
+        return None
+    return inventory_path
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cae-auto")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -27,6 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     p_plan = sub.add_parser("plan", help="offline intake preview (no solver launch)")
     p_plan.add_argument("case_yaml")
     p_plan.add_argument("--inventory", default=None)
+    p_plan.add_argument("--study", default=None)
     p_plan.add_argument("--element-size-mm", type=float, default=2.0)
     p_plan.add_argument(
         "--allow-unverified-inventory",
@@ -94,6 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     p_conv.add_argument("case_yaml")
     p_conv.add_argument("--run-id", required=True)
     p_conv.add_argument("--run-root", default=str(DEFAULT_RUN_ROOT))
+    p_conv.add_argument("--inventory", default=None)
     p_conv.add_argument("--sizes", default=None, help="comma-separated mm sizes, coarse -> fine")
     p_conv.add_argument("--levels", type=int, default=3)
     p_conv.add_argument("--factor", type=float, default=1.4)
@@ -199,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.case_yaml,
                 run_id=args.run_id,
                 run_root=args.run_root,
+                inventory_path=args.inventory,
                 sizes=sizes,
                 levels=args.levels,
                 factor=args.factor,
@@ -231,9 +251,19 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"status": "succeeded", "inventory": str(output)}, ensure_ascii=False))
             return 0
         if args.command == "plan":
+            plan_inventory: str | Path | None = args.inventory
+            if plan_inventory is None:
+                if args.study is not None:
+                    plan_inventory = _study_inventory_path(
+                        Path(args.study).expanduser().resolve()
+                    )
+                else:
+                    plan_inventory = _implicit_study_inventory(args.case_yaml)
             payload = preview_case(
                 args.case_yaml,
-                inventory_path=args.inventory,
+                inventory_path=(
+                    str(plan_inventory) if plan_inventory is not None else None
+                ),
                 allow_unverified_inventory=args.allow_unverified_inventory,
                 element_size_mm=args.element_size_mm,
             )
@@ -248,10 +278,16 @@ def main(argv: list[str] | None = None) -> int:
             study_dir = Path(args.study).expanduser().resolve()
             study_module.load_study(study_dir)
         run_root = (study_dir / "runs") if study_dir is not None else args.run_root
+        run_inventory: str | Path | None = args.inventory
+        if run_inventory is None:
+            if study_dir is not None:
+                run_inventory = _study_inventory_path(study_dir)
+            else:
+                run_inventory = _implicit_study_inventory(args.case_yaml)
         outcome = run_case(
             args.case_yaml,
             run_id=args.run_id,
-            inventory_path=args.inventory,
+            inventory_path=run_inventory,
             run_root=run_root,
             element_size_mm=args.element_size_mm,
             allow_model_default_material=args.allow_model_default_material,

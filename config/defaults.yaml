@@ -55,11 +55,11 @@ thermal:
 
 solver:
   serialized_license_access: true
-  run_root: "G:/ansys_work"
+  run_root: "G:/AI/01_projects/simulation-automation/ansys_work"
   # Actual code defaults (hard-coded, not read from this file):
-  license_lock_file: "G:/ansys_work/.cae_auto_solver.lock"
-  run_case_default_run_root: "G:/ansys_work/cae_auto/cases"
-  mesh_default_run_root: "G:/ansys_work/cae_auto/mesh"
+  license_lock_file: "G:/AI/01_projects/simulation-automation/ansys_work/.cae_auto_solver.lock"
+  run_case_default_run_root: "G:/AI/01_projects/simulation-automation/ansys_work/cae_auto/cases"
+  mesh_default_run_root: "G:/AI/01_projects/simulation-automation/ansys_work/cae_auto/mesh"
   note: >-
     verification-mode / missing-result guards are enforced by route runners /
     pipeline, not configurable here

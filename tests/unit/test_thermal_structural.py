@@ -181,8 +181,8 @@ def test_readback_script_is_ascii_compilable_and_records_link_evidence() -> None
 
 def test_journal_is_ascii_compilable_and_uses_workbench_template_link() -> None:
     journal = render_thermal_structural_journal(
-        r"G:\ansys_work\cae_auto\probes\thermal_struct_unit_r01",
-        geometry_file=r"G:\ansys_work\cae_auto\probes\thermal_inputs_r01\beam_100x12x12.step",
+        r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\probes\thermal_struct_unit_r01",
+        geometry_file=r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\probes\thermal_inputs_r01\beam_100x12x12.step",
     )
     assert journal.isascii()
     compile(journal, "journal.wbjn", "exec")
@@ -201,8 +201,8 @@ def test_journal_is_ascii_compilable_and_uses_workbench_template_link() -> None:
 
 def test_journal_diagnostic_mode_has_no_update_and_no_readback() -> None:
     journal = render_thermal_structural_journal(
-        r"G:\ansys_work\cae_auto\probes\thermal_struct_unit_r02",
-        geometry_file=r"G:\ansys_work\cae_auto\probes\thermal_inputs_r01\beam_100x12x12.step",
+        r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\probes\thermal_struct_unit_r02",
+        geometry_file=r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\probes\thermal_inputs_r01\beam_100x12x12.step",
         readback_script_name=None,
         finalize_update=False,
     )
@@ -214,8 +214,8 @@ def test_journal_diagnostic_mode_has_no_update_and_no_readback() -> None:
 def test_journal_rejects_readback_without_finalize_update() -> None:
     with pytest.raises(ValueError):
         render_thermal_structural_journal(
-            r"G:\ansys_work\cae_auto\probes\thermal_struct_unit_r03",
-            geometry_file=r"G:\ansys_work\cae_auto\probes\thermal_inputs_r01\beam_100x12x12.step",
+            r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\probes\thermal_struct_unit_r03",
+            geometry_file=r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\probes\thermal_inputs_r01\beam_100x12x12.step",
             finalize_update=False,
         )
 
@@ -223,7 +223,7 @@ def test_journal_rejects_readback_without_finalize_update() -> None:
 def test_journal_rejects_non_ascii_geometry_path() -> None:
     with pytest.raises(ValueError):
         render_thermal_structural_journal(
-            r"G:\ansys_work\cae_auto\probes\thermal_struct_unit_r04",
+            r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\probes\thermal_struct_unit_r04",
             geometry_file=r"G:\杂活儿\beam.step",
         )
 

@@ -121,10 +121,10 @@ bolts:
 
 三组反力均为约 `1000.00000004 N`（载荷平衡）。真机运行目录：
 
-- 默认 304：`G:\ansys_work\cae_auto\cases\bolt_cover_case\boltlive01`
-- TC4 改材料：`G:\ansys_work\cae_auto\cases\bolt_cover_custom\boltlive01`
-- Bonded 基线：`G:\ansys_work\cae_auto\cases\bolt_cover_bonded\bonded01`
-- 盘点：`G:\ansys_work\cae_auto\cases\bolt_cover_case\inventory_boltin03`
+- 默认 304：`G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases\bolt_cover_case\boltlive01`
+- TC4 改材料：`G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases\bolt_cover_custom\boltlive01`
+- Bonded 基线：`G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases\bolt_cover_bonded\bonded01`
+- 盘点：`G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases\bolt_cover_case\inventory_boltin03`
 
 > 该夹具只用于验证连接等效传力与接触抑制；实际电源腔体/盖板需换真实模型、材料与载荷。
 
@@ -133,11 +133,11 @@ bolts:
 ```powershell
 $env:PYTHONPATH="$PWD\src"; $py = "$PWD\.venv\Scripts\python.exe"
 # 1) 新版本盘点（得到圆柱面几何字段）
-& $py -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01 --run-root G:\ansys_work\cae_auto\cases
+& $py -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01 --run-root G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases
 # 2) 离线检查（匹配螺栓孔、检查活动体/材料/选择器）
 & $py -X utf8 -m cae_auto.cli plan <case.yaml> --inventory <observed_inventory.json>
 # 3) 运行
-& $py -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01 --run-root G:\ansys_work\cae_auto\cases
+& $py -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01 --run-root G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases
 ```
 
 ## 8. 边界与后续可能扩展

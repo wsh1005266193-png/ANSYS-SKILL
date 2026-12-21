@@ -54,7 +54,7 @@ GEOMETRY = CASE_DIR / "input" / "two_bar_multimaterial.step"
 FIXTURE_INVENTORY = CASE_DIR / "observed_inventory.json"
 REPORTS = ROOT / "reports"
 REPORT_PREFIX = "G2_case_multimaterial"
-RUN_ROOT = Path(r"G:\ansys_work\cae_auto\cases")
+RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases")
 
 ELEMENT_SIZE_MM = 2.5
 RESULT_PREFIX = "case_two_bar_multimaterial"

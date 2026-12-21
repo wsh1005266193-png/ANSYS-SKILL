@@ -604,7 +604,9 @@ def test_runner_rejects_existing_or_non_ascii_dir(tmp_path) -> None:
         run_thermal_static_chain(tmp_path, geometry_file=Path("C:/ansys_work/model.step"), config=config)
     with pytest.raises(ValueError, match="ASCII"):
         run_thermal_static_chain(
-            Path("G:/测试文件/phase2_thermal_probe/run"), geometry_file=Path("C:/ansys_work/model.step"), config=config
+            tmp_path / "中文目录" / "run",
+            geometry_file=Path("C:/ansys_work/model.step"),
+            config=config,
         )
     with pytest.raises(ValueError, match="diagnostic_only"):
         run_thermal_static_chain(
