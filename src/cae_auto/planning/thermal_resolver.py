@@ -37,6 +37,11 @@ from typing import Any
 from cae_auto.ansys.mechanical_thermal import MechanicalThermalSetup
 from cae_auto.ansys.material_thermal_props import ThermalPropertyOverride
 from cae_auto.contract.models import CaseSpec
+from cae_auto.materials import (
+    MaterialLibraryError,
+    material_library_has_grade,
+    resolve_structural_material,
+)
 from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
@@ -241,8 +246,25 @@ def _validate_material_request(
         )
     unapplied_fields: list[str] = []
     thermal_override: ThermalPropertyOverride | None = None
-    if material.properties is not None:
-        props = material.properties
+    material_origin = "explicit"
+    props = material.properties
+    if props is None and material_library_has_grade(material.grade):
+        try:
+            resolved_material = resolve_structural_material(
+                material,
+                applied_fields=(
+                    "youngs_modulus_Pa",
+                    "poisson_ratio",
+                    "density_kg_m3",
+                    "thermal_conductivity_W_mK",
+                    "specific_heat_J_kgK",
+                ),
+            )
+        except MaterialLibraryError as exc:
+            raise UnsupportedThermalScope(str(exc)) from exc
+        props = resolved_material.properties
+        material_origin = "library"
+    if props is not None:
         if (
             props.thermal_conductivity_W_mK is not None
             or props.specific_heat_J_kgK is not None
@@ -255,17 +277,24 @@ def _validate_material_request(
                 thermal_override.validate()
             except ValueError as exc:
                 raise ThermalMappingError(f"材料热物性非法: {exc}") from exc
-        unapplied_fields = [
-            name
-            for name in (
-                "youngs_modulus_Pa",
-                "poisson_ratio",
-                "density_kg_m3",
-                "yield_strength_Pa",
-                "ultimate_strength_Pa",
-            )
-            if getattr(props, name) is not None
-        ]
+        if material_origin == "explicit":
+            unapplied_fields = [
+                name
+                for name in (
+                    "youngs_modulus_Pa",
+                    "poisson_ratio",
+                    "density_kg_m3",
+                    "yield_strength_Pa",
+                    "ultimate_strength_Pa",
+                )
+                if getattr(props, name) is not None
+            ]
+    if thermal_override is None and material_origin == "library":
+        raise UnsupportedThermalScope(
+            f"材质库条目 {material.grade!r} 缺少热物性 k/cp，无法为稳态热路由提供热物性；"
+            "请在材质库补充 k/cp、显式给 thermal_conductivity_W_mK/specific_heat_J_kgK，"
+            "或显式传入 allow_model_default_material=True 使用模型默认材料"
+        )
     if thermal_override is None and not allow_model_default_material:
         raise UnsupportedThermalScope(
             "未提供显式 thermal_conductivity_W_mK/specific_heat_J_kgK，且禁止直接使用导入模型默认热物性；"
@@ -282,13 +311,20 @@ def _validate_material_request(
             parts.append(f"k={thermal_override.thermal_conductivity_W_mK} W/(m*K)")
         if thermal_override.specific_heat_J_kgK is not None:
             parts.append(f"cp={thermal_override.specific_heat_J_kgK} J/(kg*K)")
-        assumption = (
-            "材料：在唯一现有默认材料上原地覆盖显式热物性 "
-            + ", ".join(parts)
-            + "（thermal_overridden=True，重开回读审计）；grade 标签 "
-            + repr(material.grade)
-            + " 仅作标识，不用于牌号库查询。"
-        )
+        if material_origin == "library":
+            assumption = (
+                f"材料：由材质库 grade={material.grade!r} 解析并在唯一现有默认材料上原地覆盖热物性 "
+                + ", ".join(parts)
+                + "（thermal_overridden=True，重开回读审计）；牌号库来源见 config/material_library.yaml。"
+            )
+        else:
+            assumption = (
+                "材料：在唯一现有默认材料上原地覆盖显式热物性 "
+                + ", ".join(parts)
+                + "（thermal_overridden=True，重开回读审计）；grade 标签 "
+                + repr(material.grade)
+                + " 仅作标识，不用于牌号库查询。"
+            )
     if unapplied_fields:
         assumption += " 显式提供但稳态热不应用的结构属性（仅记录，不当作热物性）: " + ", ".join(unapplied_fields) + "。"
     return audit, assumption, thermal_override

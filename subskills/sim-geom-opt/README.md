@@ -44,6 +44,12 @@ $py = "$PWD\.venv\Scripts\python.exe"
   examples\models\structural_plate.step `
   --config examples\configs\structural_plate.yaml `
   --output examples\output\structural_plate_optimized.step
+
+# 3. 装配（v0.1.3）：按声明顺序把多个单实体 STEP 复合为一个多实体装配 STEP（不融合实体、不改输入）
+& $py -X utf8 -m sim_geom_opt assemble `
+  --output examples\output\assembly.step `
+  --part cavity=examples\models\cavity.step `
+  --part cover=examples\models\cover.step
 ```
 
 不带 `--config` 时使用当前 `--mode` 的保守默认规则；结构模式在没有任何 `protected_regions` 时会自动关闭小孔/小凸台删除，仅清理小圆角、小倒角、碎面等。
@@ -106,6 +112,7 @@ unify_same_domain: true   # 可选：清理后合并共面/同域面，默认 tr
 - 删除候选特征组后做几何有效性、实体数和体积变化检查（默认相对初始实体体积变化不超过 2%），并检查包围盒变化不超过小凸台高度量级。
 - 支持单实体或简单多实体 STEP（例如腔体 + 盖板）；输出保持实体数不变。
 - 标准输出只输出一个 JSON 摘要（`removed_features` 被删特征、`skipped_features` 被跳过特征及原因、前后拓扑计数、体积、警告），不生成验证报告；VTK/OCP 的原生统计输出已被静默。
+- `assemble`（v0.1.3）：每个 `--part ID=PATH` 必须恰好是 1 个实体，按 `--part` 声明顺序用 `combine_solids` 复合（不布尔融合），输出必须为新路径；回读校验输出实体数 = 声明数且各实体体积与输入一致，JSON 摘要含 `solid_count` 与每个子零件的 `id`、`input`、`solid_index`（0-based）、`volume_raw`、`bbox_raw`、`face_count`、`vertex_count`（供上层把盘点 body 绑定回 role）。
 - 每次去特征都会核验所有受保护面仍然存在，并核验目标特征组确实已从结果中消失；被体积/包围盒/有效性守卫或受保护面约束拒绝的组会进入 `skipped_features`，不会被伪报为已删除。
 - 同一模式内“独立的孔/凸台/圆角组”按几何连通关系成组删除；如果一个连续圆角带被保护区域部分遮挡，可能整段保留或只删除可独立处理的部分，不会强行破坏保护面。
 

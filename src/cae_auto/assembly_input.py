@@ -1,0 +1,250 @@
+"""门 1 装配清单与逐件决策契约（v0.10.0）。
+
+两个用户可读的 YAML 文件：
+- ``assembly.yaml``：声明装配由哪些单实体子零件组成（只描述模型，不含优化决定）；
+- ``gate1_decisions.yaml``：逐件记录门 1 的用户选择（skip / conservative / fine / custom）。
+
+本模块只做离线解析与校验，不启动 ANSYS / OCP。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import re
+from typing import Literal
+
+from pydantic import Field, ValidationError, field_validator, model_validator
+
+from cae_auto.contract.loader import load_yaml_strict
+from cae_auto.contract.models import StrictModel
+from cae_auto.geometry_optimization import OPTIMIZER_MODES
+
+ASSEMBLY_SCHEMA_VERSION = "1.0"
+DECISIONS_SCHEMA_VERSION = "1.0"
+PART_CHOICES: tuple[str, ...] = ("skip", "conservative", "fine", "custom")
+DEFAULT_OPTIMIZER_MODE = "structural"
+
+_PART_ID_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{0,31}$"
+_ASSEMBLY_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+_STEP_SUFFIXES = (".step", ".stp")
+
+
+class AssemblyInputError(ValueError):
+    """装配清单/门 1 决策输入非法（应在创建 study 目录之前拒绝）。"""
+
+
+class AssemblyPartSpec(StrictModel):
+    id: str = Field(pattern=_PART_ID_PATTERN)
+    file: str = Field(min_length=1)
+
+    @field_validator("file")
+    @classmethod
+    def validate_file(cls, value: str) -> str:
+        if "\x00" in value or not value.strip():
+            raise ValueError("parts[].file 不能为空或包含 NUL")
+        return value
+
+
+class AssemblySpec(StrictModel):
+    schema_version: Literal["1.0"]
+    units: Literal["mm"]
+    assembly_id: str = Field(pattern=_ASSEMBLY_ID_PATTERN)
+    parts: list[AssemblyPartSpec] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_unique_part_ids(self) -> "AssemblySpec":
+        ids = [part.id for part in self.parts]
+        if len(ids) != len(set(ids)):
+            raise ValueError(f"parts[].id 不能重复: {ids}")
+        return self
+
+
+class PartDecisionSpec(StrictModel):
+    choice: Literal["skip", "conservative", "fine", "custom"]
+    mode: Literal["structural", "thermal-steady", "thermal-transient", "icepak"] | None = None
+    config: str | None = Field(default=None, min_length=1)
+    request: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def validate_choice_requirements(self) -> "PartDecisionSpec":
+        if self.choice == "skip":
+            if self.mode is not None:
+                raise ValueError("choice=skip 时不能给 mode")
+            if self.config is not None:
+                raise ValueError("choice=skip 时不能给 config")
+            if self.request is not None:
+                raise ValueError("choice=skip 时不能给 request")
+        elif self.choice == "conservative":
+            if self.config is not None:
+                raise ValueError("choice=conservative 使用默认规则，不能给 config；需要配置请用 fine/custom")
+            if self.request is not None:
+                raise ValueError("choice=conservative 不能给 request；自定义内容请用 custom")
+        else:  # fine / custom
+            if self.config is None:
+                raise ValueError(f"choice={self.choice} 必须给 config（SIM-GEOM-OPT YAML）")
+            if self.request is not None and self.choice != "custom":
+                raise ValueError("request 只允许用于 choice=custom")
+        return self
+
+
+class Gate1DecisionsSpec(StrictModel):
+    schema_version: Literal["1.0"]
+    decisions: dict[str, PartDecisionSpec] = Field(min_length=1)
+
+    @field_validator("decisions")
+    @classmethod
+    def validate_decision_keys(cls, value: dict[str, PartDecisionSpec]) -> dict[str, PartDecisionSpec]:
+        for key in value:
+            if not re.fullmatch(_PART_ID_PATTERN, key):
+                raise ValueError(f"decisions 键 {key!r} 不是合法的子零件 id")
+        return value
+
+
+@dataclass(frozen=True)
+class LoadedAssemblyPart:
+    id: str
+    file: Path
+
+
+@dataclass(frozen=True)
+class LoadedAssembly:
+    manifest_path: Path
+    spec: AssemblySpec
+    parts: tuple[LoadedAssemblyPart, ...]
+
+
+@dataclass(frozen=True)
+class LoadedPartDecision:
+    part_id: str
+    choice: str
+    mode: str | None
+    config_path: Path | None
+    request: str | None
+
+
+@dataclass(frozen=True)
+class LoadedDecisions:
+    path: Path
+    parts: tuple[LoadedPartDecision, ...]
+
+
+def _resolve_relative(base_dir: Path, raw: str) -> Path:
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = base_dir / candidate
+    return candidate.resolve()
+
+
+def _validate_step_suffix(path: Path, label: str) -> None:
+    if path.suffix.lower() not in _STEP_SUFFIXES:
+        raise AssemblyInputError(
+            f"{label} 必须是 STEP/STP 文件（.step/.stp），收到: {path}"
+        )
+
+
+def load_assembly_file(path: str | Path) -> LoadedAssembly:
+    """Parse and validate ``assembly.yaml``; resolves part files relative to it."""
+    manifest_path = Path(path).expanduser().resolve()
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"装配清单不存在: {manifest_path}")
+    raw = load_yaml_strict(manifest_path, label="装配清单")
+    if not isinstance(raw, dict):
+        raise AssemblyInputError(
+            f"装配清单顶层必须是 mapping，实际为 {type(raw).__name__}: {manifest_path}"
+        )
+    try:
+        spec = AssemblySpec.model_validate(raw)
+    except ValidationError as exc:
+        raise AssemblyInputError(f"装配清单校验失败 ({manifest_path}):\n{exc}") from exc
+    parts: list[LoadedAssemblyPart] = []
+    seen_files: dict[Path, str] = {}
+    for part in spec.parts:
+        part_file = _resolve_relative(manifest_path.parent, part.file)
+        if not part_file.is_file():
+            raise FileNotFoundError(
+                f"子零件 {part.id!r} 模型文件不存在: {part_file}"
+            )
+        _validate_step_suffix(part_file, f"子零件 {part.id!r}")
+        if part_file in seen_files:
+            raise AssemblyInputError(
+                f"子零件 {part.id!r} 与 {seen_files[part_file]!r} 指向同一个模型文件 "
+                f"{part_file}；同一文件不能声明为两个子零件"
+            )
+        seen_files[part_file] = part.id
+        parts.append(LoadedAssemblyPart(id=part.id, file=part_file))
+    return LoadedAssembly(manifest_path=manifest_path, spec=spec, parts=tuple(parts))
+
+
+def _validate_config_mode(config_path: Path, expected_mode: str, part_id: str) -> None:
+    raw = load_yaml_strict(config_path, label=f"子零件 {part_id} 的优化配置")
+    if not isinstance(raw, dict):
+        raise AssemblyInputError(
+            f"子零件 {part_id!r} 的优化配置顶层必须为 mapping: {config_path}"
+        )
+    config_mode = raw.get("mode")
+    if config_mode is not None:
+        if not isinstance(config_mode, str) or config_mode not in OPTIMIZER_MODES:
+            raise AssemblyInputError(
+                f"子零件 {part_id!r} 的优化配置 mode 非法: {config_mode!r}；"
+                f"允许值: {', '.join(OPTIMIZER_MODES)}"
+            )
+        if config_mode != expected_mode:
+            raise AssemblyInputError(
+                f"子零件 {part_id!r} 的优化配置 mode={config_mode!r} 与决策 mode={expected_mode!r} 不一致"
+            )
+
+
+def load_decisions_file(path: str | Path, assembly: LoadedAssembly) -> LoadedDecisions:
+    """Parse ``gate1_decisions.yaml`` and require one decision for every part."""
+    decisions_path = Path(path).expanduser().resolve()
+    if not decisions_path.is_file():
+        raise FileNotFoundError(f"门 1 决策文件不存在: {decisions_path}")
+    raw = load_yaml_strict(decisions_path, label="门 1 决策")
+    if not isinstance(raw, dict):
+        raise AssemblyInputError(
+            f"门 1 决策文件顶层必须是 mapping，实际为 {type(raw).__name__}: {decisions_path}"
+        )
+    try:
+        spec = Gate1DecisionsSpec.model_validate(raw)
+    except ValidationError as exc:
+        raise AssemblyInputError(f"门 1 决策校验失败 ({decisions_path}):\n{exc}") from exc
+
+    expected_ids = [part.id for part in assembly.parts]
+    given_ids = list(spec.decisions)
+    missing = [pid for pid in expected_ids if pid not in spec.decisions]
+    extra = [pid for pid in given_ids if pid not in expected_ids]
+    if missing or extra:
+        detail = []
+        if missing:
+            detail.append("缺少子零件决策: " + ", ".join(missing))
+        if extra:
+            detail.append("未知子零件决策: " + ", ".join(extra))
+        raise AssemblyInputError("门 1 决策必须覆盖且仅覆盖装配清单中的子零件；" + "；".join(detail))
+
+    loaded: list[LoadedPartDecision] = []
+    for part in assembly.parts:
+        decision = spec.decisions[part.id]
+        mode = DEFAULT_OPTIMIZER_MODE if decision.mode is None else decision.mode
+        if mode not in OPTIMIZER_MODES:
+            raise AssemblyInputError(
+                f"子零件 {part.id!r} 的 mode={mode!r} 不在允许值 {OPTIMIZER_MODES}"
+            )
+        config_path: Path | None = None
+        if decision.config is not None:
+            config_path = _resolve_relative(decisions_path.parent, decision.config)
+            if not config_path.is_file():
+                raise FileNotFoundError(
+                    f"子零件 {part.id!r} 的优化配置不存在: {config_path}"
+                )
+            _validate_config_mode(config_path, mode, part.id)
+        loaded.append(
+            LoadedPartDecision(
+                part_id=part.id,
+                choice=decision.choice,
+                mode=mode if decision.choice != "skip" else None,
+                config_path=config_path,
+                request=decision.request,
+            )
+        )
+    return LoadedDecisions(path=decisions_path, parts=tuple(loaded))

@@ -1,6 +1,6 @@
-# 门 1：模型级几何前处理决策、`start-case` 与 study 目录（v0.9.1）
+# 门 1：模型级几何前处理决策、`start-case` 与 study 目录（v0.10.0）
 
-> 适用版本：`ANSYS-SKILL` v0.9.1（Windows 本机 ANSYS 2025 R2 / v252）。
+> 适用版本：`ANSYS-SKILL` v0.10.0（Windows 本机 ANSYS 2025 R2 / v252）。v0.10.0 新增**装配模式**：`assembly.yaml` 声明 N 个单实体子零件，门 1 逐件提问/逐件优化，再复合装配为一个多实体 STEP；单模型路径与 v0.9.1 完全兼容。见 §2.1。
 > **v0.9.0 已移除**：`prepare-case` 命令、`src/cae_auto/case_preparation.py`、`GeometryOptimizationSpec` 契约与 case 级 `geometry_optimization` 块已全部删除。v0.9.0 的旧 case 若仍带 `geometry_optimization` 块，会被契约当作未知字段拒绝（删掉该块即可）；不带该块的老 case 行为不变。几何优化子技能 `subskills/sim-geom-opt/` 与单独命令 `optimize-geometry` 保留。
 >
 > 本文是**门 1（模型级几何前处理决策）与 study 目录**的权威说明。门 2（case 级 `mesh.decision`、`case.mesh`、`mesh-convergence`）见 `docs/MESHING.md`；Agent 执行步骤与问法模板见 `SKILL.md` 步骤 0 / 步骤 1。
@@ -47,6 +47,44 @@
   C. 优化·精细   —— 我来指定规则 / 阈值 / 保护区（给你一份 SIM-GEOM-OPT YAML）
 ```
 
+### 2.1 装配模式（v0.10.0）：子零件独立优化 → 装配 → 盘点
+
+用于腔体+盖板、多盖板、PCB/FR4 等多零件装配体。与单模型路径一样，**原始模型只读**；所有过程产物都在 study 目录内。
+
+输入两个 YAML（模板见 `templates/assembly_input.yaml`、`templates/gate1_decisions.yaml`）：
+
+- `assembly.yaml`：`schema_version: "1.0"`、`units: mm`、`assembly_id`、`parts: [{id, file}]`。每个 `file` 必须恰好包含 1 个 solid；`file` 相对清单目录解析；**MVP 假设零件已按配合坐标导出，不做摆放变换**（需要移动/旋转时或加多个同型件时再扩展）。
+- `gate1_decisions.yaml`：`decisions: {<part_id>: {choice, mode?, config?, request?}}`，必须覆盖且仅覆盖清单中的全部子零件。`choice` 四选一：
+
+| choice | 含义 | 对应 Agent 问法 |
+|---|---|---|
+| `skip` | 不优化，原始几何直接装配 | A 不优化 |
+| `conservative` | 该 `mode` 默认规则（`mode` 省略时默认 `structural`） | B 优化·保守 |
+| `fine` | 用户提供 SIM-GEOM-OPT YAML（`config` 必填，相对决策文件解析；YAML 里 `mode` 若写了必须与决策 `mode` 一致） | C 优化·精细 |
+| `custom` | 用户用一句话说删什么/留什么/保护哪里；Agent 生成 SIM-GEOM-OPT YAML 填到 `config`，用户原话记录在 `request` | D 自定义 |
+
+**逐件提问**（Agent 必须对每个子零件分别问，不得代选；问完整理一张「零件→选项→配置摘要」表给用户确认）：
+
+```text
+子零件 <id>（<file>）的几何前处理怎么做？
+  A. 不优化       —— 原始几何直接进入装配
+  B. 优化·保守    —— <mode> 默认规则（删小圆角/小倒角/碎面；默认保留小孔/小凸台）【推荐】
+  C. 优化·精细    —— 你提供一份 SIM-GEOM-OPT YAML
+  D. 自定义       —— 你写要删什么/留什么/保护哪里；我生成 YAML 回显确认后再用
+```
+
+执行流程（`start-case --assembly assembly.yaml --decisions gate1_decisions.yaml --study-id <id>`）：
+
+1. 校验清单/决策/配置（含每件 `inspect` 单实体检查、config 与 mode 一致性）——全部在创建 study 目录之前，失败退出码 2；
+2. 每件复制 `01_geometry/parts/<id>/source.<ext>` 并核对 SHA；非 `skip` 的件独立调用优化器输出 `optimized.step` 与独立 `optimization_result.json`（体积/包围盒守卫按单件计算）；
+3. 按清单顺序把各件最终几何（优化后或源件）复合为一个多实体 `01_geometry/final.step`（**只 compound，不布尔融合**，各件保持独立实体；子技能 `sim_geom_opt assemble`）；回读校验 solid 数 = N、各件体积与输入一致；
+4. 对 `final.step` 真机盘点一次；用**体积 + 面数 + 顶点数**指纹把盘点 body index 匹配回零件 role（匹配不上或歧义 → 运行失败退出码 1，不猜），写入 `study.json` 的 `inventory.body_roles`；
+5. 写 `assembly_manifest.json`、`optimization_summary.json`、骨架 `03_case/case.yaml`（预填 `selection_rules` 的 `body:<role>: {mode: body_ids, ids: [<body_index>]}`）、`study.json`。
+
+装配模式 `study.json` 的关键字段：`model.kind = "assembly"`、`model.parts[]`（`id`、`source{path,sha256}`、`decision`、`mode`、`config`、`request`、`optimized`、`output{path,sha256}`、`optimization_result`、`signature{solid_index,volume_raw,bbox_raw,face_count,vertex_count}`）、`model.assembly`（清单/决策/assembly_manifest 的路径与 SHA、`operation: compound`）、`model.final`、`geometry_gate.decision = "per_part"` + `geometry_gate.per_part`（每件 choice/mode/config/request）、`inventory.body_roles`。单件旧路径的 `study.json` 结构不变。
+
+**边界**：不自动保护区/不重映射 face id；零件文件必须是单 solid；暂不做平移/旋转摆放；同体积+同面数+同顶点数的两个零件视为指纹歧义并拒绝；`custom` 的 YAML 生成由 Agent 完成，代码只校验 `config` 与 `mode`。
+
 ## 3. `start-case` 命令
 
 ```powershell
@@ -59,15 +97,20 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"; $py = "$PWD\.venv\Scripts\pytho
 & $py -X utf8 -m cae_auto.cli start-case <model.step> --decision optimize --study-id <id> --mode structural
 # C 优化·精细（YAML 原样交给子技能；若 YAML 里写了 mode，需与 --mode 一致）
 & $py -X utf8 -m cae_auto.cli start-case <model.step> --decision optimize --study-id <id> --config geom.yaml
+
+# v0.10.0 装配模式（逐件优化 → 装配；逐件决策写在 --decisions YAML，不再用 --decision/--mode/--config）
+& $py -X utf8 -m cae_auto.cli start-case --assembly assembly.yaml --decisions gate1_decisions.yaml --study-id <id> --study-root <dir>
 ```
 
 ### 3.1 参数
 
 | 参数 | 说明 |
 |---|---|
-| `<model>` | 输入模型路径（STEP/STP） |
+| `<model>` | 单模型输入路径（STEP/STP）；与 `--assembly` 二选一 |
+| `--assembly <YAML>` | v0.10.0 装配清单；与位置参数 `<model>` 互斥，且不能与 `--decision`/`--mode`/`--config` 同用 |
+| `--decisions <YAML>` | v0.10.0 逐件门 1 决策；`--assembly` 必填，只能与 `--assembly` 一起用 |
 | `--study-id <id>` | 必填；study 标识，匹配 `^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$`；study 目录若已存在则拒绝（不复用） |
-| `--decision skip\|optimize` | 必填，**必须来自用户**；门 1 的最终决定 |
+| `--decision skip\|optimize` | 单模型模式必填（没有 `--assembly` 时），**必须来自用户**；装配模式不允许使用 |
 | `--mode structural\|thermal-steady\|thermal-transient\|icepak` | 可选；仅在 `--decision optimize` 时生效，不传时默认 `structural` |
 | `--config <YAML>` | 可选；SIM-GEOM-OPT YAML 配置（选项 C）；文件必须存在 |
 | `--study-root <DIR>` | 可选；study 根目录，默认 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\studies` |
@@ -89,6 +132,24 @@ study 目录为 `<study-root>/<study-id>/`（路径必须为纯 ASCII）。`skip
   03_case/
     case.yaml                        # 骨架 case（见 §3.3）
   runs/                              # run-case --study 的运行输出根
+```
+
+装配模式（v0.10.0）目录（`01_geometry/` 下）：
+
+```text
+01_geometry/
+  assembly.yaml                    # 装配清单副本（SHA 记录在 study.json）
+  gate1_decisions.yaml             # 逐件门 1 决策副本
+  geom/<part>.yaml                 # 仅 fine/custom：copied SIM-GEOM-OPT 配置
+  parts/<part>/
+    source.<ext>                   # 源件副本（SHA 核对）
+    optimized.step                 # 仅非 skip：优化后单实体
+    optimization_result.json       # 仅非 skip：该件独立优化结果
+  final.step                       # 多实体复合装配体（不融合）
+  assembly_manifest.json           # 零件顺序/决策/配置/各件与 final SHA/实体指纹
+  optimization_summary.json        # 各件前后结果与警告汇总
+02_inventory/observed_inventory.json   # 对 final.step 盘点一次；body_roles 在 study.json
+03_case/case.yaml                  # 预填 body:<role> selection_rules（其余留空）
 ```
 
 - `skip`：最终模型就是 `01_geometry/source.<ext>`（源模型扩展名），无 `final.step` / `optimization_result.json`，`study.json` 的 `model.optimized=false`。
@@ -129,7 +190,9 @@ mesh:
 | `model.source` | 源模型绝对路径与 SHA-256 |
 | `model.final` | 最终模型相对 study 的 POSIX 路径与 SHA-256 |
 | `model.optimized` | 是否执行了几何优化 |
-| `geometry_gate` | 门 1 决定：`decision`、`mode`（skip 为 `null`）、`config`（绝对路径或 `null`）、`executed_at` |
+| `geometry_gate` | 门 1 决定：`decision`、`mode`（skip 为 `null`）、`config`（绝对路径或 `null`）、`executed_at`；装配模式为 `decision: "per_part"` + `per_part: {<id>: {choice, mode, config, request}}` |
+| `model.kind` / `model.parts` / `model.assembly` | 仅装配模式：`kind: "assembly"`；每件 source/decision/mode/config/request/output/optimization_result/signature；assembly 记录清单/决策/assembly_manifest 路径与 SHA、`operation: "compound"` |
+| `inventory.body_roles` | 仅装配模式：盘点 body index → 子零件 role（如 `{"0":"cavity","1":"cover"}`），按体积+面数+顶点数指纹匹配 |
 | `inventory` | `02_inventory/observed_inventory.json` 的相对路径、SHA-256、`model_sha256`（等于最终模型 SHA-256） |
 | `case` | `03_case/case.yaml` 的相对路径与 SHA-256 |
 | `mesh_gate` | 门 2 状态：start-case 写出 `{"decision": "ask"}`；`run-case --study` 结束后更新为 case 的 `mesh.decision`（未声明时为 `default`） |
@@ -148,6 +211,7 @@ mesh:
 - 参数校验在创建 study 目录之前完成；study 目录已存在时直接拒绝（退出码 2），**不会删除或复用已有 study 目录**。
 - `create_study_dir` 成功之后的任意失败（优化器拒绝、优化超时/未成功/输出为空、源模型副本 SHA 不一致、盘点失败或绑定不一致、写文件异常、`KeyboardInterrupt` 等）都会在重抛前 `shutil.rmtree(study_dir, ignore_errors=True)` 清理本次新建的整个 study 目录；因此退出码 2 与 1 都不留半成品，同一 `study-id` 重试不会被「目录已存在」挡住。
 - 极端边界：`create_study_dir` 自身在子目录创建中途失败（例如权限/磁盘错误）不在清理 try 内，可能残留半成品；清理时若 `rmtree` 失败也会静默（低概率路径）。
+- **装配模式补充（v0.10.0）**：建目录前拒绝（退出码 2）——清单/决策 YAML 非法或重复键、`--assembly` 与 `--decision/--mode/--config` 混用、缺 `--decisions`、零件 id 重复、缺决策/多余决策、零件文件缺失或同一文件声明两次、非 STEP、任一子零件不是恰好 1 个 solid（`inspect` 预检）、`config` 缺失或 YAML `mode` 与决策不一致。建目录后失败（退出码 1，自动清理整个新 study 目录）——任一子件优化拒绝/超时/输出为空/实体数不是 1、装配回读 solid 数 ≠ N 或体积不一致、盘点失败或哈希不一致、body↔role 指纹匹配失败或歧义。`start-case` 成功返回的 JSON 含 `decision: "per_part"`、`body_roles`、`part_decisions`。
 
 ## 4. 门 1 之后的步骤：边界条件（手动点选面）与门 2
 

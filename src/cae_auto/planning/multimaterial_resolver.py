@@ -32,7 +32,9 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from cae_auto.ansys.materials_import import LinearElasticMaterial, MultiMaterialStaticSetup
+from cae_auto.ansys.mechanical_static_loads import ForceLoad, GravityLoad, PressureLoad
 from cae_auto.contract.models import CaseSpec, MaterialSpec, StructuralProperties
+from cae_auto.materials import MaterialLibraryError, resolve_structural_material
 from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     MissingExplicitMaterialProperties,
@@ -108,6 +110,22 @@ class ResolvedMultiMaterialStaticCase:
             "fixed_face_ids": list(self.setup.fixed_face_ids),
             "force_face_ids": list(self.setup.force_face_ids),
             "force_vector_N": list(self.setup.force_vector_N),
+            "gravity": (
+                None
+                if self.setup.gravity is None
+                else {
+                    "acceleration_m_s2": self.setup.gravity.acceleration_m_s2,
+                    "direction": list(self.setup.gravity.direction),
+                }
+            ),
+            "forces": [
+                {"face_ids": list(f.face_ids), "vector_N": list(f.vector_N)}
+                for f in self.setup.forces
+            ],
+            "pressures": [
+                {"face_ids": list(p.face_ids), "magnitude_Pa": p.magnitude_Pa}
+                for p in self.setup.pressures
+            ],
             "element_size_mm": self.setup.element_size_mm,
             "result_prefix": self.setup.result_prefix,
             "audits": [asdict(audit) | {"resolved_ids": list(audit.resolved_ids)} for audit in self.audits],
@@ -218,12 +236,11 @@ def _finite_number(value: object, *, label: str, selector: str) -> float:
 def _validated_properties(
     material: MaterialSpec, name: str
 ) -> tuple[float, float, float]:
-    props: StructuralProperties | None = material.properties
-    if props is None:
-        raise MissingExplicitMaterialProperties(
-            f"材料 {material.target!r} (grade={material.grade!r}) 缺显式 properties(E/nu/rho)；"
-            "牌号库映射尚未实现，不能用默认钢材或牌号猜测"
-        )
+    try:
+        resolved = resolve_structural_material(material)
+    except MaterialLibraryError as exc:
+        raise MissingExplicitMaterialProperties(str(exc)) from exc
+    props: StructuralProperties = resolved.properties
     unsupported = [field for field in _OPTIONAL_UNSUPPORTED_PROPERTIES if getattr(props, field, None) is not None]
     if unsupported:
         raise UnsupportedMaterialProperties(
@@ -289,7 +306,7 @@ def build_multimaterial_static_setup_from_case(
     All inputs outside the verified scope raise explicit subclasses of
     :class:`cae_auto.planning.static_resolver.StaticMappingError`.
     """
-    unsupported = unsupported_top_level_fields(case, {"loads"})
+    unsupported = unsupported_top_level_fields(case, {"loads", "gravity"})
     if unsupported:
         raise UnsupportedStaticScope(
             "多材料静力映射不支持这些输入，不能静默忽略: " + ", ".join(unsupported)
@@ -301,8 +318,40 @@ def build_multimaterial_static_setup_from_case(
         )
     if len(case.supports) != 1:
         raise UnsupportedStaticScope(f"多材料静力映射只支持一个固定支撑条目；收到 {len(case.supports)} 个")
-    if len(case.loads) != 1 or case.loads[0].type != "force":
-        raise UnsupportedStaticScope("多材料静力映射只支持单个 force 载荷；pressure/moment/多载荷尚未实现")
+    unsupported_load_types = sorted(
+        {load.type for load in case.loads if load.type not in ("force", "pressure")}
+    )
+    if unsupported_load_types:
+        raise UnsupportedStaticScope(
+            "多材料静力映射只支持 force/pressure；收到未支持的载荷类型: "
+            + ", ".join(unsupported_load_types)
+        )
+    if case.gravity is None and not case.loads:
+        raise UnsupportedStaticScope(
+            "至少需要 gravity / force / pressure 之一；当前没有任何机械载荷"
+        )
+    gravity: GravityLoad | None = None
+    if case.gravity is not None:
+        gravity = GravityLoad(
+            acceleration_m_s2=float(case.gravity.acceleration_m_s2),
+            direction=(
+                float(case.gravity.direction[0]),
+                float(case.gravity.direction[1]),
+                float(case.gravity.direction[2]),
+            ),
+        )
+        try:
+            gravity.validate()
+        except ValueError as exc:
+            raise UnsupportedStaticScope(f"gravity 非法: {exc}") from exc
+    for load in case.loads:
+        if load.type == "pressure":
+            value = float(load.value_Pa)
+            if not math.isfinite(value) or value <= 0:
+                raise UnsupportedStaticScope(
+                    f"pressure {load.target!r} value_Pa 必须是有限正数（负压/零压未验证）；"
+                    f"收到 {load.value_Pa!r}"
+                )
     if (
         not isinstance(result_prefix, str)
         or not result_prefix.isascii()
@@ -363,21 +412,56 @@ def build_multimaterial_static_setup_from_case(
         raise SelectionResolutionError(f"固定支撑 {case.supports[0].target!r} 未选中任何面")
     _require_faces_on_active_bodies(fixed_ids, label="固定支撑", active_body_ids=active_set, inventory=inventory)
 
-    load = case.loads[0]
-    assert load.type == "force"
-    force_ids, force_audit = resolve_face_selector(case, load.target, inventory)
-    audits.append(force_audit)
-    if not force_ids:
-        raise SelectionResolutionError(f"载荷 {load.target!r} 未选中任何面")
-    _require_faces_on_active_bodies(force_ids, label="力载荷", active_body_ids=active_set, inventory=inventory)
+    forces: list[ForceLoad] = []
+    pressures: list[PressureLoad] = []
+    for load in case.loads:
+        if load.type not in ("force", "pressure"):
+            raise UnsupportedStaticScope(
+                f"多材料静力映射只支持 force/pressure 载荷；收到 {load.type!r}"
+            )
+        ids, load_audit = resolve_face_selector(case, load.target, inventory)
+        audits.append(load_audit)
+        if not ids:
+            raise SelectionResolutionError(f"载荷 {load.target!r} 未选中任何面")
+        _require_faces_on_active_bodies(
+            ids,
+            label="力载荷" if load.type == "force" else "压力载荷",
+            active_body_ids=active_set,
+            inventory=inventory,
+        )
+        if load.type == "force":
+            forces.append(
+                ForceLoad(
+                    face_ids=tuple(int(i) for i in ids),
+                    vector_N=(
+                        float(load.vector_N[0]),
+                        float(load.vector_N[1]),
+                        float(load.vector_N[2]),
+                    ),
+                )
+            )
+        else:
+            pressures.append(
+                PressureLoad(
+                    face_ids=tuple(int(i) for i in ids),
+                    magnitude_Pa=float(load.value_Pa),
+                )
+            )
+    legacy_force_ids = tuple(forces[0].face_ids) if forces else ()
+    legacy_force_vector = (
+        tuple(forces[0].vector_N) if forces else (0.0, 0.0, 0.0)
+    )
 
     setup = MultiMaterialStaticSetup(
         materials=tuple(library),
         body_materials=body_materials,
         active_body_indices=active_ids,
         fixed_face_ids=tuple(fixed_ids),
-        force_face_ids=tuple(force_ids),
-        force_vector_N=tuple(float(component) for component in load.vector_N),  # type: ignore[arg-type]
+        force_face_ids=legacy_force_ids,
+        force_vector_N=legacy_force_vector,  # type: ignore[arg-type]
+        gravity=gravity,
+        forces=tuple(forces),
+        pressures=tuple(pressures),
         element_size_mm=element_size_mm,
         result_prefix=result_prefix,
     )

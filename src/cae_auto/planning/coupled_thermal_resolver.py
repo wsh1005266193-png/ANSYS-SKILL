@@ -7,6 +7,7 @@ from typing import Any
 
 from cae_auto.ansys.thermal_structural import ThermalStructuralSetup
 from cae_auto.contract.models import CaseSpec
+from cae_auto.materials import material_library_has_grade
 from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
@@ -88,6 +89,12 @@ def build_coupled_thermal_structural_from_case(
     if material.properties is not None:
         raise UnsupportedCoupledThermalScope(
             "热-结构原型未接材料属性覆盖；请仅给牌号并显式允许模型默认材料，不能静默忽略给定属性"
+        )
+    if material_library_has_grade(material.grade):
+        raise UnsupportedCoupledThermalScope(
+            f"材质库牌号 {material.grade!r} 已在 config/material_library.yaml 中登记，但热-结构原型未接入"
+            "材料属性覆盖；不能静默回退到模型默认材料。请显式使用模型默认材料（grade 写成非库标识）"
+            "或等待热-结构链接入材质库覆盖"
         )
     if not allow_model_default_material:
         raise UnsupportedCoupledThermalScope(

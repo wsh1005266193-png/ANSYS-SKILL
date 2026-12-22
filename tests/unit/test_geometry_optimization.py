@@ -199,3 +199,127 @@ def test_cli_optimize_geometry_branch_delegates_without_loading_solver(
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "succeeded"
     assert payload["mode"] == "icepak"
+
+
+def test_build_inspect_and_assemble_commands(tmp_path: Path) -> None:
+    model = tmp_path / "part.step"
+    inspect_cmd = geo.build_inspect_command("py.exe", model)
+    assert inspect_cmd == ["py.exe", "-X", "utf8", "-m", "sim_geom_opt", "inspect", str(model)]
+
+    out = tmp_path / "final.step"
+    parts = [("cavity", tmp_path / "a.step"), ("cover", tmp_path / "b.step")]
+    cmd = geo.build_assemble_command("py.exe", parts, out)
+    assert cmd[:6] == ["py.exe", "-X", "utf8", "-m", "sim_geom_opt", "assemble"]
+    assert cmd[cmd.index("--output") + 1] == str(out)
+    part_args = [cmd[i + 1] for i, item in enumerate(cmd) if item == "--part"]
+    assert part_args == [f"cavity={tmp_path / 'a.step'}", f"cover={tmp_path / 'b.step'}"]
+    with pytest.raises(geo.GeometryOptimizationError, match="至少需要"):
+        geo.build_assemble_command("py.exe", [], out)
+    with pytest.raises(geo.GeometryOptimizationError, match="不能重复"):
+        geo.build_assemble_command("py.exe", [("a", tmp_path / "x"), ("a", tmp_path / "y")], out)
+
+
+def test_inspect_geometry_file_validates_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, python_exe = _fake_optimizer_tree(tmp_path / "opt-home")
+    monkeypatch.setenv("SIM_GEOM_OPT_HOME", str(root))
+    monkeypatch.setenv("SIM_GEOM_OPT_PYTHON", str(python_exe))
+    model = tmp_path / "part.step"
+    model.write_bytes(b"fake")
+    captured: dict[str, object] = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        return subprocess.CompletedProcess(command, 0, json.dumps({"counts": {"solids": 1}}), "")
+
+    monkeypatch.setattr(geo.subprocess, "run", fake_run)
+    payload = geo.inspect_geometry_file(model, timeout_s=12)
+    assert payload["counts"]["solids"] == 1
+    command = captured["command"]
+    assert command[1:6] == ["-X", "utf8", "-m", "sim_geom_opt", "inspect"]
+
+    def bad_run(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, json.dumps({"counts": {"solids": 0}}), "")
+
+    monkeypatch.setattr(geo.subprocess, "run", bad_run)
+    with pytest.raises(geo.GeometryOptimizationError, match="counts.solids"):
+        geo.inspect_geometry_file(model)
+
+
+def _valid_assembly_summary(out: Path, parts: list[tuple[str, Path]]) -> dict:
+    return {
+        "status": "succeeded",
+        "output": str(out.resolve()),
+        "solid_count": len(parts),
+        "parts": [
+            {
+                "id": label,
+                "input": str(path.resolve()),
+                "solid_index": index,
+                "volume_raw": 100.0 + index,
+                "bbox_raw": {"min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+                "face_count": 10 + index,
+                "vertex_count": 8 + index,
+            }
+            for index, (label, path) in enumerate(parts)
+        ],
+    }
+
+
+def test_assemble_geometry_parts_accepts_and_validates_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, python_exe = _fake_optimizer_tree(tmp_path / "opt-home")
+    monkeypatch.setenv("SIM_GEOM_OPT_HOME", str(root))
+    monkeypatch.setenv("SIM_GEOM_OPT_PYTHON", str(python_exe))
+    first = tmp_path / "a.step"
+    second = tmp_path / "b.step"
+    first.write_bytes(b"a")
+    second.write_bytes(b"b")
+    out = tmp_path / "final.step"
+    parts = [("cavity", first), ("cover", second)]
+    captured: dict[str, object] = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        out.write_bytes(b"assembled")
+        return subprocess.CompletedProcess(command, 0, json.dumps(_valid_assembly_summary(out, parts)), "")
+
+    monkeypatch.setattr(geo.subprocess, "run", fake_run)
+    payload = geo.assemble_geometry_parts(parts, out, timeout_s=33)
+    assert payload["status"] == "succeeded"
+    assert payload["solid_count"] == 2
+    assert [item["id"] for item in payload["parts"]] == ["cavity", "cover"]
+    command = captured["command"]
+    assert command[1:6] == ["-X", "utf8", "-m", "sim_geom_opt", "assemble"]
+    assert "cavity=" + str(first.resolve()) in command
+    assert "cover=" + str(second.resolve()) in command
+
+    # 输出已存在：不启动子进程直接拒绝
+    with pytest.raises(geo.GeometryOptimizationError, match="已存在"):
+        geo.assemble_geometry_parts(parts, out)
+
+    out2 = tmp_path / "final2.step"
+
+    def wrong_count(command, **kwargs):
+        out2.write_bytes(b"assembled")
+        summary = _valid_assembly_summary(out2, parts)
+        summary["solid_count"] = 1
+        return subprocess.CompletedProcess(command, 0, json.dumps(summary), "")
+
+    monkeypatch.setattr(geo.subprocess, "run", wrong_count)
+    with pytest.raises(geo.GeometryOptimizationError, match="solid_count"):
+        geo.assemble_geometry_parts(parts, out2)
+
+    out3 = tmp_path / "final3.step"
+
+    def wrong_order(command, **kwargs):
+        out3.write_bytes(b"assembled")
+        summary = _valid_assembly_summary(out3, parts)
+        summary["parts"][1]["id"] = "wrong"
+        return subprocess.CompletedProcess(command, 0, json.dumps(summary), "")
+
+    monkeypatch.setattr(geo.subprocess, "run", wrong_order)
+    with pytest.raises(geo.GeometryOptimizationError, match="声明顺序"):
+        geo.assemble_geometry_parts(parts, out3)

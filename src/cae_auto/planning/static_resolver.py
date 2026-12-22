@@ -20,6 +20,7 @@ from cae_auto.contract.models import (
     FaceIdsRule,
     SelectionRule,
 )
+from cae_auto.materials import MaterialLibraryError, resolve_structural_material
 from cae_auto.planning.scope_guard import unsupported_top_level_fields
 
 
@@ -255,11 +256,11 @@ def build_static_setup_from_case(
             f"当前只支持单材料；收到 {len(case.materials)} 个 materials 条目，多材料导入尚未验证"
         )
     material = case.materials[0]
-    if material.properties is None:
-        raise MissingExplicitMaterialProperties(
-            "当前需要显式 material.properties(E/nu/rho)；牌号库映射尚未实现，不能静默用默认钢材"
-        )
-    props = material.properties
+    try:
+        resolved_material = resolve_structural_material(material)
+    except MaterialLibraryError as exc:
+        raise MissingExplicitMaterialProperties(str(exc)) from exc
+    props = resolved_material.properties
     active_bodies, body_audit = resolve_body_selector(case, material.target, inventory)
     if not active_bodies:
         raise SelectionResolutionError(f"{material.target} 未解析到任何实体")

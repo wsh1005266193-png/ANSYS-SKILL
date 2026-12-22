@@ -1,0 +1,17 @@
+schema_version: "1.0"
+# 门 1 逐件决策（必须覆盖且仅覆盖 assembly_input.yaml 的全部子零件）。
+# 每个子零件单独问用户，choice 四选一：
+#   skip         A 不优化：原始几何直接参与装配
+#   conservative B 优化·保守：该 mode 默认规则（mode 省略时默认 structural）
+#   fine         C 优化·精细：用户提供 SIM-GEOM-OPT YAML（config 相对本文件解析）
+#   custom       D 自定义：用户用一句话说删什么/留什么/保护哪里，
+#                Agent 生成 SIM-GEOM-OPT YAML 后填到 config，并把原话记在 request
+decisions:
+  cavity:
+    choice: conservative
+    mode: structural
+  cover:
+    choice: custom
+    mode: structural
+    config: geom/cover.yaml
+    request: "只删小圆角和碎面，保留倒角；四个角安装孔周围保护"

@@ -1,6 +1,7 @@
 # Simplified beam bolt connection template (v0.8.0)
 # Replace body IDs / face IDs / bolt coordinates with real values from inventory.
-# `plan` and `run-case` (single-material static_loads route) are the entry points.
+# `plan` and `run-case` (single-material static_loads OR multi-material static_multimaterial; v0.12.0) are the entry points.
+# Use `bolt-candidates` on a fresh inventory to propose coaxial hole pairs before writing bolts[].
 # The two parts are NOT bonded at their mating faces; each bolt is one circular
 # equivalent beam between a hole face on the reference body and a coaxial hole
 # face on the mobile body.  Default bolt material: 304 stainless steel

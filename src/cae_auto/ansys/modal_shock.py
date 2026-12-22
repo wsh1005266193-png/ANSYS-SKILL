@@ -14,6 +14,8 @@ support defined on the linked Modal analysis.
 
 from __future__ import annotations
 
+from cae_auto.engineering_data import material_xml_for_override
+
 import json
 import math
 import os
@@ -32,7 +34,7 @@ from .modal_random import (
 from .mechanical_static import SingleMaterialOverride
 from .mesh_script import MeshOptions, render_mesh_block
 from .runtime import SolverLease, workbench_executable
-from .workbench_batch import WorkbenchBatchResult
+from .workbench_batch import WorkbenchBatchResult, render_unit_sync_script
 
 
 ALLOWED_OUTPUTS = (OUTPUT_DIRECTIONAL_DEFORMATION, OUTPUT_EQUIVALENT_STRESS)
@@ -194,6 +196,50 @@ MATERIAL_LABEL = @MATERIAL_LABEL@
 MATERIAL_E_PA = @MATERIAL_E_PA@
 MATERIAL_NU = @MATERIAL_NU@
 MATERIAL_DENSITY = @MATERIAL_DENSITY@
+
+MATERIAL_XML = @MATERIAL_XML@
+
+
+def _prefer_engineering_data_material(model):
+    if not MATERIAL_ENABLED:
+        return
+    name = MATERIAL_LABEL
+    if not name:
+        return
+    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+    matches = [m for m in materials if str(m.Name) == name]
+    if len(matches) == 0:
+        xml_path = os.path.join(RD, "engineering_data_material.xml")
+        fh = open(xml_path, "wb")
+        try:
+            fh.write(unicode(MATERIAL_XML).encode("utf-8"))
+        finally:
+            fh.close()
+        model.Materials.Import(xml_path)
+        try:
+            model.Materials.RefreshMaterials()
+        except Exception:
+            pass
+        materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+        matches = [m for m in materials if str(m.Name) == name]
+    if len(matches) != 1:
+        raise Exception(
+            "cannot resolve Engineering Data named material %r (matches=%d)"
+            % (name, len(matches))
+        )
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    for body in bodies:
+        body.Material = name
+    try:
+        model.Materials.RefreshMaterials()
+    except Exception:
+        pass
+    assigned = sorted(set([str(b.Material) for b in bodies]))
+    if assigned != [name]:
+        raise Exception(
+            "Engineering Data named material assignment mismatch: %r (expected %r)"
+            % (assigned, [name])
+        )
 
 STATUS_PATH = os.path.join(RD, "mech_status.txt")
 RESULT_PATH = os.path.join(RD, "results.json")
@@ -909,6 +955,7 @@ def read_results(prefix):
 def main():
     global model
     model = ExtAPI.DataModel.Project.Model
+    _prefer_engineering_data_material(model)
     RES["schema_version"] = "1.0"
     RES["solver_transport"] = "ANSYS Workbench/Mechanical via project runner"
     RES["result_prefix"] = RESULT_PREFIX
@@ -1228,6 +1275,7 @@ def render_modal_shock_setup(
         "@MATERIAL_E_PA@": repr(float(config.material.youngs_modulus_Pa)) if config.material is not None else "0.0",
         "@MATERIAL_NU@": repr(float(config.material.poisson_ratio)) if config.material is not None else "0.0",
         "@MATERIAL_DENSITY@": repr(float(config.material.density_kg_m3)) if config.material is not None else "0.0",
+        "@MATERIAL_XML@": json.dumps(material_xml_for_override(config.material)),
         "@MESH_GENERATE_BLOCK@": render_mesh_block(
             mesh_options, indent="    ", result_var="result"
         ),
@@ -1379,6 +1427,15 @@ def main():
         model = modal.GetContainer(ComponentName="Model")
     if model is None:
         raise RuntimeError("shared Model container is None")
+    unit_code = read_text(os.path.join(ROUND_DIR, "unit_sync.py"))
+    model.SendCommand(Language="Python", Command=unit_code)
+    unit_path = os.path.join(ROUND_DIR, "unit_system.txt")
+    if not wait_for(unit_path, 30):
+        raise RuntimeError("unit system sync did not finish within 30s")
+    unit_text = read_text(unit_path)
+    log("[OK] unit_system " + unit_text.replace("\\n", " | "))
+    if "after=StandardNMM" not in unit_text:
+        raise RuntimeError("unit system sync failed: " + unit_text)
     setup_code = read_text(os.path.join(ROUND_DIR, SETUP_NAME))
     log("[..] sending Mechanical setup script, chars=%d" % len(setup_code))
     model.SendCommand(Language="Python", Command=setup_code)
@@ -1498,6 +1555,7 @@ def run_modal_shock_linked(
     def substitute(text: str) -> str:
         return text.replace("@ROUND_DIR@", str(run_dir).replace("\\", "\\\\"))
 
+    (run_dir / "unit_sync.py").write_text(render_unit_sync_script(run_dir), encoding="ascii", newline="\n")
     (run_dir / "mech_setup.py").write_text(
         substitute(render_modal_shock_setup(config, mesh_options=mesh_options)),
         encoding="ascii",

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from cae_auto.engineering_data import material_xml_for_override
+
 import json
 import re
 from dataclasses import dataclass
@@ -47,6 +49,50 @@ MATERIAL_LABEL = @MATERIAL_LABEL@
 MATERIAL_E_PA = @MATERIAL_E_PA@
 MATERIAL_NU = @MATERIAL_NU@
 MATERIAL_DENSITY = @MATERIAL_DENSITY@
+
+MATERIAL_XML = @MATERIAL_XML@
+
+
+def _prefer_engineering_data_material(model):
+    if not MATERIAL_ENABLED:
+        return
+    name = MATERIAL_LABEL
+    if not name:
+        return
+    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+    matches = [m for m in materials if str(m.Name) == name]
+    if len(matches) == 0:
+        xml_path = os.path.join(RD, "engineering_data_material.xml")
+        fh = open(xml_path, "wb")
+        try:
+            fh.write(unicode(MATERIAL_XML).encode("utf-8"))
+        finally:
+            fh.close()
+        model.Materials.Import(xml_path)
+        try:
+            model.Materials.RefreshMaterials()
+        except Exception:
+            pass
+        materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+        matches = [m for m in materials if str(m.Name) == name]
+    if len(matches) != 1:
+        raise Exception(
+            "cannot resolve Engineering Data named material %r (matches=%d)"
+            % (name, len(matches))
+        )
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    for body in bodies:
+        body.Material = name
+    try:
+        model.Materials.RefreshMaterials()
+    except Exception:
+        pass
+    assigned = sorted(set([str(b.Material) for b in bodies]))
+    if assigned != [name]:
+        raise Exception(
+            "Engineering Data named material assignment mismatch: %r (expected %r)"
+            % (assigned, [name])
+        )
 GRAVITY_ENABLED = @GRAVITY_ENABLED@
 GRAVITY_ACCEL_VECTOR_M_S2 = @GRAVITY_ACCEL_VECTOR_M_S2@
 FORCE_LOADS = @FORCE_LOADS@
@@ -440,6 +486,7 @@ def record_states(prefix):
 def main():
     global model
     model = ExtAPI.DataModel.Project.Model
+    _prefer_engineering_data_material(model)
     mlog("----- prestressed modal setup start -----")
     RES["schema_version"] = "1.0"
     RES["solver_transport"] = "ANSYS Workbench/Mechanical via project runner"
@@ -551,6 +598,7 @@ def render_prestressed_modal_setup(
         "@MATERIAL_E_PA@": repr(float(material.youngs_modulus_Pa)),
         "@MATERIAL_NU@": repr(float(material.poisson_ratio)),
         "@MATERIAL_DENSITY@": repr(float(material.density_kg_m3)),
+        "@MATERIAL_XML@": json.dumps(material_xml_for_override(material)),
         "@GRAVITY_ENABLED@": "True" if static.gravity is not None else "False",
         "@GRAVITY_ACCEL_VECTOR_M_S2@": json.dumps(gravity_vector),
         "@FORCE_LOADS@": json.dumps(force_payload),

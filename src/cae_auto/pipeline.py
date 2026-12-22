@@ -418,12 +418,12 @@ def preview_case(
     if (
         case.bolts
         and route_error is None
-        and single_route == "static_loads"
+        and single_route in ("static_loads", "static_multimaterial")
         and inventory_data is not None
         and bundle.model_path.is_file()
     ):
         try:
-            base_resolved, bolt_resolved, _combined = _resolve_static_loads_for_case(
+            base_resolved, bolt_resolved, _combined = _resolve_static_route_for_case(
                 case, inventory_data, element_size_mm=element_size_mm
             )
         except Exception as exc:
@@ -570,9 +570,9 @@ def classify_case(case: CaseSpec) -> str:
         raise UnsupportedPipelineCase(
             f"{route} 单路由不能与其它分析族或顶层分析块叠加；未消费: {', '.join(extra)}"
         )
-    if case.bolts and route != "static_loads":
+    if case.bolts and route not in ("static_loads", "static_multimaterial"):
         raise UnsupportedPipelineCase(
-            f"螺栓简化等效梁连接当前只支持单材料 static_loads 静态路由；"
+            "螺栓简化等效梁连接当前只支持 static_loads / static_multimaterial 静态路由；"
             f"收到路由 {route!r}，尚未支持该组合"
         )
     return route
@@ -618,6 +618,63 @@ def _resolve_static_loads_for_case(
     )
     combined.validate()
     return base, bolt_resolved, combined
+
+
+def _resolve_multimaterial_for_case(
+    case: CaseSpec,
+    inventory: dict[str, Any],
+    *,
+    element_size_mm: float,
+):
+    """Resolve static_multimaterial, optionally adding simplified beam bolt connections."""
+
+    if not case.bolts:
+        base = build_multimaterial_static_setup_from_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
+        return base, None, base.setup
+    base_case = case.model_copy(update={"bolts": []})
+    base = build_multimaterial_static_setup_from_case(
+        base_case, inventory, element_size_mm=element_size_mm
+    )
+    bolt_resolved = build_bolt_connection_from_case(case, inventory)
+    bolt_bodies = {
+        hole.reference_body_index for hole in bolt_resolved.holes
+    } | {hole.mobile_body_index for hole in bolt_resolved.holes}
+    missing = sorted(bolt_bodies - set(base.active_body_ids))
+    if missing:
+        raise UnsupportedPipelineCase(
+            "螺栓连接的参考/移动实体索引 "
+            f"{missing} 不在 static_multimaterial 的材料目标活动体 {list(base.active_body_ids)} 中；"
+            "请让 materials.target 覆盖全部被连接零件（每个实体都必须显式绑定材料）"
+        )
+    pairs = tuple(
+        (hole.reference_body_index, hole.mobile_body_index)
+        for hole in bolt_resolved.holes
+    )
+    combined = replace(
+        base.setup,
+        bolts=bolt_resolved.bolts,
+        bolt_materials=bolt_resolved.materials,
+        bolt_body_pairs=pairs,
+    )
+    combined.validate()
+    return base, bolt_resolved, combined
+
+
+def _resolve_static_route_for_case(
+    case: CaseSpec,
+    inventory: dict[str, Any],
+    *,
+    element_size_mm: float,
+):
+    if len(case.materials) > 1:
+        return _resolve_multimaterial_for_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
+    return _resolve_static_loads_for_case(
+        case, inventory, element_size_mm=element_size_mm
+    )
 
 
 # Mechanical Quantity strings look like "1.2E-02 [mm]" or "95.0 [Pa]"; bare
@@ -1240,16 +1297,28 @@ def _prepare_route(
                 a.to_dict() for a in (*resolved.audits, *bolt_resolved.audits)
             ]
     elif route == "static_multimaterial":
-        resolved = build_multimaterial_static_setup_from_case(
+        resolved, bolt_resolved, setup_config = _resolve_multimaterial_for_case(
             case, inventory, element_size_mm=element_size_mm
         )
         setup, readback = (
-            render_multi_material_static_setup(resolved.setup, mesh_options=mesh_options),
+            render_multi_material_static_setup(
+                setup_config, mesh_options=mesh_options
+            ),
             render_multi_material_readback(),
         )
         template = "Static Structural"
-        assumptions = ()
-        resolution = {"active_body_ids": list(resolved.active_body_ids), "audits": [a.to_dict() for a in resolved.audits]}
+        assumptions = (
+            tuple(bolt_resolved.assumptions) if bolt_resolved is not None else ()
+        )
+        resolution = {
+            "active_body_ids": list(resolved.active_body_ids),
+            "audits": [a.to_dict() for a in resolved.audits],
+            "bolts": bolt_resolved.to_dict() if bolt_resolved is not None else None,
+        }
+        if bolt_resolved is not None:
+            resolution["audits"] = [
+                a.to_dict() for a in (*resolved.audits, *bolt_resolved.audits)
+            ]
     elif route == "steady_thermal":
         resolved = build_thermal_setup_from_case(
             case,
@@ -1625,6 +1694,22 @@ def run_case(
             + ", ".join(sorted(key for key, changed in source_changed.items() if changed))
             + "（运行使用启动前冻结的输入快照）",
         )
+    unit_system_info: dict[str, Any] = {}
+    unit_system_path = run_dir / "unit_system.txt"
+    if unit_system_path.is_file():
+        try:
+            unit_lines = unit_system_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            unit_lines = []
+        for line in unit_lines:
+            if "=" in line:
+                key, value = line.split("=", 1)
+                unit_system_info[key.strip()] = value.strip()
+        if unit_system_info.get("after") == "StandardNMM":
+            assumptions = tuple(assumptions) + (
+                "units: Mechanical Project.UnitSystem 同步为 StandardNMM（mm, kg, N, s, mV, mA）；"
+                "结果 JSON 指标已按单位换算为 SI（m/Pa/N 等）",
+            )
 
     # Persist immutable pre-run snapshots and hash-linked manifest after the run.
     input_dir = run_dir / "input"
@@ -1658,6 +1743,8 @@ def run_case(
         "input/inventory_snapshot.json",
         "journal.wbjn",
         "journal_log.txt",
+        "unit_sync.py",
+        "unit_system.txt",
         "mech_setup.py",
         "mech_readback.py",
         "mech_status.txt",
@@ -1716,6 +1803,7 @@ def run_case(
         "readback": after,
         "inventory_model_binding": inventory_binding,
         "input_source_changed_during_run": source_changed,
+        "unit_system": unit_system_info,
     }
     atomic_write_json(run_dir / "pipeline_resolution.json", audit_extra)
     outcome = PipelineOutcome(

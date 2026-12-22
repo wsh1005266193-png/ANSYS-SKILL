@@ -1,4 +1,4 @@
-# 简化螺栓连接（v0.8.0）
+# 简化螺栓连接（v0.8.0；v0.12.0 扩展到多材料静态 + 重力/多力/压力）
 
 用于电源腔体 + 盖板这类用螺钉连接的装配：**不建螺纹、不把两个零件在贴合面上 bonded**，
 每颗螺钉用一根圆截面等效梁把两个零件在孔位处连起来，只表达它们之间的相对受力/变形关系。
@@ -7,9 +7,9 @@
 > 孔位更接近“各零件通过螺钉相对受力”的简化关系。该模型是线性等效，**不是**螺纹接触、
 > 摩擦滑移、松动或精细预紧模型。
 
-## 1. 当前 v1 支持范围（已真机验证）
+## 1. 当前支持范围（已真机验证）
 
-- 路由：**单材料 `static_loads`**（显式 E/ν/ρ；支持 gravity / 多个 force / pressure 等已有静力载荷）。
+- 路由（v0.12.0）：**单材料 `static_loads`** 与 **多材料 `static_multimaterial`**（≥2 材料 MatML 逐 body 赋材，支持 gravity / 任意多个 force / pressure；moment 拒绝）；均可用 `bolts` 简化梁连接。材料只写 `grade` 时走 `config/material_library.yaml`。
 - `bolts[].connection`：只支持 `beam`；`bonded_equivalent` / `rigid_spider` 仍被统一流水线拒绝。
 - 每个螺栓：
   - 自动按 `position_mm` + `axis` + `diameter_mm` 找到参考零件（如腔体）和移动零件（如盖板）
@@ -22,8 +22,9 @@
 - 支持多颗螺钉（每颗必须匹配到不同孔面；轴向位置可给孔轴线上任意一点，按垂直距离判定）。
 - 几何信息要求用本版 `inventory` 重新盘点；若自动找孔失败/有歧义，可用 `reference_face_ids` /
   `mobile_face_ids` 手工指定每个零件的面 ID（每侧限 1 个面）。
-- 被连接的两个 body 必须都属于 `materials[].target` 解析出的活动体（同一材料卡覆盖）。
-- **不支持**：多材料、workflow 链中的 bolts、预紧 `preload_N`、多面组/多个孔圆柱面合并、接触摩擦/
+- 被连接的两个 body 必须都属于 `materials[].target` 解析出的活动体（多材料下每个 body 各自恰好绑定一种材料；门 1 装配模式预填的 `body:<role>` 可直接用作 `reference_body`/`mobile_body`）。
+- **孔对候选发现（v0.12.0）**：`bolt-candidates <inventory.json> --reference-body N --mobile-body M [--units mm|m] [--axis-angle-tol-deg 3.0] [--position-tol-mm 0.5]` 按同轴圆柱孔输出候选列表（`position_mm`/`axis`/建议 `diameter_mm`/`diameter_range_mm`/两侧 face id 与半径）；只给建议，需用户确认后写入 `bolts[]`，不自动求解。
+- **不支持**：workflow/动态链（RV/模态/谐响应/瞬态等）中的 bolts、预紧 `preload_N`、多面组/多个孔圆柱面合并、接触摩擦/
   分离/滑移、非线性螺栓、真实螺纹接触。`preload_N` 非空会被明确拒绝。
 
 ## 2. 输入字段
@@ -134,6 +135,8 @@ bolts:
 $env:PYTHONPATH="$PWD\src"; $py = "$PWD\.venv\Scripts\python.exe"
 # 1) 新版本盘点（得到圆柱面几何字段）
 & $py -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01 --run-root G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases
+# 2a) 可选：从盘点发现同轴孔对候选（v0.12.0；只输出建议，不写 case）
+& $py -X utf8 -m cae_auto.cli bolt-candidates <observed_inventory.json> --reference-body 0 --mobile-body 1
 # 2) 离线检查（匹配螺栓孔、检查活动体/材料/选择器）
 & $py -X utf8 -m cae_auto.cli plan <case.yaml> --inventory <observed_inventory.json>
 # 3) 运行
@@ -142,8 +145,8 @@ $env:PYTHONPATH="$PWD\src"; $py = "$PWD\.venv\Scripts\python.exe"
 
 ## 8. 边界与后续可能扩展
 
-- 当前只接单材料静态；后续可把同一套梁/接触抑制能力扩展到多材料静态、模态、随机振动、
-  热-结构链等（需要各自真机验证）。
+- v0.12.0 已接入多材料静态（`static_multimaterial` + gravity/多 force/pressure + 螺栓）并真机验证（dz098 腔体+盖板：5052-H34 / 6061-T651 + 20×M2.5 梁螺栓 + 1g 重力，`G:\AI\04_tests\dz098_multimaterial_bolts_static_20261222\`）。
+- **v0.13.0** 已接入 `static_structural → modal → random_vibration` 链（多材料 + 多活动体 + 简化梁螺栓，预应力 Modal / RV 共用同一 Model 材料/螺栓）；真机证据 `G:\AI\04_tests\dz098_prestressed_rv_20261222\runs\dz098_prestressed_rv\r02`（双材料 + 20 螺栓 + 1g 重力 + Z 向 PSD，三分析 Solved、readback OK）。其它 workflow 链与独立动态路由（独立 `random_vibration`、`static→modal` 等）仍不接螺栓；后续可扩展到模态/谐响应/瞬态/热-结构链等（需要各自真机验证）。
 - 后续可接原生 `BoltPretension` 预紧（探针已验证过 but 未接入模板）、弹簧/RBE 等连接形式；
   当前不模拟预紧力、摩擦、滑移、分离、螺纹应力集中或疲劳细节。
 - 自动找孔假设标准完整圆柱孔面；遇到沉头孔/阶梯孔多圆柱面、非圆柱简化孔、倾斜孔或距离过近的

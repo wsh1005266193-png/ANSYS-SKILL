@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cae-auto"
-version = "0.9.1"
+version = "0.14.0"
 description = "ANSYS Workbench/Mechanical automation pipeline for the CAE-AUTO workspace"
 license = "MIT"
 license-files = ["LICENSE"]

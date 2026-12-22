@@ -2,6 +2,155 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [0.14.0] - 2026-12-22
+
+### Added — 机械单位制同步（StandardNMM = mm, kg, N, s）
+
+- **`workbench_batch.py`**：新增 `TARGET_UNIT_SYSTEM="StandardNMM"`、`render_unit_sync_script(round_dir)`；每次批处理在发送 setup 脚本前先通过 `ExtAPI.DataModel.Project.UnitSystem` 同步单位制（v252 需赋 `UserUnitSystemType.StandardNMM` 枚举，字符串赋值会 TypeError），回读写入 `<run>/unit_system.txt`（`requested=StandardNMM` / `before=...` / `after=StandardNMM`），失败即 fail-closed；`run_workbench_mechanical_batch` 写出 `unit_sync.py`。
+- **链式 journal**：`modal_shock.py`、`thermal_structural.py`（`thermal_static_chain` 复用）同样在 setup 前执行 `unit_sync.py` 并校验 `after=StandardNMM`。
+- **`pipeline.py`**：证据清单新增 `unit_sync.py`、`unit_system.txt`；`run_case` 读取 `unit_system.txt` 加入 `pipeline_resolution.json["unit_system"]`，assumptions 记录单位制 `StandardNMM（mm, kg, N, s, mV, mA）` 与结果指标换算为 SI 的说明。
+- **测试**：新增 `tests/unit/test_unit_system_sync.py` 3 条。
+- **真机验证（单位制同步）**：2026-12-22 `unit_sync_test_20261222`（bolt_cover_case static_loads+4 梁螺栓）：`unit_system.txt` 记录 `before=StandardNMM / after=StandardNMM`；`results.json` 回读为 `mesh_element_size_readback="2 [mm]"`、`max_total_deformation="0.0171099499843027 [mm]"`、`max_equivalent_stress="32.1170689821281 [MPa]"`、`reaction_total="1000.0000000385809 [N]"`；pipeline 指标换算后为 `max_total_deformation_m=1.71099499843027e-5`、`max_equivalent_stress_Pa=32117068.982128102`、`reaction_total_N=1000.0000000385809`，`manifest_verified=true`。
+- 说明：`r01` 全流程项目（saved 2026-12-22 01:08）复查 `Project.UnitSystem=StandardNMM`、`model.Mesh.ElementSize="2 [mm]"`；重新打开项目的 Mechanical 探针确认 `Static Structural`（含 `EarthGravity`、`FixedSupport`）、`Modal`、`Random Vibration` 三分析均 `Solved`，`Connections` 含 `Bolt_B01..Bolt_B20`（radius 1.25 [mm]、BOLT_304_STAINLESS、未抑制），两体材料 `5052-H34` / `6061-T651`。
+
+## [0.13.0] - 2026-12-22
+
+### Added — P0-3 多材料 + 多体 + 梁螺栓 `static_structural → modal → random_vibration` 链
+
+- **workflow 校验（`planning/workflow.py`）**：`bolts` 不再一律拒绝，仅对 `static_prestressed_modal_random_vibration` 链开放（其它链仍拒绝）；该链允许 ≥2 条 `materials`（逐条解析显式/材质库 E/ν/ρ 并保持未应用字段拒绝；其它链仍单材料；thermal 链仍单材料）。
+- **链 resolver（`planning/prestressed_modal_random_resolver.py`）**：
+  - `len(materials) > 1` 时静态段走 `build_multimaterial_static_setup_from_case`（材料逐 body MatML 赋值 + gravity/多 force/pressure），RV 段由 `_build_multi_rv_setup` 直接构造 `ModalRandomSetup`（多 active bodies、同 fixed faces、PSD 方向/幅值校验、默认 6 阶 / 1% 阻尼 / 4× 线性度标定、`material=None`）；
+  - `bolts` 通过 `build_bolt_connection_from_case` 解析并合并进静态 setup（`static.bolts/bolt_materials/bolt_body_pairs`，校验参考/移动 body 均在 active bodies 内），assumptions 增补多材料与螺栓说明，audits 合并去重；
+  - 单材料链保持原路径（也支持 bolts，静态 setup 合并梁连接）；
+  - `ResolvedPrestressedModalRandomCase.to_dict()` 增加 `materials/body_materials/bolts/bolt_body_pairs` 字段。
+- **Mechanical 模板（`ansys/prestressed_modal_random.py`）**：
+  - `PrestressedModalRandomSetup` 允许静态段为 `MultiMaterialStaticSetup`（要求 `rv.material is None`；active/fixed/element 一致性校验保持）；
+  - 模板新增多材料阶段（`configure_multi_materials`：MatML 导入 `materials_library.xml`、按 `BODY_MATERIALS` 逐 body 赋材、E/nu/rho 与 body 赋材回读校验，记录 `material_mode=imported_engineering_data_matml_per_body`/`all_material_checks_passed`/`body_materials_after_assign`）；
+  - 模板新增 `configure_bolts`（`bolt_materials.xml` 导入、接触抑制、`AddBeam()` 梁连接并回读 `bolt_count/bolts/bolt_contact_suppression`），与静态/模态/RV 三分析共用同一 Model；
+  - 渲染器按单/多材料分支填充占位符（`MULTI_MATERIAL_MODE`、`MULTI_MATERIALS_XML`、`EXPECTED_MATERIALS`、`BODY_MATERIALS`、`BOLT_COUNT`、`BOLTS_JSON`、`BOLT_MATERIALS_XML`）。
+- **RV 等效应力 API 修复（`prestressed_modal_random.py` + `modal_random.py`）**：本机 v252 的 Random Vibration `Solution.AddEquivalentStress()` 返回 `None`（旧 12-18 链脚本复现同样失败），改为优先 `AddEquivalentStressPSD()`、不存在时回退 `AddEquivalentStress()`，返回 None 显式报错；回读仍要求 `EquivalentStressPSD`。
+- **文档/版本**：`VERSION`/`pyproject.toml`/`__init__.py` → **0.13.0**；`SKILL.md`、`README.md`、`docs/BOLT_CONNECTIONS.md`、`docs/WORKFLOW_CHAINS.md`、`docs/USER_INPUT_GUIDE.md`、`CHANGELOG.md` 同步。
+
+### Live verification
+
+2026-12-22 真机 `dz098_prestressed_rv`（`G:\AI\04_tests\dz098_prestressed_rv_20261222\`，模型 `study_v010/01_geometry/final.step`；材料 grade 5052-H34 / 6061-T651；20×M2.5 梁螺栓；−Z 1g 重力；Z 向 16 点随机 PSD；`static_structural → modal → random_vibration`）：
+
+- `plan`：`single_route=static_prestressed_modal_random_vibration`、`one_shot_supported=true`、`blockers=[]`；
+- `run-case --run-id r02`：**succeeded**（438.5 s，`manifest_verified=true`，`transport_ok=true`）：
+  - 三分析 `final_static_state/final_modal_state/final_rv_state` 与对应 solution 均 `Solved`；`setup_complete=1`、`readback_status=OK`；
+  - `material_mode=imported_engineering_data_matml_per_body`、`all_material_checks_passed=1`、`body_materials_after_assign` 为 `{0: 5052-H34, 1: 6061-T651}`；回读 `materials_json` 含 `Structural Steel / 5052-H34 / 6061-T651 / BOLT_304_STAINLESS`（4 条）；
+  - `bolt_count=20`、`bolt_contact_suppression.suppressed_count=1`、`prestress_link_name=Static Structural` + `prestress_link_state=FullyDefined`；
+  - 静态段指标（与 P0-2 独立静态真机 r01 完全一致）：`static_total_deformation_max_m=1.0451340411792899e-6`、`static_equivalent_stress_max_Pa=113009.97093055122`、`static_reaction_total_N=6.994855732515599`；
+  - 模态前 6 阶：`635.07, 1079.41, 1384.55, 1748.56, 1802.61, 1958.36 Hz`；
+  - RV 结果：`random_1sigma_directional_deformation_m=2.5251234546885826e-5`、`random_1sigma_equivalent_stress_Pa=2545033.1375`、`scaled_4x_directional_deformation_m=5.050246909377165e-5`、`scaled_4x_equivalent_stress_Pa=5090066.275`。
+  - 首次 r01 失败暴露 v252 API 漂移（`AddEquivalentStress()` 返回 None），改用 `AddEquivalentStressPSD()` 后 r02 通过。
+
+### Offline tests
+
+- 全量 `tests/unit`：**3201 passed, 0 failed**（新增 `tests/unit/test_p03_multimaterial_chain.py` 4 条；更新 `test_prestressed_workflow.py` 的多材料/螺栓断言；总数含并发新增的 `test_engineering_data.py` 等）。
+- 说明：本版将多材料/多体/螺栓扩展限定在 `static_structural → modal → random_vibration` 一条链；独立 `random_vibration` 路由仍为单材料单活动体无螺栓；`static→modal`、`modal→RV` 等其它链仍单材料且不含螺栓；动态链的预紧/接触非线性仍未接入。
+
+## [0.12.0] - 2026-12-22
+
+### Added — P0-2 多材料静态 + 重力/多力/压力 + 简化梁螺栓（共享连接层）
+
+- **多材料静态路由扩展（`static_multimaterial`）**：
+  - `MultiMaterialStaticSetup`（`ansys/materials_import.py`）新增可选字段 `gravity`、`forces`、`pressures`、`bolts`、`bolt_materials`、`bolt_body_pairs`；legacy `force_face_ids`/`force_vector_N` 保留兼容（默认空）；校验支持至少一种载荷、力/压力/重力对象类型与取值、螺栓体对/材质与名称唯一性；
+  - `materials_import._SETUP_TEMPLATE` 增加与 `mechanical_static_loads` 同款的重力/多 force/多 pressure 载荷段与螺栓梁连接段（`import_bolt_materials`、`suppress_bolt_interface_contacts`、`create_bolt_beams`）；结果 JSON 新增 `gravity`、`force_loads`、`pressure_loads`、`bolts`、`bolt_count`、`bolt_material_import`、`bolt_contact_suppression`；材料阶段/回读校验保持不变；
+  - `planning/multimaterial_resolver.py` 接受 gravity、任意多个 force、多个 pressure（moment 仍拒绝；无任何载荷拒绝；每 body 材料冲突仍拒绝），旧 `force_face_ids`/`force_vector_N` 取第一个 force；`to_dict()` 增加 gravity/forces/pressures。
+- **共享连接层**：
+  - `pipeline.py`：`classify_case` 允许 bolts 走 `static_loads` 或 `static_multimaterial`；新增 `_resolve_multimaterial_for_case` / `_resolve_static_route_for_case`（与 single-material 的 `_resolve_static_loads_for_case` 对称：剥离 bolts 求基础 setup → 解析螺栓连接 → 断言螺栓参考/移动 body 都在材料活动体内 → replace 合并 setup；plan 的 bolt_resolution 同步支持多材料）；
+  - `planning/bolts_resolver.py` 新增 `propose_bolt_hole_pairs(...)`：按同轴（轴线夹角容差、轴距容差）匹配两 body 圆柱孔，按最近优先一对一配对，返回候选 `position_mm/axis/diameter_mm/diameter_range_mm/reference_face_id/mobile_face_id/...`（只建议不自动落 bolts）；直径建议取匹配比率带内最接近间隙孔半径的标准直径；
+  - CLI 新增 `bolt-candidates <inventory.json> --reference-body N --mobile-body M [--units mm|m] [--axis-angle-tol-deg 3.0] [--position-tol-mm 0.5]`，输出 JSON 候选列表（不启动求解）。
+  - 角色化选择器沿用既有 `body:<role>`（门 1 装配模式骨架 case 已预填）：`bolts[].reference_body: body:cavity`、`mobile_body: body:cover` 即可按 role 解析。
+
+### Live verification
+
+2026-12-22 真机 `static_multimaterial` + 双材料 + 20×M2.5 梁螺栓 + −Z 1g 重力（`G:\AI\04_tests\dz098_multimaterial_bolts_static_20261222\`，模型取自门 1 装配模式 `study_v010/01_geometry/final.step`，材料仅写 grade 5052-H34 / 6061-T651）：
+
+- `bolt-candidates` 从真实盘点识别出 **20 对同轴孔**，建议直径 **2.5 mm**（半径 1.025/1.35，轴距 0、夹角 0）；
+- `plan`：`single_route=static_multimaterial`、`one_shot_supported=true`、`blockers=[]`、`bolt_resolution.bolt_count=20`；
+- `run-case --run-id r01`：**succeeded**（120.81 s，`manifest_verified=true`，`transport_ok=true`）：
+  - `max_total_deformation_m=1.045134e-6`、`max_equivalent_stress_Pa=113009.97`、`reaction_total_N=6.994856`、`material_mode=imported_engineering_data_matml_per_body`、`bolt_count=20`
+  - `results.json`：`all_material_checks_passed=true`、`body_materials_after_assign` 为 `{0: 5052-H34, 1: 6061-T651}`、`bolt_contact_suppression.suppressed_count=1`、`bolts` 20 条（B01..B20）、`gravity.requested_acceleration_vector_m_s2=[0,0,-9.80665]`；`results_after_update.json` `readback_status=OK`；
+  - 支反力与重量核算：两体质量 0.49335 + 0.21586 = 0.70921 kg → 重力 6.955 N；回读 6.995 N（差 +0.57%，与螺栓梁等效体自重/体积近似一致量级）。
+
+### Offline tests
+
+- 全量 `tests/unit`：**3192 passed, 0 failed**；新增 `tests/unit/test_p02_multimaterial_bolts.py` 4 条（多材料 resolver→模板编译、合并 setup、扩展校验/legacy 兼容、孔对候选函数与 CLI）；更新 `test_multimaterial_resolver.py`（gravity/多力/压力改为接受，moment/无载荷仍拒绝）与 `test_bolts_resolver.py`（多材料+螺栓改为路由通过）。
+- 说明：本版仅扩展**静态**多材料 + 重力/力/压力 + 螺栓；随机振动/模态/谐响应/瞬态等多材料动态链仍按 P0-3 处理（`random_vibration` 仍单材料单活动体且无螺栓）；`thermal_structural_one_way`/热链范围未变。简化梁仍无预紧/接触非线性。
+
+### Added — Workbench Engineering Data 集成（v0.12.0 增量，统一材质层落地到 Workbench）
+
+- **新模块 `src/cae_auto/engineering_data.py`**：从 `config/material_library.yaml` 生成完整 Workbench Engineering Data MatML XML（`E/nu/rho + k/cp + 屈服/抗拉`；`Specific Heat` quantity 名使用 ANSYS 2025 R2 要求的 `Specific Heat Capacity`）；`sync_engineering_data_library()` 原子写 `materials/engineering_data/ANSYS-SKILL-Materials.xml`，`ensure_engineering_data_synced()` 按 mtime 懒同步并在 `start-case` 前置调用；`material_xml_for_override(material)` 为 case 材料生成单命名材料 XML（label 命中牌号库且 E/nu/rho 与库值一致时附带库 k/cp/屈服/抗拉）；`append_material_entry_to_library()` 保留注释地追加牌号并回滚校验。
+- **CLI `material-library list|sync|add`**：`list` 列出牌号与 XML 路径；`sync [--output]` 重建 XML；`add --grade --e --nu --rho [--k --cp --yield --uts --aliases --source]` 用于门 1 首次出现新牌号时写入材质库并同步 Engineering Data XML。
+- **11 个 Mechanical 求解模板统一注入命名材料赋材钩子**：生成脚本 `main()` 开头调用 `_prefer_engineering_data_material(model)`（项目已有同名 `MATERIAL_LABEL` 材料则直接使用；否则写 `engineering_data_material.xml` 并 `model.Materials.Import(...)`，把所有 body 的 `Material` 赋为该命名材料并回读校验）；之后既有原地 override 代码在该同名材料上复核数值，结果 `workbench_material` 变为牌号名。覆盖 `mechanical_static`、`mechanical_static_loads`、`modal_random`、`modal_shock`、`harmonic_response`、`transient_structural`、`prestressed_modal`、`prestressed_modal_random`、`fatigue_static`、`topology_static`、`thermal_static_chain`。
+- **Workbench 用户库注册（本机已完成一次）**：在 Workbench Engineering Data Sources 通过 `Click here to add a new library` 选择 `materials/engineering_data/ANSYS-SKILL-Materials.xml` 并勾选启用；已持久化 `ManagedEngineeringData.XML` 的 `activeLibraries` 包含 `ANSYS-SKILL-Materials`、`FileManagement.XML` 记录 `EngineeringData` 路径；界面确认显示 `5052-H34`（Density 2680、屈服 214 MPa、UTS 262 MPa）与 `6061-T651`。
+- **真机验证**：`G:\AI\04_tests\material_library_bolt_20261222\` 的 `grade: 6061-T651` 无显式 properties case `run-case --run-id r03` **succeeded**（69.1 s，manifest verified）：`results.json` `material.workbench_material="6061-T651"`；Mechanical `MatML.xml` 含 `6061-T651` 且 E=68.9 GPa / ν=0.33 / ρ=2700 / k=167 / cp=896 / 屈服 276 MPa / UTS 310 MPa；`max_total_deformation_m=1.7131448e-5`、`max_equivalent_stress_Pa=32.1214 MPa`、`reaction_total_N=1000.0` 与 r01（原地改 Structural Steel）一致。r02 首跑失败暴露 `Specific Heat` 单位名错误，修正为 `Specific Heat Capacity` 后 r03 通过。
+- **离线单测**：新增 `tests/unit/test_engineering_data.py` 5 条（完整属性 XML、原子同步、override XML 匹配/不匹配、追加/重复拒绝/回滚、CLI list/sync/add）；全量 `tests/unit` **3197 passed, 0 failed**。单材料模板结果字段 `material_mode` 暂沿用 `modified_single_material_in_place` 以保持旧结果契约兼容（实际赋材对象已是命名材料）。
+
+## [0.11.0] - 2026-12-22
+
+### Added — P0-1 统一材质层：牌号库查表 + 全路由 grade-only 材质解析
+
+- **材质牌号库 `config/material_library.yaml`**（`schema_version: "1.0"`）：内置 `5052-H34`、`6061-T651`（含 aliases 与 `source` 来源注释）；字段 `E/nu/rho`（必填）+ `k/cp/屈服/抗拉`（可选）；`CAE_AUTO_MATERIAL_LIBRARY` 可覆盖库路径。
+- **材质解析模块 `src/cae_auto/materials.py`**：
+  - `load_material_library()` / `default_material_library()`：严格 YAML（重复键拒绝）、schema/未知字段/数值有限性/重复牌号/别名冲突校验；
+  - `resolve_structural_material(material, applied_fields=...)`：显式 `properties` 永远优先且保持原样；否则按 `grade`（忽略大小写/空格/连字符/下划线）查库，**按路由所需字段过滤**（如结构路由只带 E/nu/rho，库里的 k/cp/强度不泄漏进 resolver 的“未应用字段拒绝”检查）；未知牌号报错含 `material.properties` 与库路径；
+  - `source` 记录 `explicit` / `library`，供后续审计接入。
+- **各 resolver 接入 grade-only**：
+  - `static_loads_resolver`（含简化梁螺栓）、`static_resolver`、`multimaterial_resolver`（每 body 多材料冲突仍显式拒绝）、`modal_random_resolver`、`harmonic_resolver`、`transient_resolver`：`properties` 省略时从材质库解析；
+  - `modal_shock_resolver`（SRS）：grade 命中库时生成材料 override；未命中时保持原有“模型默认材料”路径；
+  - `thermal_resolver`：grade 命中库时用库 k/cp 生成 `ThermalPropertyOverride`（assumption 标注来源）；库缺 k/cp 且未允许模型默认时显式拒绝；
+  - `thermal_chain_resolver`（steady_thermal→static_structural）：grade 命中库时解析统一材料卡（E/nu/rho + k/cp）；
+  - `coupled_thermal_resolver`（单向热-结构原型）：硬化 fail-closed——grade 命中库但原型未接材料覆盖时拒绝，避免静默回退模型默认材料；
+  - `workflow.py`：非 SRS 链允许 grade-only；thermal 链要求库/显式同时给 k/cp；显式属性带上未应用字段仍拒绝。
+- **文档/模板**：`SKILL.md`、`README.md`、`docs/USER_INPUT_GUIDE.md`、`CHANGELOG.md` 增材质库说明；版本 → **0.11.0**。
+
+### Live verification
+
+2026-12-22 真机 static_loads + 4×梁螺栓 case（`G:\AI\04_tests\material_library_bolt_20261222\`，由 `cases/_benchmarks/bolt_cover_case` 派生，`materials` 只写 `grade: 6061-T651`、删除显式 properties）：`plan` `one_shot_supported=true` / 0 blockers；`run-case --run-id r01` **succeeded**（64.25 s，`manifest_verified=true`，`transport_ok=true`）：`max_total_deformation_m=1.713145e-5`、`max_equivalent_stress_Pa=32.1214 MPa`、`reaction_total_N=1000.0`、`bolt_count=4`；与显式 `AL-6061`（E=69 GPa）基准 `1.7110e-5 m` 相比 +0.12%，与 E 68.9 vs 69 GPa 的 ~0.15% 差异一致。
+
+### Offline tests
+
+- 全量 `tests/unit`：**3191 passed, 0 failed**（新增 `tests/unit/test_materials.py` 15 条，覆盖库加载/别名/显式优先/字段过滤/未知牌号/库校验错误/环境变量覆盖缓存重置，以及 static_loads、random_vibration、multimaterial、workflow 的 grade-only 接入）。
+- 说明：材质库解析按各路由 `applied_fields` 过滤可选字段；显式 properties 的“未应用字段拒绝”语义保持不变。热-结构单向耦合原型仍不支持材料属性覆盖（命中库的 grade 会被显式拒绝）。
+
+## [0.10.0] - 2026-12-22
+
+### Added — 门 1 装配模式：子零件逐件独立优化 → 装配 → 盘点绑定 role
+
+- **输入契约（新模块 `src/cae_auto/assembly_input.py`）**：
+  - `assembly.yaml`（`schema_version: "1.0"`、`units: mm`、`assembly_id`、`parts: [{id, file}]`）：`file` 相对清单解析、存在且 `.step/.stp`、每件必须单 solid（`start-case` 建目录前用子技能 `inspect` 预检）、`id` 不重复、同一文件不得声明为两个零件。
+  - `gate1_decisions.yaml`（`decisions: {<part_id>: {choice, mode?, config?, request?}}`）：`choice ∈ skip|conservative|fine|custom`；非 skip 的 `mode` 省略默认 `structural`；`fine/custom` 必须有 `config`（相对决策文件解析、存在、YAML 里写的 `mode` 必须与决策一致）；`skip` 不得带 mode/config/request；`conservative/fine` 不得带 request；必须覆盖且仅覆盖清单全部子零件；重复 YAML 键拒绝。
+- **`start-case --assembly <assembly.yaml> --decisions <gate1_decisions.yaml> --study-id <id>`**（`case_start.start_case_assembly`）：
+  1. 校验清单/决策/配置/每件单 solid（失败退出码 2，不建 study 目录）；
+  2. 每件复制 `01_geometry/parts/<id>/source.<ext>`（SHA 核对）→ 非 skip 件独立调用优化器写 `optimized.step` + 独立 `optimization_result.json`（单件体积/包围盒守卫；优化后实体数须为 1）；
+  3. 按清单顺序 compound 装配为 `01_geometry/final.step`（不融合；子技能 `assemble` 回读校验实体数 = N、各件体积一致）；写 `assembly_manifest.json`、`optimization_summary.json`；
+  4. 对 `final.step` 真机盘点一次；用体积（相对容差 2e-3）+ 面数 + 顶点数指纹把盘点 body index 绑定回零件 role（歧义/不匹配 → 失败并清理 study，不猜）；写 `study.json`（`model.kind="assembly"`、`model.parts[]`、`model.assembly`、`geometry_gate.decision="per_part"` + `per_part`、`inventory.body_roles`）；
+  5. 骨架 `03_case/case.yaml` 预填 `selection_rules: {"body:<role>": {mode: body_ids, ids: [<body_index>]}}`，`materials/loads/supports` 仍注释待补；`mesh.decision: ask`。
+  - 返回 JSON 含 `decision: "per_part"`、`body_roles`、`part_decisions`；失败自动清理本次新建 study 目录；已存在 study 目录拒绝复用。
+- **CLI/桥接**：`start-case` 位置参数 `<model>` 改为可选，与 `--assembly` 互斥；`--assembly` 模式禁止 `--decision/--mode/--config`；新增 `geometry_optimization.inspect_geometry_file` / `build_inspect_command`、`assemble_geometry_parts` / `build_assemble_command`（子进程 JSON 校验：solid_count、parts 顺序/id/solid_index/volume_raw/bbox_raw/face_count/vertex_count）。
+- **子技能 `sim-geom-opt` v0.1.3**：`assemble` 子命令 / `assemble_files`（`--output` + 可重复 `--part ID=PATH`）；每件必须单实体；`combine_solids` 不融合；输出拒绝覆盖；回读校验实体数/体积；摘要给每件 `solid_index`、`volume_raw`、`bbox_raw`、`face_count`、`vertex_count`。
+- **门 1 问法（SKILL 步骤 0）**：装配模式对**每个子零件**分别问四选一：A 不优化（`skip`）/ B 优化·保守（`conservative`）/ C 优化·精细（`fine`，用户给 SIM-GEOM-OPT YAML）/ D 自定义（`custom`，用户写要删什么/留什么/保护哪里，Agent 翻成 YAML 回显确认、原话记入 `request`）；全部问完汇总确认后写 `gate1_decisions.yaml`。单模型三选一入口与 v0.9.1 完全兼容。
+- **模板/文档**：新增 `templates/assembly_input.yaml`、`templates/gate1_decisions.yaml`；`SKILL.md` 步骤 0 增装配模式；`docs/GEOMETRY_OPTIMIZATION.md` 增 §2.1 与目录/study.json/退出码说明；`subskills/sim-geom-opt/{SKILL.md,README.md,CHANGELOG.md}` 同步。
+
+### Live verification
+
+2026-12-22 真机 `start-case --assembly --decisions`（ANSYS 2025 R2 / v252，dz098 腔体 + 盖板，两件 `conservative/structural`，`tool_version=0.10.0`）：新建 study `G:\AI\04_tests\dz098_gate1_assembly_20261222\study_v010` 成功。逐件结果：cavity 199→131 面（removed 22）、cover 67→44 面（removed 23），各自独立 `optimization_result.json`；`final.step` 双实体复合（SHA `57bce63f...`）、盘点 `body_roles = {"0":"cavity","1":"cover"}`（体积+面数+顶点数指纹匹配成功）、骨架 case 预填 `body:cavity→[0]` / `body:cover→[1]`、`study-status` 报 `ok`；与 v0.9.1 合并优化对照：各件最终体积与面数一致（总体积 264035.48 mm³、总面数 175，移除 45 特征）。
+
+### Offline tests
+
+- 全量 `tests/unit`：**3176 passed, 0 failed**（新增 `test_case_start_assembly.py` 12 条 + `test_geometry_optimization.py` 3 条）；子技能 `sim-geom-opt`：**86 passed**（新增 `test_assemble.py` 3 条）。
+- 说明：本版未改动任何求解路由或 Mechanical 模板；装配模式只到「最终模型 + 盘点 + 骨架 case」，后续求解仍受既有路由范围约束（例如多材料+螺栓+随机振动仍会被 `plan` 拒绝）。
+
+### Scope limits / 未验证
+
+- 装配模式 MVP **不做 placement 平移/旋转**（假设子零件已按配合坐标导出）；同一几何指纹的两个零件无法区分（fail-closed 报歧义）；不自动保护区/不重映射 face id；每件必须单实体 STEP。
+- `custom` 选项的 YAML 由 Agent 根据用户原话生成，代码只校验 `config` 存在与 `mode` 一致；不自动把自然语言解析成规则。
+- `inventory.body_roles` 指纹匹配依赖机械盘点的 `volume_raw`/`face_count`/`vertex_count`（实测与 OCC 体积相对差 <2e-4、面数/顶点数完全一致）；若未来 ANSYS 变更计数口径或零件几何近似，需重新标定容差。
+- 多材料/螺栓/`static→modal→random_vibration` 链扩展不在本版范围（仍为后续 P0 工作）。
+
 ## [0.9.1] - 2026-12-21
 
 ### Removed — 几何前处理决策门改到模型级（v0.9.0 `prepare-case` 与 case 级 `geometry_optimization` 契约块删除）

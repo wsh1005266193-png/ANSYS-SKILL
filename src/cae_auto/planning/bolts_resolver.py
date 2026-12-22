@@ -615,3 +615,145 @@ def build_bolt_connection_from_case(
         audits=tuple(audits),
         assumptions=assumptions,
     )
+
+
+def propose_bolt_hole_pairs(
+    inventory: dict[str, Any],
+    *,
+    reference_body_index: int,
+    mobile_body_index: int,
+    units: str = "mm",
+    axis_angle_tolerance_deg: float = DEFAULT_AXIS_ANGLE_TOLERANCE_DEG,
+    axis_distance_tolerance_mm: float = DEFAULT_POSITION_TOLERANCE_MM,
+    preferred_diameters_mm: tuple[float, ...] = (2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 8.0),
+) -> list[dict[str, Any]]:
+    """Discover coaxial cylindrical hole pairs between two bodies as bolt candidates.
+
+    This is a *suggestion* helper for the Agent/user confirmation step: it never
+    creates or applies bolts.  A pair is proposed when the two axis directions are
+    parallel within ``axis_angle_tolerance_deg`` and the axes are within
+    ``axis_distance_tolerance_mm``; one pair is chosen per reference hole in
+    nearest-first order, and suggested diameters stay inside the existing hole
+    matching ratio band (``RADIUS_MATCH_RATIO``).
+    """
+    if units not in ("mm", "m"):
+        raise BoltsMappingError(f"units 必须为 'mm' 或 'm'，收到 {units!r}")
+    if isinstance(reference_body_index, bool) or not isinstance(reference_body_index, int):
+        raise BoltsMappingError(f"reference_body_index 必须为整数，收到 {reference_body_index!r}")
+    if isinstance(mobile_body_index, bool) or not isinstance(mobile_body_index, int):
+        raise BoltsMappingError(f"mobile_body_index 必须为整数，收到 {mobile_body_index!r}")
+    if reference_body_index == mobile_body_index:
+        raise BoltsMappingError("reference_body_index 与 mobile_body_index 不能相同")
+    if (
+        isinstance(axis_angle_tolerance_deg, bool)
+        or not isinstance(axis_angle_tolerance_deg, (int, float))
+        or not (0.0 < float(axis_angle_tolerance_deg) < 90.0)
+    ):
+        raise BoltsMappingError("axis_angle_tolerance_deg 必须在 (0, 90) 度内")
+    if (
+        isinstance(axis_distance_tolerance_mm, bool)
+        or not isinstance(axis_distance_tolerance_mm, (int, float))
+        or not math.isfinite(float(axis_distance_tolerance_mm))
+        or float(axis_distance_tolerance_mm) <= 0.0
+    ):
+        raise BoltsMappingError("axis_distance_tolerance_mm 必须为有限正数")
+    if not preferred_diameters_mm or any(
+        isinstance(d, bool) or not isinstance(d, (int, float)) or float(d) <= 0.0
+        for d in preferred_diameters_mm
+    ):
+        raise BoltsMappingError("preferred_diameters_mm 必须为非空正数序列")
+
+    scale = 1.0 if units == "mm" else 0.001
+    ref_candidates = _cylinder_candidates(inventory, reference_body_index)
+    mob_candidates = _cylinder_candidates(inventory, mobile_body_index)
+    if not ref_candidates or not mob_candidates:
+        return []
+    cos_limit = math.cos(math.radians(float(axis_angle_tolerance_deg)))
+    distance_limit_raw = float(axis_distance_tolerance_mm) * scale
+
+    scored: list[dict[str, Any]] = []
+    for ref in ref_candidates:
+        for mob in mob_candidates:
+            ref_dir = ref["axis_direction_raw"]
+            mob_dir = mob["axis_direction_raw"]
+            dot = abs(
+                sum(float(ref_dir[i]) * float(mob_dir[i]) for i in range(3))
+            )
+            if dot < cos_limit:
+                continue
+            delta = [
+                float(mob["axis_point_raw"][i]) - float(ref["axis_point_raw"][i])
+                for i in range(3)
+            ]
+            along = sum(delta[i] * float(ref_dir[i]) for i in range(3))
+            perp = [delta[i] - along * float(ref_dir[i]) for i in range(3)]
+            distance_raw = math.sqrt(sum(v * v for v in perp))
+            if distance_raw > distance_limit_raw:
+                continue
+            r_ref_raw = float(ref["radius_raw"])
+            r_mob_raw = float(mob["radius_raw"])
+            low_raw = max(r_ref_raw, r_mob_raw) / RADIUS_MATCH_RATIO[1]
+            high_raw = min(r_ref_raw, r_mob_raw) / RADIUS_MATCH_RATIO[0]
+            if low_raw > high_raw:
+                continue
+            r_ref_mm = r_ref_raw / scale
+            r_mob_mm = r_mob_raw / scale
+            diameter_low = 2.0 * low_raw / scale
+            diameter_high = 2.0 * high_raw / scale
+            options = [
+                float(d)
+                for d in preferred_diameters_mm
+                if diameter_low - 1e-12 <= float(d) <= diameter_high + 1e-12
+            ]
+            if options:
+                suggested_diameter = min(
+                    options, key=lambda d: abs(0.5 * d - max(r_ref_mm, r_mob_mm))
+                )
+            else:
+                suggested_diameter = round(0.5 * (diameter_low + diameter_high), 3)
+            scored.append(
+                {
+                    "reference_body_index": reference_body_index,
+                    "mobile_body_index": mobile_body_index,
+                    "reference_face_id": int(ref["face_id"]),
+                    "mobile_face_id": int(mob["face_id"]),
+                    "reference_radius_mm": round(r_ref_mm, 6),
+                    "mobile_radius_mm": round(r_mob_mm, 6),
+                    "diameter_mm": round(float(suggested_diameter), 3),
+                    "diameter_range_mm": [
+                        round(diameter_low, 4),
+                        round(diameter_high, 4),
+                    ],
+                    "position_mm": [
+                        round(float(v) / scale, 6) for v in ref["axis_point_raw"]
+                    ],
+                    "axis": [float(v) for v in ref_dir],
+                    "axis_distance_mm": round(distance_raw / scale, 6),
+                    "axis_angle_deg": round(
+                        math.degrees(math.acos(max(-1.0, min(1.0, dot)))), 4
+                    ),
+                }
+            )
+
+    scored.sort(
+        key=lambda item: (
+            item["axis_distance_mm"],
+            item["reference_face_id"],
+            item["mobile_face_id"],
+        )
+    )
+    used_ref: set[int] = set()
+    used_mob: set[int] = set()
+    selected: list[dict[str, Any]] = []
+    for candidate in scored:
+        ref_id = candidate["reference_face_id"]
+        mob_id = candidate["mobile_face_id"]
+        if ref_id in used_ref or mob_id in used_mob:
+            continue
+        used_ref.add(ref_id)
+        used_mob.add(mob_id)
+        selected.append(candidate)
+    selected.sort(key=lambda item: (item["position_mm"][0], item["position_mm"][1], item["position_mm"][2]))
+    for index, item in enumerate(selected, start=1):
+        item["index"] = index
+    return selected

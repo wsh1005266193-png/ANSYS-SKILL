@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.3] - 2026-12-22
+
+### Added
+
+- `assemble` 子命令 / `assemble_files`：按 `--part ID=PATH` 声明顺序把多个单实体 STEP 复合为一个多实体装配 STEP（`combine_solids`，不布尔融合、输入只读、输出拒绝覆盖），回读校验输出实体数 = 声明数、各实体体积与输入一致；JSON 摘要输出每件 `solid_index`、`volume_raw`、`bbox_raw`、`face_count`、`vertex_count` 供上层 body↔role 指纹映射。新增 `tests/test_assemble.py`（3 条）。
+
 ## [0.1.2] - 2026-12-17
 
 ### Fixed

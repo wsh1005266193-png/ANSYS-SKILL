@@ -376,13 +376,13 @@ def test_direct_static_loads_resolver_still_rejects_bolts() -> None:
         build_static_loads_setup_from_case(_case(), _inventory(), element_size_mm=2.0)
 
 
-def test_pipeline_rejects_bolt_outside_static_loads_or_as_multimaterial() -> None:
+def test_pipeline_rejects_bolt_outside_static_routes_and_accepts_multimaterial() -> None:
     base = _case_payload()
     # default connection bonded_equivalent is rejected explicitly
     bonded = {"id": "B1", "position_mm": [15.0, 15.0, 10.0]}
     with pytest.raises(pipeline.UnsupportedPipelineCase, match="螺栓"):
         pipeline.classify_case(_case(bolts=[bonded]))
-    # beam bolts + two materials route is outside v1
+    # beam bolts + two materials now route to static_multimaterial (P0-2)
     materials = [
         {
             "target": "body:base",
@@ -393,10 +393,8 @@ def test_pipeline_rejects_bolt_outside_static_loads_or_as_multimaterial() -> Non
             "properties": {"youngs_modulus_Pa": 210.0e9, "poisson_ratio": 0.30, "density_kg_m3": 7850.0},
         },
     ]
-    with pytest.raises(pipeline.UnsupportedPipelineCase, match="螺栓"):
-        pipeline.classify_case(_case(materials=materials))
-    thermal_case = _case_payload()
-    # add thermal block would make classify reject with 螺栓 only after route; use model_copy to inject
+    assert pipeline.classify_case(_case(materials=materials)) == "static_multimaterial"
+    # Bolt on non-static routes (thermal/RV) is still rejected by classification.
     case = _case()
     with_thermal = case.model_copy(update={"thermal": object()})
     with pytest.raises(pipeline.UnsupportedPipelineCase, match="螺栓|thermal"):

@@ -1,0 +1,11 @@
+schema_version: "1.0"
+units: mm
+assembly_id: dz098_power_supply
+# 装配清单（门 1 装配模式）：只声明有哪些单实体子零件，不含优化决定。
+# file 相对本 YAML 所在目录解析（也可写绝对路径）；每个文件必须恰好包含 1 个实体。
+# v0.10.0 MVP 假设子零件已按配合坐标导出，不做自动摆放/变换。
+parts:
+  - id: cavity
+    file: cavity_dz098.stp
+  - id: cover
+    file: cover_dz098.stp

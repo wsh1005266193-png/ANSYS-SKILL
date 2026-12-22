@@ -26,6 +26,8 @@ before the mesh and solve, matching the verified static-structural override.
 
 from __future__ import annotations
 
+from cae_auto.engineering_data import material_xml_for_override
+
 import json
 import math
 import re
@@ -185,6 +187,50 @@ MATERIAL_LABEL = @MATERIAL_LABEL@
 MATERIAL_E_PA = @MATERIAL_E_PA@
 MATERIAL_NU = @MATERIAL_NU@
 MATERIAL_DENSITY = @MATERIAL_DENSITY@
+
+MATERIAL_XML = @MATERIAL_XML@
+
+
+def _prefer_engineering_data_material(model):
+    if not MATERIAL_ENABLED:
+        return
+    name = MATERIAL_LABEL
+    if not name:
+        return
+    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+    matches = [m for m in materials if str(m.Name) == name]
+    if len(matches) == 0:
+        xml_path = os.path.join(RD, "engineering_data_material.xml")
+        fh = open(xml_path, "wb")
+        try:
+            fh.write(unicode(MATERIAL_XML).encode("utf-8"))
+        finally:
+            fh.close()
+        model.Materials.Import(xml_path)
+        try:
+            model.Materials.RefreshMaterials()
+        except Exception:
+            pass
+        materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+        matches = [m for m in materials if str(m.Name) == name]
+    if len(matches) != 1:
+        raise Exception(
+            "cannot resolve Engineering Data named material %r (matches=%d)"
+            % (name, len(matches))
+        )
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    for body in bodies:
+        body.Material = name
+    try:
+        model.Materials.RefreshMaterials()
+    except Exception:
+        pass
+    assigned = sorted(set([str(b.Material) for b in bodies]))
+    if assigned != [name]:
+        raise Exception(
+            "Engineering Data named material assignment mismatch: %r (expected %r)"
+            % (assigned, [name])
+        )
 
 PSD_UNIT_CANDIDATES = (
     "gravity gravity Hz^-1",
@@ -682,7 +728,12 @@ def configure_results(rv):
         RES["directional_deformation_type"] = kind_of(deformation)
         RES["directional_deformation_orientation"] = actual
     if INCLUDE_EQUIVALENT_STRESS:
-        stress = solution.AddEquivalentStress()
+        if hasattr(solution, "AddEquivalentStressPSD"):
+            stress = solution.AddEquivalentStressPSD()
+        else:
+            stress = solution.AddEquivalentStress()
+        if stress is None:
+            raise Exception("Random Vibration EquivalentStressPSD result creation returned None")
         DATA["equivalent_stress"] = stress
         RES["equivalent_stress_type"] = kind_of(stress)
 
@@ -772,6 +823,7 @@ def solve_stage(tag, is_scaled):
 def main():
     global model
     model = ExtAPI.DataModel.Project.Model
+    _prefer_engineering_data_material(model)
     mlog("----- modal_random setup start -----")
     RES["schema_version"] = "1.0"
     RES["solver_transport"] = "ANSYS Workbench/Mechanical via project runner"
@@ -1089,6 +1141,7 @@ def render_modal_random_setup(
         "@MATERIAL_DENSITY@": _iron_number(
             config.material.density_kg_m3 if config.material is not None else 0.0
         ),
+        "@MATERIAL_XML@": json.dumps(material_xml_for_override(config.material)),
         "@MESH_GENERATE_BLOCK@": render_mesh_block(
             mesh_options, indent="    ", result_var="result"
         ),

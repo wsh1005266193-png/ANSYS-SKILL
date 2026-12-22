@@ -20,6 +20,7 @@ from cae_auto.ansys.modal_random import (
     PSDPoint,
 )
 from cae_auto.contract.models import CaseSpec
+from cae_auto.materials import MaterialLibraryError, resolve_structural_material
 from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
@@ -163,11 +164,11 @@ def build_modal_random_setup_from_case(
             f"{len(case.materials)} 个 materials 条目，多材料尚未在本映射验证"
         )
     material = case.materials[0]
-    if material.properties is None:
-        raise MissingRandomMaterialProperties(
-            "当前需要显式 material.properties(E/nu/rho)；"
-            "牌号库映射尚未实现，不能静默用默认钢材"
-        )
+    try:
+        resolved_material = resolve_structural_material(material)
+    except MaterialLibraryError as exc:
+        raise MissingRandomMaterialProperties(str(exc)) from exc
+    props = resolved_material.properties
 
     if len(case.supports) != 1:
         raise UnsupportedRandomVibrationScope(
@@ -229,7 +230,6 @@ def build_modal_random_setup_from_case(
             "抑制体上的固定约束尚未验证，不能静默接受"
         )
 
-    props = material.properties
     unapplied_material_fields = [
         name
         for name in (

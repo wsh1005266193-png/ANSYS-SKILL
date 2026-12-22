@@ -59,6 +59,17 @@ class CaseBundle:
     model_path: Path
 
 
+def load_yaml_strict(path: str | Path, *, label: str = "YAML") -> Any:
+    """Load a YAML file with duplicate-key rejection (shared strict reader)."""
+    source = Path(path).expanduser().resolve()
+    if not source.is_file():
+        raise FileNotFoundError(f"{label} 文件不存在: {source}")
+    try:
+        return yaml.load(source.read_text(encoding="utf-8-sig"), Loader=_UniqueKeyLoader)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{label} YAML 语法错误 ({source}): {exc}") from exc
+
+
 def parse_case_dict(data: dict[str, Any]) -> CaseSpec:
     if not isinstance(data, dict):
         raise ValueError(f"case YAML 顶层必须是 mapping，实际为 {type(data).__name__}")

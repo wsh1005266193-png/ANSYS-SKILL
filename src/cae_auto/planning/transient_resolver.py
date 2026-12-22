@@ -31,6 +31,7 @@ from cae_auto.ansys.transient_structural import (
     TransientStructuralSetup,
 )
 from cae_auto.contract.models import CaseSpec
+from cae_auto.materials import MaterialLibraryError, resolve_structural_material
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
     assert_active_bodies_not_suppressed,
@@ -253,12 +254,11 @@ def build_transient_structural_setup_from_case(
             f"{len(case.materials)} 个 materials 条目，多材料尚未在本映射验证"
         )
     material = case.materials[0]
-    if material.properties is None:
-        raise MissingTransientMaterialProperties(
-            "当前需要显式 material.properties(E/nu/rho)；"
-            "牌号库映射尚未实现，不能静默用默认钢材"
-        )
-    props = material.properties
+    try:
+        resolved_material = resolve_structural_material(material)
+    except MaterialLibraryError as exc:
+        raise MissingTransientMaterialProperties(str(exc)) from exc
+    props = resolved_material.properties
     unapplied_material_fields = [
         name
         for name in (

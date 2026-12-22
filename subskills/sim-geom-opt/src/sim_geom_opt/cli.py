@@ -11,7 +11,7 @@ import tempfile
 
 from . import __version__
 from .geometry import suppress_native_stdout
-from .optimizer import inspect_file, optimize_file
+from .optimizer import assemble_files, inspect_file, optimize_file
 
 try:  # OCP 仅在子技能依赖环境可用；缺失时不影响纯参数/路径校验测试
     from OCP.Standard import Standard_Failure as _OCC_STANDARD_FAILURE
@@ -83,7 +83,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="structural | thermal-steady | thermal-transient | icepak；不填时采用配置文件 mode 或 structural",
     )
     p_opt.add_argument("--config", default=None, help="YAML 配置（规则、阈值、protected_regions）")
+
+    p_asm = sub.add_parser(
+        "assemble",
+        help="按声明顺序把多个单实体 STEP 复合为一个多实体装配 STEP（不融合、不改输入）",
+    )
+    p_asm.add_argument("--output", required=True, help="输出装配 STEP/STP 路径")
+    p_asm.add_argument(
+        "--part",
+        action="append",
+        required=True,
+        metavar="ID=PATH",
+        help="子零件声明，可重复：如 --part cavity=cavity.step --part cover=cover.step",
+    )
     return parser
+
+
+def _parse_part_args(items: list[str]) -> list[tuple[str, str]]:
+    parts: list[tuple[str, str]] = []
+    for item in items:
+        if "=" not in item:
+            raise ValueError(f"--part 必须为 ID=PATH 格式: {item!r}")
+        label, path = item.split("=", 1)
+        label = label.strip()
+        path = path.strip()
+        if not label or not path:
+            raise ValueError(f"--part 的 ID/PATH 不能为空: {item!r}")
+        parts.append((label, path))
+    return parts
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -113,6 +140,12 @@ def main(argv: list[str] | None = None) -> int:
                     config_path=args.config,
                     mode=args.mode,
                 )
+            print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "assemble":
+            parts = _parse_part_args(args.part)
+            with suppress_native_stdout():
+                result = assemble_files(parts, args.output)
             print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
             return 0
     except (ValueError, OSError, _OCC_STANDARD_FAILURE) as exc:

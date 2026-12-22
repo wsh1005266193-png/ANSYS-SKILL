@@ -43,6 +43,44 @@ def _iron_string(value: str | Path) -> str:
     return json.dumps(text)
 
 
+UNIT_SYNC_MARKER = "CAE-AUTO unit-system sync"
+TARGET_UNIT_SYSTEM = "StandardNMM"  # mm, kg, N, s, mV, mA (user-preferred mm/kg/s UMS)
+
+
+def render_unit_sync_script(round_dir: str | Path) -> str:
+    """Return the Mechanical script that synchronizes the project unit system.
+
+    v252 exposes ``ExtAPI.DataModel.Project.UnitSystem`` as a
+    ``UserUnitSystemType`` enum; plain string assignment raises TypeError, so the
+    enum member ``UserUnitSystemType.StandardNMM`` must be used.  The readback is
+    written to ``<round_dir>/unit_system.txt`` for the journal/pipeline evidence.
+    """
+    path = Path(round_dir).resolve()
+    if not str(path).isascii():
+        raise ValueError(f"unit sync 路径必须为 ASCII: {path}")
+    script = '''"""CAE-AUTO unit-system sync (IronPython 2.7)."""
+import os
+
+ROUND_DIR = r"@ROUND_DIR@"
+OUT_PATH = os.path.join(ROUND_DIR, "unit_system.txt")
+try:
+    proj = ExtAPI.DataModel.Project
+    before = unicode(proj.UnitSystem)
+    if before != "StandardNMM":
+        proj.UnitSystem = UserUnitSystemType.StandardNMM
+    after = unicode(proj.UnitSystem)
+    text = "requested=StandardNMM\\nbefore=" + before + "\\nafter=" + after + "\\n"
+except Exception as exc:
+    text = "requested=StandardNMM\\nerror=" + repr(exc) + "\\n"
+fh = open(OUT_PATH, "wb")
+try:
+    fh.write(text.encode("utf-8"))
+finally:
+    fh.close()
+'''
+    return script.replace("@ROUND_DIR@", str(path))
+
+
 def render_workbench_journal(
     round_dir: Path,
     *,
@@ -147,6 +185,16 @@ def main():
     model = target.GetContainer(ComponentName="Model")
     if model is None:
         raise RuntimeError("target model container is None")
+
+    unit_code = read_text(os.path.join(ROUND_DIR, "unit_sync.py"))
+    model.SendCommand(Language="Python", Command=unit_code)
+    unit_path = os.path.join(ROUND_DIR, "unit_system.txt")
+    if not wait_for(unit_path, 30):
+        raise RuntimeError("unit system sync did not finish within 30s")
+    unit_text = read_text(unit_path)
+    log("[OK] unit_system " + unit_text.replace("\\n", " | "))
+    if "after=StandardNMM" not in unit_text:
+        raise RuntimeError("unit system sync failed: " + unit_text)
 
     setup_path = os.path.join(ROUND_DIR, SETUP_NAME)
     setup_code = read_text(setup_path)
@@ -255,6 +303,7 @@ def run_workbench_mechanical_batch(
             .replace("@GEOM_FILE@", str(staged_geometry).replace("\\", "\\\\"))
         )
 
+    (run_dir / "unit_sync.py").write_text(render_unit_sync_script(run_dir), encoding="ascii", newline="\n")
     (run_dir / "mech_setup.py").write_text(_substitute_tokens(mech_setup_script), encoding="ascii", newline="\n")
     if mech_readback_script is not None:
         (run_dir / "mech_readback.py").write_text(

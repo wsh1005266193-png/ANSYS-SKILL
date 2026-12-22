@@ -53,6 +53,11 @@ from cae_auto.ansys.thermal_static_chain import (
     UnifiedMaterialOverride,
 )
 from cae_auto.contract.models import CaseSpec
+from cae_auto.materials import (
+    MaterialLibraryError,
+    material_library_has_grade,
+    resolve_structural_material,
+)
 from cae_auto.planning.static_loads_resolver import build_static_loads_setup_from_case
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
@@ -277,6 +282,23 @@ def build_thermal_static_chain_setup_from_case(
 
     material = case.materials[0]
     props = material.properties
+    material_origin = "explicit"
+    if props is None and material_library_has_grade(material.grade):
+        try:
+            resolved_material = resolve_structural_material(
+                material,
+                applied_fields=(
+                    "youngs_modulus_Pa",
+                    "poisson_ratio",
+                    "density_kg_m3",
+                    "thermal_conductivity_W_mK",
+                    "specific_heat_J_kgK",
+                ),
+            )
+        except MaterialLibraryError as exc:
+            raise UnsupportedThermalChainScope(str(exc)) from exc
+        props = resolved_material.properties
+        material_origin = "library"
     unified: UnifiedMaterialOverride | None = None
     if props is None:
         if not allow_model_default_material:
@@ -301,8 +323,13 @@ def build_thermal_static_chain_setup_from_case(
             if getattr(props, name) is None
         ]
         if missing_kcp:
+            prefix = (
+                f"材质库条目 {material.grade!r} 缺少统一材料卡所需的 k/cp: "
+                if material_origin == "library"
+                else "统一材料卡需要同时给出 E/nu/rho + k/cp；缺少 "
+            )
             raise UnsupportedThermalChainScope(
-                "统一材料卡需要同时给出 E/nu/rho + k/cp；缺少 " + ", ".join(missing_kcp) + "；"
+                prefix + ", ".join(missing_kcp) + "；"
                 "缺 k/cp 不允许回退到模型默认材料（也不能与 allow_model_default_material 混用）"
             )
         try:
@@ -427,13 +454,23 @@ def build_thermal_static_chain_setup_from_case(
 
     thermal_source_kind = "body" if setup.body_heat_power_W is not None else "face"
     if unified is not None:
-        material_assumption = (
-            "材料：统一单材料卡在原唯一共享 Engineering Data 材料上原地覆盖 E/ν/ρ/k/cp："
-            f"E={unified.youngs_modulus_Pa:.12g} Pa, ν={unified.poisson_ratio:.12g}, "
-            f"ρ={unified.density_kg_m3:.12g} kg/m³, k={unified.thermal_conductivity_W_mK:.12g} W/(m·K), "
-            f"cp={unified.specific_heat_J_kgK:.12g} J/(kg·K)；grade={material.grade!r} 仅作标签。"
-            "热膨胀系数 α 不在契约属性中，保持导入模型默认值并在回读中记录；热结构与热分析共用同一材料卡。"
-        )
+        if material_origin == "library":
+            material_assumption = (
+                f"材料：由材质库 grade={material.grade!r} 解析统一单材料卡并在原唯一共享 Engineering Data 材料上"
+                "原地覆盖 E/ν/ρ/k/cp："
+                f"E={unified.youngs_modulus_Pa:.12g} Pa, ν={unified.poisson_ratio:.12g}, "
+                f"ρ={unified.density_kg_m3:.12g} kg/m³, k={unified.thermal_conductivity_W_mK:.12g} W/(m·K), "
+                f"cp={unified.specific_heat_J_kgK:.12g} J/(kg·K)；来源 config/material_library.yaml。"
+                "热膨胀系数 α 不在契约属性中，保持导入模型默认值并在回读中记录；热结构与热分析共用同一材料卡。"
+            )
+        else:
+            material_assumption = (
+                "材料：统一单材料卡在原唯一共享 Engineering Data 材料上原地覆盖 E/ν/ρ/k/cp："
+                f"E={unified.youngs_modulus_Pa:.12g} Pa, ν={unified.poisson_ratio:.12g}, "
+                f"ρ={unified.density_kg_m3:.12g} kg/m³, k={unified.thermal_conductivity_W_mK:.12g} W/(m·K), "
+                f"cp={unified.specific_heat_J_kgK:.12g} J/(kg·K)；grade={material.grade!r} 仅作标签。"
+                "热膨胀系数 α 不在契约属性中，保持导入模型默认值并在回读中记录；热结构与热分析共用同一材料卡。"
+            )
     else:
         material_assumption = (
             "材料：模型默认材料未修改（E/ν/ρ/k/cp/α 均以真实求解回读为准），"

@@ -12,8 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from cae_auto import __version__, pipeline
+from cae_auto.assembly_input import load_assembly_file, load_decisions_file
 from cae_auto.geometry_optimization import (
     OPTIMIZER_MODES,
+    assemble_geometry_parts,
+    inspect_geometry_file,
     optimize_geometry_file,
 )
 from cae_auto.study import (
@@ -31,6 +34,7 @@ from cae_auto.study import (
 _DECISIONS = ("skip", "optimize")
 _DEFAULT_OPTIMIZER_MODE = "structural"
 _INVENTORY_RUN_ID = "inv01"
+_ASSEMBLY_BODY_VOLUME_REL_TOL = 2.0e-3
 
 
 def start_case(
@@ -238,5 +242,469 @@ def start_case(
         "inventory": str(inventory_path),
         "inventory_model_sha256": inventory_model_sha256,
         "case": str(case_path),
+        "study": study,
+    }
+
+
+def _relative_to_study(study_dir: Path, path: Path) -> str:
+    return path.resolve().relative_to(study_dir.resolve()).as_posix()
+
+
+def _copy_verified(source: Path, target: Path) -> str:
+    source_sha = sha256_file(source)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    copied_sha = sha256_file(target)
+    if copied_sha != source_sha:
+        raise RuntimeError(
+            f"文件副本 SHA-256 不一致: source={source_sha} copy={copied_sha} ({target})"
+        )
+    return source_sha
+
+
+def _validate_part_single_solid(part_id: str, path: Path, *, timeout_s: int) -> None:
+    payload = inspect_geometry_file(path, timeout_s=timeout_s)
+    solids = payload["counts"]["solids"]
+    if solids != 1:
+        raise ValueError(
+            f"子零件 {part_id!r} 必须恰好包含 1 个实体，实际 {solids} 个: {path}"
+        )
+
+
+def _map_body_roles(
+    inventory_data: dict[str, Any], assembly_parts: list[dict[str, Any]]
+) -> dict[str, str]:
+    """用体积 + 面数 + 顶点数把盘点实体绑定回装配清单中的子零件 role（不猜）。"""
+    bodies = inventory_data.get("bodies")
+    if not isinstance(bodies, list) or not bodies:
+        raise RuntimeError("inventory.bodies 缺失或为空，无法映射 body→role")
+    if len(bodies) != len(assembly_parts):
+        raise RuntimeError(
+            f"盘点实体数 {len(bodies)} 与装配子零件数 {len(assembly_parts)} 不一致，无法映射"
+        )
+
+    def body_sig(body: dict[str, Any]) -> dict[str, Any] | None:
+        volume = body.get("volume_raw")
+        face_count = body.get("face_count")
+        vertex_count = body.get("vertex_count")
+        index = body.get("index")
+        if (
+            isinstance(volume, bool)
+            or not isinstance(volume, (int, float))
+            or not isinstance(index, int)
+            or isinstance(index, bool)
+            or isinstance(face_count, bool)
+            or not isinstance(face_count, int)
+            or isinstance(vertex_count, bool)
+            or not isinstance(vertex_count, int)
+        ):
+            return None
+        return {
+            "index": index,
+            "volume": float(volume),
+            "face_count": face_count,
+            "vertex_count": vertex_count,
+        }
+
+    body_sigs = [body_sig(body) for body in bodies if isinstance(body, dict)]
+    if len(body_sigs) != len(bodies) or any(sig is None for sig in body_sigs):
+        raise RuntimeError(
+            "inventory 中存在缺少 volume_raw/face_count/vertex_count 的实体，无法做指纹匹配"
+        )
+    typed_body_sigs = [sig for sig in body_sigs if sig is not None]
+
+    matches: dict[str, dict[str, Any]] = {}
+    for part in assembly_parts:
+        part_id = str(part["id"])
+        part_volume = float(part["volume_raw"])
+        part_faces = int(part["face_count"])
+        part_vertices = int(part["vertex_count"])
+        candidates = [
+            sig
+            for sig in typed_body_sigs
+            if sig["face_count"] == part_faces
+            and sig["vertex_count"] == part_vertices
+            and abs(sig["volume"] - part_volume)
+            <= max(1e-9, _ASSEMBLY_BODY_VOLUME_REL_TOL * max(abs(part_volume), 1e-12))
+        ]
+        if len(candidates) != 1:
+            raise RuntimeError(
+                f"子零件 {part_id!r} 无法唯一匹配盘点实体：候选数 {len(candidates)}；"
+                f"子零件指纹(volume={part_volume}, faces={part_faces}, vertices={part_vertices})；"
+                "盘点实体指纹="
+                + str(
+                    [
+                        {
+                            "index": sig["index"],
+                            "volume": sig["volume"],
+                            "face_count": sig["face_count"],
+                            "vertex_count": sig["vertex_count"],
+                        }
+                        for sig in typed_body_sigs
+                    ]
+                )
+            )
+        matches[part_id] = candidates[0]
+
+    assigned_bodies = [match["index"] for match in matches.values()]
+    if len(set(assigned_bodies)) != len(assigned_bodies):
+        raise RuntimeError(
+            "多个子零件匹配到同一个盘点实体，body→role 映射存在歧义: "
+            + str({pid: match["index"] for pid, match in matches.items()})
+        )
+    body_roles = {
+        str(match["index"]): part_id for part_id, match in matches.items()
+    }
+    return {key: body_roles[key] for key in sorted(body_roles, key=int)}
+
+
+def _assembly_case_text(study_id: str, final_name: str, body_roles: dict[str, str]) -> str:
+    lines = [
+        'schema_version: "1.0"',
+        f'case_id: "{study_id}"',
+        'title: ""',
+        "model:",
+        f"  file: ../01_geometry/{final_name}",
+        "  units: mm",
+        "mesh:",
+        "  decision: ask",
+        "# 待补全（用 02_inventory/observed_inventory.json 里的 face id）：",
+        "# materials: [...]",
+        "# loads: [...]",
+        "# supports: [...]",
+        "selection_rules:",
+    ]
+    by_role = sorted(body_roles.items(), key=lambda item: int(item[0]))
+    for body_index, role in by_role:
+        lines.append(f'  "body:{role}":')
+        lines.append("    mode: body_ids")
+        lines.append(f"    ids: [{body_index}]")
+    return "\n".join(lines) + "\n"
+
+
+def start_case_assembly(
+    assembly_path: str | Path,
+    *,
+    decisions_path: str | Path,
+    study_id: str,
+    study_root: str | Path = DEFAULT_STUDY_ROOT,
+    timeout_s: int = 300,
+) -> dict[str, Any]:
+    """门 1 装配模式：逐件优化 → 装配 → 盘点 → body↔role 绑定 → 骨架 case。"""
+    validate_study_id(study_id)
+    if isinstance(timeout_s, bool) or not isinstance(timeout_s, int) or timeout_s <= 0:
+        raise ValueError(f"timeout_s 必须为正整数，收到 {timeout_s!r}")
+
+    assembly = load_assembly_file(assembly_path)
+    decisions = load_decisions_file(decisions_path, assembly)
+    decision_by_part = {item.part_id: item for item in decisions.parts}
+    for part in assembly.parts:
+        _validate_part_single_solid(part.id, part.file, timeout_s=timeout_s)
+
+    target_study_dir = study_dir_for(study_root, study_id)
+    if target_study_dir.exists():
+        raise FileExistsError(f"study 目录已存在，拒绝复用: {target_study_dir}")
+
+    study_dir = create_study_dir(study_root, study_id)
+    try:
+        created_at = utc_now()
+        geometry_dir = study_dir / "01_geometry"
+
+        manifest_copy = geometry_dir / "assembly.yaml"
+        manifest_sha = _copy_verified(assembly.manifest_path, manifest_copy)
+        decisions_copy = geometry_dir / "gate1_decisions.yaml"
+        decisions_sha = _copy_verified(decisions.path, decisions_copy)
+
+        parts_root = geometry_dir / "parts"
+        parts_root.mkdir(parents=True, exist_ok=True)
+        geom_configs_dir = geometry_dir / "geom"
+
+        part_records: list[dict[str, Any]] = []
+        asm_inputs: list[tuple[str, Path]] = []
+        optimization_payloads: dict[str, Any] = {}
+        warnings: list[str] = []
+
+        for part in assembly.parts:
+            decision = decision_by_part[part.id]
+            part_dir = parts_root / part.id
+            part_dir.mkdir(parents=True, exist_ok=True)
+            source_suffix = part.file.suffix or ".stp"
+            source_copy = part_dir / f"source{source_suffix}"
+            source_sha = _copy_verified(part.file, source_copy)
+
+            config_study_rel: str | None = None
+            config_source_path: str | None = None
+            if decision.config_path is not None:
+                geom_configs_dir.mkdir(parents=True, exist_ok=True)
+                config_copy = geom_configs_dir / f"{part.id}.yaml"
+                _copy_verified(decision.config_path, config_copy)
+                config_study_rel = _relative_to_study(study_dir, config_copy)
+                config_source_path = str(decision.config_path)
+
+            record: dict[str, Any] = {
+                "id": part.id,
+                "source": {"path": str(part.file), "sha256": source_sha},
+                "decision": decision.choice,
+                "mode": decision.mode,
+                "config": (
+                    {
+                        "path": config_study_rel,
+                        "source_path": config_source_path,
+                    }
+                    if config_study_rel is not None
+                    else None
+                ),
+                "request": decision.request,
+                "optimized": decision.choice != "skip",
+                "output": None,
+                "optimization_result": None,
+            }
+
+            if decision.choice == "skip":
+                final_part_path = source_copy
+                optimization_payloads[part.id] = {
+                    "status": "skipped",
+                    "decision": "skip",
+                }
+            else:
+                assert decision.mode is not None
+                optimized_path = part_dir / "optimized.step"
+                outcome = optimize_geometry_file(
+                    source_copy,
+                    optimized_path,
+                    mode=decision.mode,
+                    config_path=(
+                        (study_dir / config_study_rel)
+                        if config_study_rel is not None
+                        else None
+                    ),
+                    timeout_s=timeout_s,
+                )
+                to_dict = getattr(outcome, "to_dict", None)
+                optimization_payload = to_dict() if callable(to_dict) else None
+                if not isinstance(optimization_payload, dict):
+                    raise RuntimeError("几何优化返回结果缺少 dict 形式的 to_dict()")
+                outcome_status = getattr(outcome, "status", None)
+                if outcome_status is None:
+                    outcome_status = optimization_payload.get("status")
+                payload_status = optimization_payload.get("status")
+                if outcome_status != "succeeded" or payload_status not in (None, "succeeded"):
+                    raise RuntimeError(
+                        f"子零件 {part.id!r} 几何优化未成功: status={outcome_status!r}, "
+                        f"payload.status={payload_status!r}"
+                    )
+                if not optimized_path.is_file() or optimized_path.stat().st_size <= 0:
+                    raise RuntimeError(
+                        f"子零件 {part.id!r} 优化报告成功但输出模型不存在或为空: {optimized_path}"
+                    )
+                counts_after = optimization_payload.get("counts_after")
+                if isinstance(counts_after, dict) and counts_after.get("solids") != 1:
+                    raise RuntimeError(
+                        f"子零件 {part.id!r} 优化后实体数应为 1，实际 {counts_after.get('solids')!r}"
+                    )
+                result_path = part_dir / "optimization_result.json"
+                write_json_atomic(result_path, optimization_payload)
+                record["optimization_result"] = {
+                    "path": _relative_to_study(study_dir, result_path),
+                    "sha256": sha256_file(result_path),
+                }
+                optimization_payloads[part.id] = optimization_payload
+                part_warnings = optimization_payload.get("warnings")
+                if isinstance(part_warnings, list):
+                    warnings.extend(
+                        f"{part.id}: {w}" for w in part_warnings if isinstance(w, str)
+                    )
+                final_part_path = optimized_path
+
+            record["output"] = {
+                "path": _relative_to_study(study_dir, final_part_path),
+                "sha256": sha256_file(final_part_path),
+            }
+            part_records.append(record)
+            asm_inputs.append((part.id, final_part_path))
+
+        final_path = geometry_dir / "final.step"
+        asm_payload = assemble_geometry_parts(
+            asm_inputs, final_path, timeout_s=timeout_s
+        )
+        final_sha256 = sha256_file(final_path)
+        asm_parts = asm_payload["parts"]
+
+        # 把装配签名回填进每件记录
+        asm_part_by_id = {str(item["id"]): item for item in asm_parts}
+        for record in part_records:
+            signature = asm_part_by_id[record["id"]]
+            record["signature"] = {
+                "solid_index": signature["solid_index"],
+                "volume_raw": signature["volume_raw"],
+                "bbox_raw": signature["bbox_raw"],
+                "face_count": signature["face_count"],
+                "vertex_count": signature["vertex_count"],
+            }
+
+        # 5. 对最终装配体做一次真机盘点
+        inventory_dir = study_dir / "02_inventory"
+        inventory_path = inventory_dir / "observed_inventory.json"
+        pipeline.run_inventory_for_model(
+            final_path,
+            case_id=study_id,
+            run_id=_INVENTORY_RUN_ID,
+            output_path=inventory_path,
+            run_root=inventory_dir,
+        )
+        if not inventory_path.is_file():
+            raise RuntimeError(f"盘点未生成 inventory 文件: {inventory_path}")
+        try:
+            inventory_data = json.loads(inventory_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise RuntimeError(
+                f"inventory JSON 无法解析: {inventory_path}: {exc}"
+            ) from exc
+        if not isinstance(inventory_data, dict):
+            raise RuntimeError(f"inventory JSON 顶层必须是对象: {inventory_path}")
+        inventory_model_sha256 = inventory_data.get("model_sha256")
+        if (
+            not isinstance(inventory_model_sha256, str)
+            or inventory_model_sha256.strip().lower() != final_sha256
+        ):
+            raise RuntimeError(
+                "inventory.model_sha256 与最终模型 SHA-256 不一致: "
+                f"{inventory_model_sha256!r} != {final_sha256!r}"
+            )
+        inventory_model_sha256 = inventory_model_sha256.strip().lower()
+        body_roles = _map_body_roles(inventory_data, asm_parts)
+        inventory_sha256 = sha256_file(inventory_path)
+
+        # 6. 装配清单/摘要产物
+        assembly_manifest = {
+            "schema_version": "1.0",
+            "assembly_id": assembly.spec.assembly_id,
+            "operation": "compound",
+            "units": assembly.spec.units,
+            "manifests": {
+                "assembly": {
+                    "path": _relative_to_study(study_dir, manifest_copy),
+                    "sha256": manifest_sha,
+                },
+                "decisions": {
+                    "path": _relative_to_study(study_dir, decisions_copy),
+                    "sha256": decisions_sha,
+                },
+            },
+            "parts": part_records,
+            "final": {
+                "path": _relative_to_study(study_dir, final_path),
+                "sha256": final_sha256,
+            },
+        }
+        assembly_manifest_path = geometry_dir / "assembly_manifest.json"
+        write_json_atomic(assembly_manifest_path, assembly_manifest)
+        assembly_manifest_sha = sha256_file(assembly_manifest_path)
+
+        optimization_summary = {
+            "schema_version": "1.0",
+            "assembly_id": assembly.spec.assembly_id,
+            "parts": optimization_payloads,
+            "warnings": warnings,
+            "assembly": {
+                "solid_count": asm_payload["solid_count"],
+                "parts": asm_parts,
+            },
+        }
+        write_json_atomic(geometry_dir / "optimization_summary.json", optimization_summary)
+
+        # 7. 骨架 case.yaml（预填 body:<role> 选择规则）
+        case_path = study_dir / "03_case" / "case.yaml"
+        case_path.write_text(
+            _assembly_case_text(study_id, final_path.name, body_roles),
+            encoding="utf-8",
+            newline="\n",
+        )
+        case_sha256 = sha256_file(case_path)
+
+        # 8. study.json
+        study: dict[str, Any] = {
+            "schema_version": STUDY_SCHEMA_VERSION,
+            "study_id": study_id,
+            "created_at": created_at,
+            "updated_at": created_at,
+            "tool_version": __version__,
+            "model": {
+                "kind": "assembly",
+                "assembly": {
+                    "assembly_id": assembly.spec.assembly_id,
+                    "operation": "compound",
+                    "manifest": {
+                        "path": _relative_to_study(study_dir, manifest_copy),
+                        "sha256": manifest_sha,
+                    },
+                    "decisions": {
+                        "path": _relative_to_study(study_dir, decisions_copy),
+                        "sha256": decisions_sha,
+                    },
+                    "assembly_manifest": {
+                        "path": _relative_to_study(study_dir, assembly_manifest_path),
+                        "sha256": assembly_manifest_sha,
+                    },
+                },
+                "parts": part_records,
+                "final": {
+                    "path": _relative_to_study(study_dir, final_path),
+                    "sha256": final_sha256,
+                },
+                "optimized": any(record["optimized"] for record in part_records),
+            },
+            "geometry_gate": {
+                "decision": "per_part",
+                "mode": None,
+                "config": None,
+                "executed_at": utc_now(),
+                "per_part": {
+                    record["id"]: {
+                        "choice": record["decision"],
+                        "mode": record["mode"],
+                        "config": record["config"]["path"] if record["config"] else None,
+                        "request": record["request"],
+                    }
+                    for record in part_records
+                },
+            },
+            "inventory": {
+                "path": _relative_to_study(study_dir, inventory_path),
+                "sha256": inventory_sha256,
+                "model_sha256": inventory_model_sha256,
+                "body_roles": body_roles,
+            },
+            "case": {
+                "path": _relative_to_study(study_dir, case_path),
+                "sha256": case_sha256,
+            },
+            "mesh_gate": {"decision": "ask"},
+            "runs": [],
+        }
+        save_study(study_dir, study)
+    except BaseException:
+        shutil.rmtree(study_dir, ignore_errors=True)
+        raise
+
+    return {
+        "status": "succeeded",
+        "study_id": study_id,
+        "study_dir": str(study_dir),
+        "decision": "per_part",
+        "final_model": str(final_path),
+        "final_model_sha256": final_sha256,
+        "inventory": str(inventory_path),
+        "inventory_model_sha256": inventory_model_sha256,
+        "case": str(case_path),
+        "body_roles": body_roles,
+        "part_decisions": {
+            record["id"]: {
+                "choice": record["decision"],
+                "mode": record["mode"],
+                "config": record["config"]["path"] if record["config"] else None,
+            }
+            for record in part_records
+        },
         "study": study,
     }

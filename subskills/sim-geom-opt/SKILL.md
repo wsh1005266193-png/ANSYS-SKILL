@@ -25,6 +25,10 @@ $py = "$PWD\.venv\Scripts\python.exe"
 # 优化
 & $py -X utf8 -m sim_geom_opt optimize <model.step> `
   --mode structural --config <config.yaml> --output <optimized.step>
+
+# 装配（v0.1.3）：多个单实体 STEP 按顺序复合为一个多实体装配 STEP（不融合、不改输入）
+& $py -X utf8 -m sim_geom_opt assemble --output <assembly.step> `
+  --part cavity=<cavity.step> --part cover=<cover.step>
 ```
 
 或在 `ANSYS-SKILL` 根目录（v0.4.1+，注意用根 `.venv` 并先设置根 `PYTHONPATH`）：

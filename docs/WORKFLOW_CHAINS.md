@@ -46,8 +46,8 @@ workflow:
 - `id`：字母开头，字母/数字/下划线/连字符，最长 32，链内唯一。
 - `kind`：契约 `WorkflowStep.kind`（`contract/models.py`）允许 9 种：`static_structural`、`steady_thermal`、`modal`、`random_vibration`、`response_spectrum_srs`、`harmonic_response`、`transient_structural`、`fatigue`、`topology_optimization`。是否可路由取决于 `workflow` kinds 是否在上表/规划白名单中；未列出的组合由 `plan` 显式拒绝。
 - `depends_on`：仅接受严格线性依赖（每步必须且只能依赖紧邻前一步，首步无依赖）。并行分支/跳过中间步骤会由 `plan` 显式拒绝。
-- 顶层输入必须与链完全匹配：**未编排**的顶层物理段会被拒绝，**已编排步骤缺少**对应顶层输入同样会被拒绝（例如 `modal`/`steady_thermal` 步骤分别需要顶层分析块/`thermal`）；`bolts`、`requested_metrics`、`coupling` 在全部 workflow 模式下显式拒绝（`bolts` 的简化梁连接只走单材料 `static_loads`，见 `docs/BOLT_CONNECTIONS.md`）（热-结构用 `steady_thermal → static_structural` 步骤表达，不再用 `coupling`）。
-- 基线段 `static_structural` 需要 `loads`（仅 force/pressure，pressure 必须为正）或 `gravity` 至少一项；`moment` 拒绝；多材料/材料未给显式 `properties`（E/ν/ρ）拒绝。
+- 顶层输入必须与链完全匹配：**未编排**的顶层物理段会被拒绝，**已编排步骤缺少**对应顶层输入同样会被拒绝（例如 `modal`/`steady_thermal` 步骤分别需要顶层分析块/`thermal`）；`requested_metrics`、`coupling` 在全部 workflow 模式下显式拒绝；**v0.13.0** 起 `bolts` 仅在 `static_structural → modal → random_vibration` 链开放，其它链仍拒绝（见 `docs/BOLT_CONNECTIONS.md`）（热-结构用 `steady_thermal → static_structural` 步骤表达，不再用 `coupling`）。
+- 基线段 `static_structural` 需要 `loads`（仅 force/pressure，pressure 必须为正）或 `gravity` 至少一项；`moment` 拒绝；材料需显式 `properties`（E/ν/ρ）或可由 `config/material_library.yaml` 的 grade 解析；**v0.13.0** 起 `static_structural → modal → random_vibration` 链支持多材料（≥2 条，逐 body MatML 赋材）与多活动体，其它链仍单材料。
 - 新的单组契约字段（`harmonic_response`、`transient_structural`、`fatigue`、`topology_optimization`）仍是严格模型，未知字段/重复键报错；每个字段的取值约束由契约校验，scope 约束由对应 resolver 校验。
 
 ### 2.1 输入模板索引
@@ -82,16 +82,17 @@ workflow:
 - 结果与证据：`results.json` 含 `static_total_deformation_maximum`、`static_equivalent_stress_maximum`、`static_reaction_total`、`baseline_rv_*`、`scaled_rv_*`、三分析状态；求解日志存为 `solve_out_static.txt`、`solve_out_modal.txt`、`solve_out_rv_scaled.txt`、`solve_out_rv_baseline.txt`；`run_manifest.json` 由现有 RunManifest 链路校验。
 - v0.6.1 起：`run_case` 强制 `readback_status=="OK"`、状态 `Solved`、数值指标有限且完成单位换算；setup 模板在 `GenerateMesh` 后回读 `UseAdaptiveSizing=False` 与实际 `ElementSize`（mm 比对，不一致即 FAIL），并记录 `mesh_element_size_requested_mm` / `mesh_element_size_readback` / `mesh_use_adaptive_sizing_readback`。inventory 必须带匹配的 `model_sha256`（缺失需 `--allow-unverified-inventory`，不匹配始终拒绝）；case/inventory 在求解前冻结字节并据此写快照/哈希。
 
-## 4. 基线链范围/假设（仅适用于 #2 `static_structural → modal → random_vibration`；v0.7.0 新链见 §6）
+## 4. 基线链范围/假设（仅适用于 #2 `static_structural → modal → random_vibration`；v0.13.0 已扩多材料/多体/螺栓；v0.7.0 新链见 §6）
 
-- 单材料、单活动体、单个 fixed support 条目、显式 E/ν/ρ（`material.properties`）。
-- 仅 force / pressure / gravity 静态载荷；不接 moment、bolts、thermal、shock、requested_metrics。
+- **v0.13.0 更新**：支持 ≥2 材料（MatML 逐 body 赋材，显式或 grade 材质库解析）、多个活动体、简化梁 `bolts`（`reference_body`/`mobile_body` 角色选择器；自动找孔/手工 face id、接触抑制、默认 304 不锈钢）；静态段载荷+固定、Modal 预应力、RV 基础 PSD 共用同一 Model 与材料/螺栓。单材料/单活动体旧路径保持。
+- 单材料旧范围（v0.6.1 基线）：单活动体、单个 fixed support 条目、显式 E/ν/ρ（`material.properties`）。
+- 仅 force / pressure / gravity 静态载荷；不接 moment、thermal、shock、requested_metrics。
 - 模态阶数默认 6（`maximum_modes=6`，当前 `run-case` 不暴露覆写参数）。
 - 随机振动阻尼沿用模板默认 **1%**（以求解日志和结果 assumptions 为准；`config/defaults.yaml` 已改为与实现一致的参考表，且不被 pipeline 加载）。
 - 网格默认 `--element-size-mm 2.0`，可经 `run-case --element-size-mm` 修改；v0.6.1 起显式关闭自适应尺寸并回读实际值，请求与实际不一致即 setup FAIL。
 - 线性随机振动、基础激励、正 X/Y/Z 方向；PSD 幅值必须严格为正。
 - 模态频率可从 `solve_out_modal.txt` 用 `cae_auto.ansys.modal_random.extract_modal_frequencies` 解析。
-- 多体装配件当前不做接触/绑定自动建模：若腔体+盖板是两个独立 body，需先由 CAD 合并或保证默认接触可用（尚未针对多活动体验证）。
+- v0.13.0 起多体装配件可用简化梁 `bolts` 连接（自动抑制两零件间自动 ContactRegion，不做螺纹/摩擦/预紧非线性）；不用螺栓的多体默认接触行为仍未做专门验证。v0.13.0 真机证据：`G:\AI\04_tests\dz098_prestressed_rv_20261222\runs\dz098_prestressed_rv\r02`（双材料 5052-H34/6061-T651 + 20×M2.5 梁螺栓 + −Z 1g → 预应力模态 → Z 向 PSD，三分析 Solved、readback OK）。
 
 ## 5. 缺省条件拟定（agent 侧流程）
 

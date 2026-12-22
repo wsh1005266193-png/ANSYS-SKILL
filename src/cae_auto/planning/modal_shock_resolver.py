@@ -9,6 +9,11 @@ from typing import Any
 from cae_auto.ansys.modal_shock import ModalShockSetup, SRSPoint
 from cae_auto.ansys.mechanical_static import SingleMaterialOverride
 from cae_auto.contract.models import CaseSpec, ShockSrsSpec
+from cae_auto.materials import (
+    MaterialLibraryError,
+    material_library_has_grade,
+    resolve_structural_material,
+)
 from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     MissingSelectionRule,
@@ -81,8 +86,14 @@ def build_modal_shock_setup_from_case(
         raise UnsupportedModalShockScope("当前 SRS 原型只支持一个 materials 条目")
     material = case.materials[0]
     material_override: SingleMaterialOverride | None = None
-    if material.properties is not None:
-        props = material.properties
+    resolved_material = None
+    if material.properties is not None or material_library_has_grade(material.grade):
+        try:
+            resolved_material = resolve_structural_material(material)
+        except MaterialLibraryError as exc:
+            raise UnsupportedModalShockScope(str(exc)) from exc
+    if resolved_material is not None:
+        props = resolved_material.properties
         unapplied = [
             name
             for name in (

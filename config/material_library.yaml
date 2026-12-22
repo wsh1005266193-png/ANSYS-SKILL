@@ -1,0 +1,39 @@
+# 材质牌号库（v0.11.0 / P0-1 统一材质层；v0.12.0 起同步生成 materials/engineering_data/ANSYS-SKILL-Materials.xml）
+# 新增牌号请用 `python -m cae_auto.cli material-library add ...`（写入本文件并重建 Engineering Data XML）
+# case.yaml 的 materials[].properties 省略时，按 grade（含 aliases）在这里查找物性。
+# 显式 properties 永远优先于本文件（且不受本文件影响）。
+# 单位：Pa / kg/m3 / W/(m*K) / J/(kg*K)
+# 说明：source 记录数据来源；结构分析目前只消费 E/nu/rho，k/cp 供后续热分析路由使用。
+schema_version: "1.0"
+materials:
+  - grade: "5052-H34"
+    aliases: ["5052H34", "AL5052-H34", "5052 H34", "Al5052-H34"]
+    source: >-
+      Aluminum 5052-H34 typical handbook/MatWeb values: E=70.3 GPa, nu=0.33,
+      rho=2680 kg/m3, yield=214 MPa, UTS=262 MPa, k=138 W/(m*K), cp=880 J/(kg*K).
+      Wikipedia 5052 page cross-check: E=69.3 GPa, nu=0.33, rho=2.68 g/cm3,
+      yield=214 MPa, UTS=262 MPa (E differs by ~1.4% across sources; 70.3 GPa used here).
+    properties:
+      youngs_modulus_Pa: 70300000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2680.0
+      thermal_conductivity_W_mK: 138.0
+      specific_heat_J_kgK: 880.0
+      yield_strength_Pa: 214000000.0
+      ultimate_strength_Pa: 262000000.0
+
+  - grade: "6061-T651"
+    aliases: ["6061T651", "AL6061-T651", "6061 T651", "Al6061-T651"]
+    source: >-
+      Aluminum 6061-T651 typical handbook/MatWeb values: E=68.9 GPa, nu=0.33,
+      rho=2700 kg/m3, yield=276 MPa, UTS=310 MPa, k=167 W/(m*K), cp=896 J/(kg*K).
+      Wikipedia 6061 page cross-check: E=68-69 GPa, nu=0.33, rho=2.70 g/cm3,
+      T6 yield >=240 MPa, UTS >=290 MPa.
+    properties:
+      youngs_modulus_Pa: 68900000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+      thermal_conductivity_W_mK: 167.0
+      specific_heat_J_kgK: 896.0
+      yield_strength_Pa: 276000000.0
+      ultimate_strength_Pa: 310000000.0

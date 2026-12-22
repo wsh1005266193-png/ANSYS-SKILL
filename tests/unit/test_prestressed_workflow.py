@@ -134,8 +134,28 @@ def test_plan_rejects_uncovered_inputs_and_non_linear_dependencies() -> None:
         plan_workflow(shortcut)
     with pytest.raises(UnsupportedWorkflow, match="requested_metrics"):
         plan_workflow(case.model_copy(update={"requested_metrics": ["x"]}))
+    bolt = BoltSpec(
+        id="B1",
+        position_mm=(1.0, 2.0, 3.0),
+        diameter_mm=3.0,
+        connection="beam",
+        reference_body="body:beam",
+        mobile_body="body:beam",
+    )
+    assert plan_workflow(case.model_copy(update={"bolts": [bolt]})).route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION
+    # bolts 只在该链开放：static -> modal 链仍拒绝
+    static_modal = case.model_copy(
+        update={
+            "random_vibration": None,
+            "bolts": [bolt],
+            "workflow": [
+                WorkflowStep(id="prestress", kind="static_structural"),
+                WorkflowStep(id="modal_prestressed", kind="modal", depends_on=["prestress"]),
+            ],
+        }
+    )
     with pytest.raises(UnsupportedWorkflow, match="bolts"):
-        plan_workflow(case.model_copy(update={"bolts": [BoltSpec(id="B1", position_mm=(1, 2, 3))]}))
+        plan_workflow(static_modal)
     with pytest.raises(ValidationError):
         WorkflowStep(id="x", kind="not_a_kind")
 
@@ -218,10 +238,27 @@ def test_metric_summary_for_prestressed_chain() -> None:
     assert metrics["modal_state"] == "Solved"
 
 
-def test_chain_wrong_material_count_or_missing_props_is_rejected() -> None:
+def test_chain_material_scope_accepts_multimaterial_and_rejects_missing_props() -> None:
     case = _case()
-    with pytest.raises(UnsupportedWorkflow, match="单材料"):
-        plan_workflow(case.model_copy(update={"materials": [*case.materials, *case.materials]}))
+    # P0-3: prestressed RV chain accepts multiple materials (inventory-level
+    # body/material conflicts are checked later by the chain resolver).
+    multi = case.model_copy(
+        update={"materials": [*case.materials, *case.materials]}
+    )
+    assert plan_workflow(multi).route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION
     no_props = case.materials[0].model_copy(update={"properties": None})
     with pytest.raises(UnsupportedWorkflow, match="material.properties"):
         plan_workflow(case.model_copy(update={"materials": [no_props]}))
+    # Other chains remain single-material.
+    static_modal = case.model_copy(
+        update={
+            "random_vibration": None,
+            "materials": [*case.materials, *case.materials],
+            "workflow": [
+                WorkflowStep(id="prestress", kind="static_structural"),
+                WorkflowStep(id="modal_prestressed", kind="modal", depends_on=["prestress"]),
+            ],
+        }
+    )
+    with pytest.raises(UnsupportedWorkflow, match="单材料"):
+        plan_workflow(static_modal)

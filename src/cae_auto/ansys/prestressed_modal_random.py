@@ -21,10 +21,18 @@ Live v252 facts behind this module:
 
 from __future__ import annotations
 
+from cae_auto.engineering_data import material_xml_for_override
+
 import json
 import re
 from dataclasses import dataclass
+from typing import Any
 
+from .materials_import import (
+    LinearElasticMaterial,
+    MultiMaterialStaticSetup,
+    build_matml_library,
+)
 from .mechanical_static_loads import MechanicalStaticLoadsSetup
 from .mesh_script import MeshOptions, render_mesh_block
 from .modal_random import (
@@ -50,6 +58,12 @@ class PrestressedModalRandomSetup:
             raise ValueError("static 与 random_vibration 的 fixed_face_ids 必须一致")
         if float(self.static.element_size_mm) != float(self.rv.element_size_mm):
             raise ValueError("static 与 random_vibration 的 element_size_mm 必须一致")
+        if isinstance(self.static, MultiMaterialStaticSetup):
+            if self.rv.material is not None:
+                raise ValueError(
+                    "多材料静态 + 预应力 RV 链路要求 rv.material 为空（材料由 static.materials/body_materials 提供）"
+                )
+            return
         if self.rv.material is None or self.static.material is None:
             raise ValueError("预应力随机振动链路要求显式材料覆盖（E/nu/rho）")
         left, right = self.static.material, self.rv.material
@@ -83,6 +97,58 @@ MATERIAL_LABEL = @MATERIAL_LABEL@
 MATERIAL_E_PA = @MATERIAL_E_PA@
 MATERIAL_NU = @MATERIAL_NU@
 MATERIAL_DENSITY = @MATERIAL_DENSITY@
+
+MATERIAL_XML = @MATERIAL_XML@
+MULTI_MATERIAL_MODE = @MULTI_MATERIAL_MODE@
+MULTI_MATERIALS_XML = @MULTI_MATERIALS_XML@
+EXPECTED_MATERIALS = @EXPECTED_MATERIALS@
+BODY_MATERIALS = @BODY_MATERIALS@
+BOLT_COUNT = @BOLT_COUNT@
+BOLTS_JSON = @BOLTS_JSON@
+BOLTS = json.loads(BOLTS_JSON)
+BOLT_MATERIALS_XML = @BOLT_MATERIALS_XML@
+
+
+def _prefer_engineering_data_material(model):
+    if not MATERIAL_ENABLED:
+        return
+    name = MATERIAL_LABEL
+    if not name:
+        return
+    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+    matches = [m for m in materials if str(m.Name) == name]
+    if len(matches) == 0:
+        xml_path = os.path.join(RD, "engineering_data_material.xml")
+        fh = open(xml_path, "wb")
+        try:
+            fh.write(unicode(MATERIAL_XML).encode("utf-8"))
+        finally:
+            fh.close()
+        model.Materials.Import(xml_path)
+        try:
+            model.Materials.RefreshMaterials()
+        except Exception:
+            pass
+        materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+        matches = [m for m in materials if str(m.Name) == name]
+    if len(matches) != 1:
+        raise Exception(
+            "cannot resolve Engineering Data named material %r (matches=%d)"
+            % (name, len(matches))
+        )
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    for body in bodies:
+        body.Material = name
+    try:
+        model.Materials.RefreshMaterials()
+    except Exception:
+        pass
+    assigned = sorted(set([str(b.Material) for b in bodies]))
+    if assigned != [name]:
+        raise Exception(
+            "Engineering Data named material assignment mismatch: %r (expected %r)"
+            % (assigned, [name])
+        )
 GRAVITY_ENABLED = @GRAVITY_ENABLED@
 GRAVITY_ACCEL_VECTOR_M_S2 = @GRAVITY_ACCEL_VECTOR_M_S2@
 FORCE_LOADS = @FORCE_LOADS@
@@ -161,6 +227,238 @@ def material_state(material):
         "poisson_ratio": float(iso["Poisson's Ratio"][1][0]),
         "density_kg_m3": float(data["Density"]["Density"][1][0]),
     }
+
+
+def configure_multi_materials(model):
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    xml_path = os.path.join(RD, "materials_library.xml")
+    fh = open(xml_path, "wb")
+    try:
+        fh.write(unicode(MULTI_MATERIALS_XML).encode("utf-8"))
+    finally:
+        fh.close()
+    model.Materials.Import(xml_path)
+    try:
+        model.Materials.RefreshMaterials()
+    except Exception:
+        pass
+    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+    checks = {}
+    for exp in EXPECTED_MATERIALS:
+        name = exp["name"]
+        matches = [m for m in materials if clean(m.Name) == name]
+        if len(matches) != 1:
+            raise Exception("imported material %r must resolve uniquely, matches=%d" % (name, len(matches)))
+        st = material_state(matches[0])
+        checks["imported_%s_E" % name] = abs(st["youngs_modulus_Pa"] - float(exp["youngs_modulus_Pa"])) <= max(1e-9, 1e-9 * abs(float(exp["youngs_modulus_Pa"])))
+        checks["imported_%s_nu" % name] = abs(st["poisson_ratio"] - float(exp["poisson_ratio"])) <= 1e-12
+        checks["imported_%s_density" % name] = abs(st["density_kg_m3"] - float(exp["density_kg_m3"])) <= max(1e-9, 1e-9 * abs(float(exp["density_kg_m3"])))
+    for pair in BODY_MATERIALS:
+        index = int(pair[0])
+        name = str(pair[1])
+        if index < 0 or index >= len(bodies):
+            raise Exception("material body index out of range: %d" % index)
+        bodies[index].Material = name
+    try:
+        model.Materials.RefreshMaterials()
+    except Exception:
+        pass
+    rows = []
+    for i in range(len(bodies)):
+        b = bodies[i]
+        rows.append({"index": i, "name": clean(b.Name), "material": clean(b.Material), "suppressed": bool(b.Suppressed)})
+    for pair in BODY_MATERIALS:
+        checks["body_%d_material_%s" % (int(pair[0]), str(pair[1]))] = (clean(bodies[int(pair[0])].Material) == str(pair[1]))
+    failed = sorted([k for k in checks.keys() if not checks[k]])
+    RES["material_mode"] = "imported_engineering_data_matml_per_body"
+    RES["material_checks"] = json.dumps(checks, ensure_ascii=True, sort_keys=True)
+    RES["all_material_checks_passed"] = "1" if not failed else "0"
+    RES["body_materials_after_assign"] = json.dumps(rows, ensure_ascii=True, sort_keys=True)
+    if failed:
+        raise Exception("multi-material import/assignment verification failed: %r" % (failed,))
+
+
+def object_type_name(obj):
+    try:
+        return clean(obj.GetType().Name)
+    except Exception:
+        return ""
+
+
+def selection_ids(sel):
+    try:
+        return [int(x) for x in list(sel.Ids)]
+    except Exception as exc:
+        return "ERR " + repr(exc)[:120]
+
+
+def body_display_name(body):
+    try:
+        return clean(body.Name)
+    except Exception:
+        return ""
+
+
+def suppress_bolt_interface_contacts(model, bodies):
+    pairs = []
+    for item in BOLTS:
+        ri = int(item["reference_body_index"])
+        mi = int(item["mobile_body_index"])
+        if ri < 0 or ri >= len(bodies) or mi < 0 or mi >= len(bodies):
+            raise Exception("bolt body index out of range: reference=%d mobile=%d body_count=%d" % (ri, mi, len(bodies)))
+        pair = sorted([body_display_name(bodies[ri]), body_display_name(bodies[mi])])
+        if pair not in pairs:
+            pairs.append(pair)
+    contacts = []
+    stack = list(model.Connections.Children)
+    while stack:
+        child = stack.pop(0)
+        if "Contact" in object_type_name(child):
+            contacts.append(child)
+            continue
+        try:
+            stack.extend(list(child.Children))
+        except Exception:
+            pass
+    records = []
+    suppressed_count = 0
+    matched_count = 0
+    for contact in contacts:
+        try:
+            source_body = clean(contact.ContactBodies)
+        except Exception:
+            source_body = ""
+        try:
+            target_body = clean(contact.TargetBodies)
+        except Exception:
+            target_body = ""
+        pair = sorted([source_body, target_body])
+        row = {
+            "name": clean(getattr(contact, "Name", "")),
+            "type": object_type_name(contact),
+            "object_id": clean(getattr(contact, "ObjectId", "")),
+            "source_body": source_body,
+            "target_body": target_body,
+            "matched": pair in pairs,
+        }
+        if pair in pairs:
+            matched_count += 1
+            try:
+                contact.Suppressed = True
+                row["suppressed_after"] = clean(contact.Suppressed)
+                if row["suppressed_after"] != "True":
+                    raise Exception("Suppressed readback after assignment is %r" % (row["suppressed_after"],))
+                suppressed_count += 1
+            except Exception as exc:
+                raise Exception("failed to suppress bolt interface contact %r: %r" % (row.get("name"), exc))
+        records.append(row)
+    return {
+        "bolt_body_pairs": [list(pair) for pair in pairs],
+        "matched_contact_count": matched_count,
+        "suppressed_count": suppressed_count,
+        "contacts": records,
+    }
+
+
+def beam_snapshot(beam, item):
+    record = {
+        "bolt_id": clean(item["bolt_id"]),
+        "reference_body_index": int(item["reference_body_index"]),
+        "mobile_body_index": int(item["mobile_body_index"]),
+        "scoping": clean(item["scoping"]),
+        "expected_material": clean(item.get("material") or ""),
+    }
+    for attr in (
+        "Name", "ObjectId", "Radius", "Material", "CrossSection",
+        "ReferenceBehavior", "MobileBehavior", "ReferenceAppliedBy",
+        "MobileAppliedBy", "ReferenceBody", "MobileBody", "Suppressed",
+    ):
+        try:
+            record[attr] = clean(getattr(beam, attr))
+        except Exception as exc:
+            record[attr] = "ERR " + repr(exc)[:120]
+    for label, loc in (("reference", beam.ReferenceLocation), ("mobile", beam.MobileLocation)):
+        record[label + "_location_ids"] = selection_ids(loc)
+    return record
+
+
+def create_bolt_beams(model):
+    conns = model.Connections
+    records = []
+    for item in BOLTS:
+        bolt_id = clean(item["bolt_id"])
+        scoping = clean(item["scoping"])
+        ref_sel = make_selection(item["reference_face_ids"])
+        mob_sel = make_selection(item["mobile_face_ids"])
+        beam = conns.AddBeam()
+        try:
+            beam.Name = "Bolt_" + bolt_id
+        except Exception:
+            pass
+        beam.Radius = Quantity(float(item["radius_mm"]), "mm")
+        expected_material = item.get("material")
+        if expected_material:
+            beam.Material = unicode(expected_material)
+        if scoping == "direct":
+            beam.ReferenceLocation = ref_sel
+            beam.MobileLocation = mob_sel
+        else:
+            behavior = LoadBehavior.Deformable
+            rp_ref = model.RemotePoints.AddRemotePoint()
+            rp_ref.Behavior = behavior
+            rp_ref.Location = ref_sel
+            rp_mob = model.RemotePoints.AddRemotePoint()
+            rp_mob.Behavior = behavior
+            rp_mob.Location = mob_sel
+            beam.ReferenceLocation = rp_ref
+            beam.MobileLocation = rp_mob
+        record = beam_snapshot(beam, item)
+        if expected_material and record.get("Material") != unicode(expected_material):
+            raise Exception("beam %s material readback %r != expected %r" % (bolt_id, record.get("Material"), expected_material))
+        if record.get("Suppressed") != "False":
+            raise Exception("beam %s Suppressed readback is %r, expected False" % (bolt_id, record.get("Suppressed")))
+        records.append(record)
+    return records
+
+
+def configure_bolts(model):
+    if not int(BOLT_COUNT):
+        RES["bolt_count"] = 0
+        RES["bolts"] = []
+        RES["bolt_contact_suppression"] = json.dumps(
+            {"suppressed_count": 0, "matched_contact_count": 0, "contacts": []},
+            ensure_ascii=True,
+            sort_keys=True,
+        )
+        return
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    xml_path = os.path.join(RD, "bolt_materials.xml")
+    fh = open(xml_path, "wb")
+    try:
+        fh.write(unicode(BOLT_MATERIALS_XML).encode("utf-8"))
+    finally:
+        fh.close()
+    model.Materials.Import(xml_path)
+    try:
+        model.Materials.RefreshMaterials()
+    except Exception:
+        pass
+    present = [clean(m.Name) for m in list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))]
+    needed = []
+    for item in BOLTS:
+        name = item.get("material")
+        if name and name not in needed:
+            needed.append(name)
+    missing = [name for name in needed if name not in present]
+    if missing:
+        raise Exception("bolt material missing after import: %r" % (missing,))
+    contact_suppression = suppress_bolt_interface_contacts(model, bodies)
+    records = create_bolt_beams(model)
+    if len(records) != int(BOLT_COUNT):
+        raise Exception("bolt record count mismatch: %d vs expected %d" % (len(records), int(BOLT_COUNT)))
+    RES["bolt_count"] = len(records)
+    RES["bolts"] = records
+    RES["bolt_contact_suppression"] = json.dumps(contact_suppression, ensure_ascii=True, sort_keys=True)
 
 
 _LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
@@ -616,7 +914,12 @@ def configure_results(static, rv):
         RES["directional_deformation_type"] = kind_of(deformation_rv)
         RES["directional_deformation_orientation"] = actual
     if INCLUDE_EQUIVALENT_STRESS:
-        stress_rv = solution.AddEquivalentStress()
+        if hasattr(solution, "AddEquivalentStressPSD"):
+            stress_rv = solution.AddEquivalentStressPSD()
+        else:
+            stress_rv = solution.AddEquivalentStress()
+        if stress_rv is None:
+            raise Exception("Random Vibration EquivalentStressPSD result creation returned None")
         DATA["equivalent_stress"] = stress_rv
         RES["equivalent_stress_type"] = kind_of(stress_rv)
 
@@ -732,6 +1035,8 @@ def solve_stage(tag, is_scaled):
 def main():
     global model
     model = ExtAPI.DataModel.Project.Model
+    if not MULTI_MATERIAL_MODE:
+        _prefer_engineering_data_material(model)
     mlog("----- prestressed modal_random setup start -----")
     RES["schema_version"] = "1.0"
     RES["solver_transport"] = "ANSYS Workbench/Mechanical via project runner"
@@ -742,7 +1047,7 @@ def main():
     RES["requested_psd_levels_g2_per_hz"] = " | ".join([str(float(item)) for item in PSD_LEVELS_G2_PER_HZ])
     RES["linearity_scale_factor"] = str(float(LINEARITY_SCALE_FACTOR))
     RES["requested_outputs"] = " | ".join([name for name, enabled in (("directional_deformation", INCLUDE_DIRECTIONAL_DEFORMATION), ("equivalent_stress", INCLUDE_EQUIVALENT_STRESS)) if enabled])
-    RES["material_enabled"] = "1" if MATERIAL_ENABLED else "0"
+    RES["material_enabled"] = "1" if (MATERIAL_ENABLED or MULTI_MATERIAL_MODE) else "0"
     RES["material_requested_label"] = MATERIAL_LABEL
 
     static, modal, rv = select_analyses()
@@ -751,7 +1056,11 @@ def main():
     DATA["rv"] = rv
     link_analyses(static, modal, rv)
     configure_geometry(static, modal)
-    configure_material(model)
+    if MULTI_MATERIAL_MODE:
+        configure_multi_materials(model)
+    else:
+        configure_material(model)
+    configure_bolts(model)
     configure_static_loads(static)
     configure_modal_settings(modal)
     configure_psd(rv)
@@ -1011,8 +1320,56 @@ def render_prestressed_modal_random_setup(
         {"face_ids": [int(i) for i in p.face_ids], "magnitude_Pa": float(p.magnitude_Pa)}
         for p in static.pressures
     ]
-    material = rv.material
-    assert material is not None
+    multi_mode = isinstance(static, MultiMaterialStaticSetup)
+    expected_materials: list[dict[str, Any]] = []
+    materials_xml = ""
+    body_materials: list[list[Any]] = []
+    if multi_mode:
+        expected_materials = [
+            {
+                "name": material.name,
+                "youngs_modulus_Pa": float(material.youngs_modulus_Pa),
+                "poisson_ratio": float(material.poisson_ratio),
+                "density_kg_m3": float(material.density_kg_m3),
+            }
+            for material in static.materials
+        ]
+        materials_xml = build_matml_library(static.materials)
+        canonical_names = {
+            material.name.casefold(): material.name for material in static.materials
+        }
+        body_materials = [
+            [int(index), canonical_names[str(name).casefold()]]
+            for index, name in static.body_materials
+        ]
+        material_enabled = False
+        material_label = ""
+        material_e = 0.0
+        material_nu = 0.0
+        material_density = 0.0
+        material_xml = ""
+    else:
+        material = rv.material
+        assert material is not None
+        material_enabled = True
+        material_label = material.label
+        material_e = material.youngs_modulus_Pa
+        material_nu = material.poisson_ratio
+        material_density = material.density_kg_m3
+        material_xml = material_xml_for_override(material)
+    bolt_payload = [
+        {
+            **bolt.to_payload(),
+            "reference_body_index": int(pair[0]),
+            "mobile_body_index": int(pair[1]),
+        }
+        for bolt, pair in zip(static.bolts, static.bolt_body_pairs)
+    ]
+    bolt_materials_xml = (
+        build_matml_library(list(static.bolt_materials))
+        if static.bolt_materials
+        else ""
+    )
     replacements = {
         "@ACTIVE_BODY_INDICES@": json.dumps(list(static.active_body_indices)),
         "@FIXED_FACE_IDS@": json.dumps(list(static.fixed_face_ids)),
@@ -1029,11 +1386,19 @@ def render_prestressed_modal_random_setup(
         ),
         "@LINEARITY_SCALE_FACTOR@": _iron_number(rv.linearity_scale_factor),
         "@RESULT_PREFIX@": json.dumps(rv.result_prefix),
-        "@MATERIAL_ENABLED@": "True",
-        "@MATERIAL_LABEL@": json.dumps(material.label),
-        "@MATERIAL_E_PA@": _iron_number(material.youngs_modulus_Pa),
-        "@MATERIAL_NU@": _iron_number(material.poisson_ratio),
-        "@MATERIAL_DENSITY@": _iron_number(material.density_kg_m3),
+        "@MATERIAL_ENABLED@": "True" if material_enabled else "False",
+        "@MATERIAL_LABEL@": json.dumps(material_label),
+        "@MATERIAL_E_PA@": _iron_number(material_e),
+        "@MATERIAL_NU@": _iron_number(material_nu),
+        "@MATERIAL_DENSITY@": _iron_number(material_density),
+        "@MATERIAL_XML@": json.dumps(material_xml),
+        "@MULTI_MATERIAL_MODE@": "True" if multi_mode else "False",
+        "@MULTI_MATERIALS_XML@": json.dumps(materials_xml),
+        "@EXPECTED_MATERIALS@": json.dumps(expected_materials),
+        "@BODY_MATERIALS@": json.dumps(body_materials),
+        "@BOLT_COUNT@": str(len(bolt_payload)),
+        "@BOLTS_JSON@": json.dumps(json.dumps(bolt_payload)),
+        "@BOLT_MATERIALS_XML@": json.dumps(bolt_materials_xml),
         "@GRAVITY_ENABLED@": "True" if static.gravity is not None else "False",
         "@GRAVITY_ACCEL_VECTOR_M_S2@": json.dumps(gravity_vector),
         "@FORCE_LOADS@": json.dumps(force_payload),

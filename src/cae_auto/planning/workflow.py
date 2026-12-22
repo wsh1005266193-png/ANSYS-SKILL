@@ -28,6 +28,7 @@ from cae_auto.contract.models import (
     TransientStructuralSpec,
     WorkflowStep,
 )
+from cae_auto.materials import MaterialLibraryError, resolve_structural_material
 
 ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION = "static_prestressed_modal_random_vibration"
 ROUTE_PRESTRESSED_MODAL = "static_prestressed_modal"
@@ -123,8 +124,6 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
     exercised by ``preview_case`` when an inventory is available).
     """
 
-    if case.bolts:
-        raise UnsupportedWorkflow("workflow 当前不接入 bolts 输入")
     if case.requested_metrics:
         raise UnsupportedWorkflow("workflow 当前不消费 requested_metrics；请留空")
     if case.coupling is not None:
@@ -142,6 +141,12 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
             + "；"
             f"收到 kinds={list(kinds)}"
         )
+    if case.bolts and route != ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION:
+        raise UnsupportedWorkflow(
+            "workflow 当前只在 "
+            f"{ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION!r} 链接入 bolts 输入；"
+            f"收到 route={route!r}"
+        )
 
     # v0.6.0 is strictly linear: each step must depend on exactly the previous one.
     if ordered[0].depends_on:
@@ -156,18 +161,63 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
                 f"收到 {step.depends_on!r}"
             )
 
-    if len(case.materials) != 1:
+    target_rv_chain = route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION
+    if len(case.materials) != 1 and not target_rv_chain:
         raise UnsupportedWorkflow(
-            f"workflow 当前仅支持单材料；收到 {len(case.materials)} 条 materials"
+            "workflow 当前仅支持单材料（仅 "
+            f"{ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION} 链支持多材料）；"
+            f"收到 {len(case.materials)} 条 materials"
         )
+    thermal_chain = "steady_thermal" in kinds
+    if thermal_chain and len(case.materials) != 1:
+        raise UnsupportedWorkflow("workflow 的 steady_thermal 链只支持单材料")
     # SRS v0.7.0 can run on the imported model's default material (no explicit
-    # properties); every other routed chain requires explicit E/nu/rho.
+    # properties); every other routed chain requires E/nu/rho, either explicit
+    # or resolvable from the grade library (thermal chain also needs k/cp).
     requires_explicit_properties = route != "response_spectrum_srs"
-    if requires_explicit_properties and case.materials[0].properties is None:
-        raise UnsupportedWorkflow(
-            "workflow 当前需要单条 material.properties（E/nu/rho）；"
-            "牌号库映射尚未实现，不会静默使用默认钢材"
-        )
+    applied_fields = (
+        "youngs_modulus_Pa",
+        "poisson_ratio",
+        "density_kg_m3",
+        *(
+            ("thermal_conductivity_W_mK", "specific_heat_J_kgK")
+            if thermal_chain
+            else ()
+        ),
+    )
+    allowed_optional_material = (
+        {"thermal_conductivity_W_mK", "specific_heat_J_kgK"} if thermal_chain else set()
+    )
+    props = None
+    for material in case.materials:
+        material_props = material.properties
+        if material_props is None and requires_explicit_properties:
+            try:
+                resolved_material = resolve_structural_material(
+                    material, applied_fields=applied_fields
+                )
+            except MaterialLibraryError as exc:
+                raise UnsupportedWorkflow(str(exc)) from exc
+            material_props = resolved_material.properties
+        if material_props is not None:
+            unapplied_material_fields = [
+                name
+                for name in (
+                    "thermal_conductivity_W_mK",
+                    "specific_heat_J_kgK",
+                    "yield_strength_Pa",
+                    "ultimate_strength_Pa",
+                )
+                if getattr(material_props, name) is not None
+                and name not in allowed_optional_material
+            ]
+            if unapplied_material_fields:
+                raise UnsupportedWorkflow(
+                    "workflow 不能静默忽略已给材料字段: "
+                    + ", ".join(unapplied_material_fields)
+                )
+        if len(case.materials) == 1:
+            props = material_props
     if len(case.supports) != 1:
         raise UnsupportedWorkflow(
             f"workflow 当前仅支持单个 fixed support 条目；收到 {len(case.supports)} 个"
@@ -177,13 +227,11 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
             f"workflow 不支持的 support type: {case.supports[0].type!r}"
         )
 
-    props = case.materials[0].properties
-    thermal_chain = "steady_thermal" in kinds
     if thermal_chain:
         if props is None:
             raise UnsupportedWorkflow(
-                "workflow 的 steady_thermal 链需要显式单材料 E/nu/rho + k/cp；"
-                "workflow 入口不支持 allow_model_default_material 回退"
+                "workflow 的 steady_thermal 链需要单材料 E/nu/rho + k/cp"
+                "（显式 properties 或材质库 grade）；workflow 入口不支持 allow_model_default_material 回退"
             )
         missing_kcp = [
             name
@@ -195,24 +243,6 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
                 "workflow 的 steady_thermal 链统一材料卡需要同时给出 k/cp；缺少 "
                 + ", ".join(missing_kcp)
             )
-    allowed_optional_material = {"thermal_conductivity_W_mK", "specific_heat_J_kgK"} if thermal_chain else set()
-    unapplied_material_fields = []
-    if props is not None:
-        unapplied_material_fields = [
-            name
-            for name in (
-                "thermal_conductivity_W_mK",
-                "specific_heat_J_kgK",
-                "yield_strength_Pa",
-                "ultimate_strength_Pa",
-            )
-            if getattr(props, name) is not None and name not in allowed_optional_material
-        ]
-    if unapplied_material_fields:
-        raise UnsupportedWorkflow(
-            "workflow 不能静默忽略已给材料字段: "
-            + ", ".join(unapplied_material_fields)
-        )
 
     # ---- static inputs ----
     if "static_structural" in kinds:

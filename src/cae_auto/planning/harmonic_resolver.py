@@ -25,6 +25,7 @@ from cae_auto.ansys.harmonic_response import (
 )
 from cae_auto.ansys.mechanical_static import SingleMaterialOverride
 from cae_auto.contract.models import CaseSpec
+from cae_auto.materials import MaterialLibraryError, resolve_structural_material
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
     assert_active_bodies_not_suppressed,
@@ -191,12 +192,11 @@ def build_harmonic_response_setup_from_case(
             f"{len(case.materials)} 个 materials 条目，多材料尚未在本映射验证"
         )
     material = case.materials[0]
-    if material.properties is None:
-        raise MissingHarmonicMaterialProperties(
-            "当前需要显式 material.properties(E/nu/rho)；"
-            "牌号库映射尚未实现，不能静默用默认钢材"
-        )
-    props = material.properties
+    try:
+        resolved_material = resolve_structural_material(material)
+    except MaterialLibraryError as exc:
+        raise MissingHarmonicMaterialProperties(str(exc)) from exc
+    props = resolved_material.properties
     e_pa = _require_finite(props.youngs_modulus_Pa, "material.youngs_modulus_Pa")
     nu = _require_finite(props.poisson_ratio, "material.poisson_ratio")
     rho = _require_finite(props.density_kg_m3, "material.density_kg_m3")

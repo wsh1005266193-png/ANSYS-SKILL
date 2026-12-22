@@ -86,13 +86,28 @@ def main(argv: list[str] | None = None) -> int:
         "start-case",
         help="gate 1 (model level): execute user's geometry decision and create a study (final model + inventory + skeleton case)",
     )
-    p_start.add_argument("model", help="input model (STEP/STP) path")
+    p_start.add_argument(
+        "model",
+        nargs="?",
+        default=None,
+        help="single input model (STEP/STP) path; omit when using --assembly",
+    )
+    p_start.add_argument(
+        "--assembly",
+        default=None,
+        help="assembly manifest YAML (multi-part gate 1: per-part optimize then compound)",
+    )
+    p_start.add_argument(
+        "--decisions",
+        default=None,
+        help="gate 1 per-part decisions YAML (required with --assembly)",
+    )
     p_start.add_argument("--study-id", required=True)
     p_start.add_argument(
         "--decision",
-        required=True,
+        default=None,
         choices=("skip", "optimize"),
-        help="must come from the user",
+        help="single-model gate 1 decision (required without --assembly; must come from the user)",
     )
     p_start.add_argument("--mode", default=None, choices=("structural", "thermal-steady", "thermal-transient", "icepak"))
     p_start.add_argument("--config", default=None, help="SIM-GEOM-OPT YAML config (fine-grained choice C)")
@@ -104,6 +119,17 @@ def main(argv: list[str] | None = None) -> int:
         help="recompute study artifact hashes and report stale steps",
     )
     p_study.add_argument("study_dir")
+
+    p_cand = sub.add_parser(
+        "bolt-candidates",
+        help="discover coaxial cylindrical hole pairs in an inventory as suggested bolt candidates (no solver launch)",
+    )
+    p_cand.add_argument("inventory_json")
+    p_cand.add_argument("--reference-body", type=int, required=True)
+    p_cand.add_argument("--mobile-body", type=int, required=True)
+    p_cand.add_argument("--units", default="mm", choices=("mm", "m"))
+    p_cand.add_argument("--axis-angle-tol-deg", type=float, default=3.0)
+    p_cand.add_argument("--position-tol-mm", type=float, default=0.5)
 
     p_conv = sub.add_parser(
         "mesh-convergence",
@@ -121,12 +147,93 @@ def main(argv: list[str] | None = None) -> int:
     p_conv.add_argument("--timeout-s", type=int, default=1800)
     p_conv.add_argument("--setup-timeout-s", type=int, default=600)
 
+    p_ml = sub.add_parser(
+        "material-library",
+        help="材质牌号库管理：列出 / 同步 Workbench Engineering Data XML / 新增牌号",
+    )
+    ml_sub = p_ml.add_subparsers(dest="material_action", required=True)
+    ml_sub.add_parser("list", help="列出材质库牌号与 Engineering Data XML 路径")
+    p_ml_sync = ml_sub.add_parser("sync", help="从材质库 YAML 重建 Engineering Data XML")
+    p_ml_sync.add_argument("--output", default=None, help="可选 XML 输出路径")
+    p_ml_add = ml_sub.add_parser(
+        "add", help="新增牌号（写入材质库 YAML 并同步 Engineering Data XML）"
+    )
+    p_ml_add.add_argument("--grade", required=True)
+    p_ml_add.add_argument("--e", type=float, required=True, dest="youngs_modulus_Pa")
+    p_ml_add.add_argument("--nu", type=float, required=True, dest="poisson_ratio")
+    p_ml_add.add_argument("--rho", type=float, required=True, dest="density_kg_m3")
+    p_ml_add.add_argument("--k", type=float, default=None, dest="thermal_conductivity_W_mK")
+    p_ml_add.add_argument("--cp", type=float, default=None, dest="specific_heat_J_kgK")
+    p_ml_add.add_argument("--yield", type=float, default=None, dest="yield_strength_Pa")
+    p_ml_add.add_argument("--uts", type=float, default=None, dest="ultimate_strength_Pa")
+    p_ml_add.add_argument("--aliases", default="", help="可选，逗号分隔别名")
+    p_ml_add.add_argument("--source", default="", help="可选，数据来源说明")
+
     # Additive mesh-only commands (structural / thermal-solid, separate modules
     # under cae_auto.meshing); existing routes stay unchanged.
     from .meshing.cli import register_mesh_subcommands
 
     register_mesh_subcommands(sub)
     args = parser.parse_args(argv)
+    if args.command == "material-library":
+        from . import engineering_data as ed
+        from .materials import MaterialLibraryError
+
+        try:
+            if args.material_action == "list":
+                library = ed.default_material_library()
+                payload = {
+                    "status": "succeeded",
+                    "library": str(library.source_path),
+                    "engineering_data_xml": str(ed.engineering_data_xml_path()),
+                    "materials": [
+                        {
+                            "grade": entry.grade,
+                            "aliases": list(entry.aliases),
+                            "properties": entry.properties.model_dump(exclude_none=True),
+                            "source": entry.source,
+                        }
+                        for entry in library.entries
+                    ],
+                }
+            elif args.material_action == "sync":
+                path = ed.sync_engineering_data_library(output_path=args.output)
+                library = ed.default_material_library()
+                payload = {
+                    "status": "succeeded",
+                    "library": str(library.source_path),
+                    "engineering_data_xml": str(path),
+                    "material_count": len(library.entries),
+                }
+            else:  # add
+                aliases = [item.strip() for item in args.aliases.split(",") if item.strip()]
+                entry = ed.material_library_yaml_entry(
+                    grade=args.grade,
+                    youngs_modulus_Pa=args.youngs_modulus_Pa,
+                    poisson_ratio=args.poisson_ratio,
+                    density_kg_m3=args.density_kg_m3,
+                    thermal_conductivity_W_mK=args.thermal_conductivity_W_mK,
+                    specific_heat_J_kgK=args.specific_heat_J_kgK,
+                    yield_strength_Pa=args.yield_strength_Pa,
+                    ultimate_strength_Pa=args.ultimate_strength_Pa,
+                    aliases=aliases,
+                    source=args.source,
+                )
+                library_path = ed.append_material_entry_to_library(entry)
+                path = ed.ensure_engineering_data_synced(force=True)
+                library = ed.default_material_library()
+                payload = {
+                    "status": "succeeded",
+                    "library": str(library_path),
+                    "engineering_data_xml": str(path),
+                    "grade": args.grade,
+                    "material_count": len(library.entries),
+                }
+        except (MaterialLibraryError, ValueError, FileNotFoundError, OSError) as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
     if args.command in ("mesh-structural", "mesh-thermal"):
         from .meshing.cli import dispatch_mesh_command
 
@@ -150,20 +257,46 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2))
         return 0
     if args.command == "start-case":
-        from .case_start import start_case
+        from .case_start import start_case, start_case_assembly
+        from .engineering_data import ensure_engineering_data_synced
         from .geometry_optimization import GeometryOptimizationError
 
-        start_kwargs = {
-            "decision": args.decision,
-            "study_id": args.study_id,
-            "mode": args.mode,
-            "config_path": args.config,
-            "timeout_s": args.timeout_s,
-        }
-        if args.study_root is not None:
-            start_kwargs["study_root"] = args.study_root
         try:
-            payload = start_case(args.model, **start_kwargs)
+            ensure_engineering_data_synced()
+            if args.assembly is not None:
+                if args.model is not None:
+                    raise ValueError("--assembly 与位置参数 <model> 不能同时使用")
+                if args.decisions is None:
+                    raise ValueError("--assembly 模式必须同时提供 --decisions <gate1_decisions.yaml>")
+                if args.decision is not None or args.mode is not None or args.config is not None:
+                    raise ValueError(
+                        "--assembly 模式不接受 --decision/--mode/--config；逐件决定写在 --decisions YAML"
+                    )
+                assembly_kwargs: dict[str, object] = {
+                    "decisions_path": args.decisions,
+                    "study_id": args.study_id,
+                    "timeout_s": args.timeout_s,
+                }
+                if args.study_root is not None:
+                    assembly_kwargs["study_root"] = args.study_root
+                payload = start_case_assembly(args.assembly, **assembly_kwargs)
+            else:
+                if args.model is None:
+                    raise ValueError("需要位置参数 <model> 或 --assembly <assembly.yaml>")
+                if args.decisions is not None:
+                    raise ValueError("--decisions 只能与 --assembly 一起使用")
+                if args.decision is None:
+                    raise ValueError("单模型 start-case 需要 --decision skip|optimize（必须来自用户）")
+                start_kwargs = {
+                    "decision": args.decision,
+                    "study_id": args.study_id,
+                    "mode": args.mode,
+                    "config_path": args.config,
+                    "timeout_s": args.timeout_s,
+                }
+                if args.study_root is not None:
+                    start_kwargs["study_root"] = args.study_root
+                payload = start_case(args.model, **start_kwargs)
         except (GeometryOptimizationError, ValueError, FileNotFoundError, FileExistsError) as exc:
             print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
             return 2
@@ -176,6 +309,38 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
         print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "bolt-candidates":
+        from .planning.bolts_resolver import propose_bolt_hole_pairs
+
+        try:
+            inventory_path = Path(args.inventory_json).expanduser().resolve()
+            inventory_payload = json.loads(inventory_path.read_text(encoding="utf-8"))
+            candidates = propose_bolt_hole_pairs(
+                inventory_payload,
+                reference_body_index=args.reference_body,
+                mobile_body_index=args.mobile_body,
+                units=args.units,
+                axis_angle_tolerance_deg=args.axis_angle_tol_deg,
+                axis_distance_tolerance_mm=args.position_tol_mm,
+            )
+        except (ValueError, FileNotFoundError, OSError, json.JSONDecodeError) as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        print(
+            json.dumps(
+                {
+                    "status": "succeeded",
+                    "inventory": str(inventory_path),
+                    "reference_body_index": args.reference_body,
+                    "mobile_body_index": args.mobile_body,
+                    "count": len(candidates),
+                    "candidates": candidates,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return 0
     if args.command == "study-status":
         from .study import study_status

@@ -46,7 +46,7 @@ from pathlib import Path
 
 from .mesh_script import MeshOptions, render_mesh_block
 from .runtime import SolverLease, workbench_executable
-from .workbench_batch import WorkbenchBatchResult
+from .workbench_batch import WorkbenchBatchResult, render_unit_sync_script
 
 
 def _is_finite_number(value: object) -> bool:
@@ -1386,6 +1386,15 @@ def main():
         model = thermal.GetContainer(ComponentName="Model")
     if model is None:
         raise RuntimeError("shared Model container is None")
+    unit_code = read_text(os.path.join(ROUND_DIR, "unit_sync.py"))
+    model.SendCommand(Language="Python", Command=unit_code)
+    unit_path = os.path.join(ROUND_DIR, "unit_system.txt")
+    if not wait_for(unit_path, 30):
+        raise RuntimeError("unit system sync did not finish within 30s")
+    unit_text = read_text(unit_path)
+    log("[OK] unit_system " + unit_text.replace("\\n", " | "))
+    if "after=StandardNMM" not in unit_text:
+        raise RuntimeError("unit system sync failed: " + unit_text)
     setup_code = read_text(os.path.join(ROUND_DIR, SETUP_NAME))
     log("[..] sending Mechanical setup script, chars=%d" % len(setup_code))
     model.SendCommand(Language="Python", Command=setup_code)
@@ -1519,6 +1528,7 @@ def run_thermal_structural_coupled(
     def _substitute(text: str) -> str:
         return text.replace("@ROUND_DIR@", str(run_dir).replace("\\", "\\\\"))
 
+    (run_dir / "unit_sync.py").write_text(render_unit_sync_script(run_dir), encoding="ascii", newline="\n")
     (run_dir / "mech_setup.py").write_text(_substitute(setup_script), encoding="ascii", newline="\n")
     if readback_script is not None:
         (run_dir / "mech_readback.py").write_text(_substitute(readback_script), encoding="ascii", newline="\n")

@@ -67,6 +67,21 @@ class ProtectedFaceRef:
 
 
 @dataclass(frozen=True)
+class AssemblyResult:
+    output_path: str
+    solid_count: int
+    parts: tuple[dict[str, Any], ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": "succeeded",
+            "output": self.output_path,
+            "solid_count": self.solid_count,
+            "parts": [dict(item) for item in self.parts],
+        }
+
+
+@dataclass(frozen=True)
 class OptimizationResult:
     input_path: str
     output_path: str
@@ -182,6 +197,99 @@ def inspect_file(path: str | Path) -> dict[str, Any]:
         "solids": solid_entries,
         "faces": entries,
     }
+
+
+def assemble_files(
+    parts: Sequence[tuple[str, str | Path]],
+    output_path: str | Path,
+) -> AssemblyResult:
+    """按声明顺序把多个单实体 STEP 复合为一个多实体装配 STEP（不融合实体）。"""
+    if not parts:
+        raise ValueError("至少需要一个子零件输入")
+    labels = [str(label) for label, _ in parts]
+    if any(not label for label in labels):
+        raise ValueError("子零件 id 不能为空")
+    if len(set(labels)) != len(labels):
+        raise ValueError(f"子零件 id 不能重复: {labels}")
+    target = Path(output_path)
+    if target.suffix.lower() not in (".step", ".stp"):
+        raise ValueError(f"输出文件必须为 .step 或 .stp，收到: {target}")
+    if target.exists():
+        raise ValueError(f"输出路径已存在，拒绝覆盖: {target}")
+    inputs: list[Path] = []
+    for label, raw in parts:
+        source = Path(raw)
+        if not source.is_file():
+            raise FileNotFoundError(f"子零件 {label!r} 输入文件不存在: {source}")
+        if source.resolve() == target.resolve():
+            raise ValueError("输出路径不能与任一子零件输入相同")
+        inputs.append(source)
+
+    solids: list[TopoDS_Solid] = []
+    source_volumes: list[float] = []
+    for label, source in zip(labels, inputs):
+        shape = load_shape(source)
+        found = extract_solids(shape)
+        if len(found) != 1:
+            raise ValueError(
+                f"子零件 {label!r} 必须恰好包含 1 个实体，实际 {len(found)} 个: {source}"
+            )
+        solids.append(found[0])
+        source_volumes.append(
+            _require_positive_finite(shape_volume(found[0]), f"子零件 {label!r} 体积")
+        )
+
+    compound = combine_solids(solids)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        prefix=".simgeom_assembly_", suffix=".step", dir=str(target.parent)
+    )
+    os.close(fd)
+    temp_path = Path(temp_name)
+    try:
+        export_step(compound, temp_path)
+        verified = load_shape(temp_path)
+        verified_solids = extract_solids(verified)
+        if len(verified_solids) != len(labels):
+            raise GeometryError(
+                f"装配输出实体数不一致：期望 {len(labels)}，实际 {len(verified_solids)}"
+            )
+        entries: list[dict[str, Any]] = []
+        for index, (label, source, expected_volume, solid) in enumerate(
+            zip(labels, inputs, source_volumes, verified_solids)
+        ):
+            volume = shape_volume(solid)
+            if not math.isfinite(volume) or volume <= 0.0:
+                raise GeometryError(f"装配输出子零件 {label!r} 体积非法: {volume!r}")
+            if abs(volume - expected_volume) > max(1e-6, 1e-5 * expected_volume):
+                raise GeometryError(
+                    f"装配输出子零件 {label!r} 体积与输入不一致: "
+                    f"{expected_volume} -> {volume}"
+                )
+            counts = shape_counts(solid)
+            entries.append(
+                {
+                    "id": label,
+                    "input": str(source.resolve()),
+                    "solid_index": index,
+                    "volume_raw": round(volume, 6),
+                    "bbox_raw": shape_bbox(
+                        solid, label=f"assembly solid {index}"
+                    ).to_dict(),
+                    "face_count": int(counts.get("faces", 0)),
+                    "vertex_count": int(counts.get("vertices", 0)),
+                }
+            )
+        os.replace(temp_path, target)
+    finally:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+    return AssemblyResult(
+        output_path=str(target), solid_count=len(labels), parts=tuple(entries)
+    )
 
 
 def _point_distance(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:

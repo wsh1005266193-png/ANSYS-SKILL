@@ -1,4 +1,4 @@
-# 用户输入与统一流水线交接说明（v0.9.1）
+# 用户输入与统一流水线交接说明（v0.13.0）
 
 ## 当前可以一键运行的范围
 
@@ -7,7 +7,7 @@
 | 输入组合 | 路由 | 依赖/边界 |
 |---|---|---|
 | 单材料 + force/gravity/pressure（可选 `bolts` 简化梁） | `static_loads` | 单 fixed；无 thermal/PSD/shock；可选 `connection=beam` 简化螺栓（v0.8.0：参考/移动零件 + 同轴孔面；默认 304 不锈钢可改；详见 `docs/BOLT_CONNECTIONS.md`） |
-| 多材料 + 单个 force + 单 fixed | `static_multimaterial` | MatML 导入；无 gravity/pressure |
+| 多材料 + 1 fixed + gravity / 任意多个 force / pressure + 可选 `bolts` | `static_multimaterial` | MatML 逐 body 赋材（每 body 冲突仍拒绝）；v0.12.0 支持重力/多力/压力/简化梁螺栓（螺栓参考/移动 body 须在材料活动体内）；支持 grade-only 材质库；moment 拒绝 |
 | thermal 一个热源 + 单 fixed 温度端 | `steady_thermal` | 默认材料需 `--allow-model-default-material`，或显式 k/cp 覆盖 |
 | random_vibration + 单材料 + 单 fixed | `random_vibration` | 正 X/Y/Z PSD；默认 1% 阻尼、6 阶；`damping_ratio` 非空拒绝 |
 | shock.kind=srs + 单 fixed | `response_spectrum_srs` | 正 X/Y/Z、单活动体；默认材料或显式单材料 E/ν/ρ override（k/cp、强度字段不接受） |
@@ -18,9 +18,9 @@
 | `workflow: static_structural → topology_optimization` | `static_topology_optimization` | TopologyDensity；真机仅验证 `minimize_compliance` + `volume_fraction_percent`；排除区仅面选择器；smoothing/export_stl WARN-only |
 | `workflow: steady_thermal → static_structural` | `thermal_static_chain` | 统一材料卡 E/ν/ρ/k/cp；1 个热源 + ambient_C + 至少一个机械载荷；单一 fixed 同时为定温面与结构固定面 |
 
-**多任务块链（v0.6.0 引入，v0.6.1 校验加固，v0.7.0 扩展为 9 条）**：`workflow` 字段声明；完整白名单：`static_structural→modal`、`static_structural→modal→random_vibration`、`modal→random_vibration`、`modal→response_spectrum_srs`、`modal→harmonic_response`、`modal→transient_structural`、`steady_thermal→static_structural`、`static_structural→fatigue`、`static_structural→topology_optimization`。v0.6.0 基线链 `static_structural → modal → random_vibration` 的缺省假设：模态 6 阶、模板默认阻尼 1%、PSD 4×→1× 线性度标定、网格 2.0 mm 可经 CLI 改且 v0.6.1 起强制生效并回读。详细语法、物理语义、扩展方式见 `docs/WORKFLOW_CHAINS.md`；模板索引见下文与 `templates/`。
+**多任务块链（v0.6.0 引入，v0.6.1 校验加固，v0.7.0 扩展为 9 条）**：`workflow` 字段声明；完整白名单：`static_structural→modal`、`static_structural→modal→random_vibration`、`modal→random_vibration`、`modal→response_spectrum_srs`、`modal→harmonic_response`、`modal→transient_structural`、`steady_thermal→static_structural`、`static_structural→fatigue`、`static_structural→topology_optimization`。v0.6.0 基线链 `static_structural → modal → random_vibration` 的缺省假设：模态 6 阶、模板默认阻尼 1%、PSD 4×→1× 线性度标定、网格 2.0 mm 可经 CLI 改且 v0.6.1 起强制生效并回读。**v0.13.0 起该链支持多材料（MatML 逐 body 赋材，显式或 grade 材质库）、多活动体与简化梁 `bolts`**；其它链仍单材料且不含螺栓。详细语法、物理语义、扩展方式见 `docs/WORKFLOW_CHAINS.md`；模板索引见下文与 `templates/`。
 
-**不能自动一次运行（`classify_case`/resolver 显式拒绝，`plan` 列出 blockers）**：未列出的组合，如 `static→modal→SRS`、预应力 harmonic/transient、热-结构的下游动力学链、热+PSD、静力+PSD、随机+冲击、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、螺栓预紧/多材料或动态链中的螺栓连接、多材料动态、接触/非线性、并行/分支 DAG 等。
+**不能自动一次运行（`classify_case`/resolver 显式拒绝，`plan` 列出 blockers）**：未列出的组合，如 `static→modal→SRS`、预应力 harmonic/transient、热-结构的下游动力学链、热+PSD、静力+PSD、随机+冲击、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、螺栓预紧/其它动态链中的螺栓连接（v0.13.0 仅 `static_structural→modal→random_vibration` 链支持简化梁螺栓）、多材料动态（v0.13.0 仅上述链支持多材料）、接触/非线性、并行/分支 DAG 等。
 
 **v0.6.1 输入/结果校验**：
 
@@ -29,15 +29,28 @@
 - 所有求解模板在 `GenerateMesh` 后会回读实际 `ElementSize` 与 `UseAdaptiveSizing=False`；不匹配/读取失败会让 setup 失败。`results.json` 的 `mesh_element_size_mm` 是实际回读值（请求值见 `mesh_element_size_requested_mm`）。
 - `config/defaults.yaml` 是已实现默认值的参考表（不被 pipeline 加载）；实际默认值以结果 assumptions 为准。
 
+## 单位制（v0.14.0）
+
+- 所有 Mechanical 批处理运行（`workbench_batch` 及 SRS/热-结构链 journal）在发送 setup 脚本前把 `ExtAPI.DataModel.Project.UnitSystem` 同步为 **StandardNMM（mm, kg, N, s, mV, mA）**；回读写入 `unit_system.txt`（`requested=StandardNMM` / `before=` / `after=StandardNMM`），失败 fail-closed。
+- 结果 JSON 中的原始字符串按当前单位制回读（如 `2 [mm]`、`32.1 [MPa]`、`1000 [N]`）；`pipeline_result.json` / `metrics` 仍按单位感知换算为 SI（m/Pa/N）。
+
+## 材质牌号库（v0.11.0）
+
+- `config/material_library.yaml` 保存牌号 → 物性（`properties` 必填 E/nu/rho，可选 k/cp/屈服/抗拉）与 `source` 来源注释；`CAE_AUTO_MATERIAL_LIBRARY` 可换路径。内置 `5052-H34`、`6061-T651`（含 aliases）。
+- `materials[]` 可只写 `{target: body:cavity, grade: 5052-H34}`（不写 properties）：结构路由只取 E/nu/rho，热路由取 k/cp；显式 `properties` 永远优先，且显式多写未应用字段仍按原规则拒绝。
+- 未知牌号：报错含 `material.properties` 与库路径；往 YAML 加一条即扩展。已接入 static_loads（含螺栓）、static_multimaterial、random_vibration、harmonic、transient、SRS（命中库则 override，未命中走模型默认）、steady_thermal、thermal_static_chain、workflow；`thermal_structural_one_way` 命中库的 grade 会被显式拒绝（原型未接材料覆盖）。
+- **Engineering Data 库（v0.12.0）**：牌号库同步生成 `materials/engineering_data/ANSYS-SKILL-Materials.xml`（Workbench Engineering Data MatML，含 k/cp/屈服/抗拉）；`material-library list|sync|add` 管理；本机 Workbench 已把该文件注册为库 `ANSYS-SKILL-Materials` 并启用。新牌号在门 1 首次出现时用 `material-library add --grade ... --e ... --nu ... --rho ...` 写入 YAML 并重建 XML。求解时赋材优先级：显式 properties > 项目 Engineering Data 同名材料 > Engineering Data 库 XML；模板把 body 赋为命名材料（如 `6061-T651`）而非只改默认材料数值。
+
 ## 简化梁螺栓连接（v0.8.0）
 
-- 适用：电源腔体+盖板等两零件用螺钉连接的静力装配；仅 `static_loads`（单材料）路由。`bolts[].connection` 当前仅支持 `beam`。
+- 适用：电源腔体+盖板等两零件用螺钉连接的静力装配；v0.12.0 支持 `static_loads`（单材料）与 `static_multimaterial`（多材料 + gravity/多 force/pressure）静态路由。`bolts[].connection` 当前仅支持 `beam`。
+- 孔对候选（v0.12.0）：`bolt-candidates <inventory.json> --reference-body N --mobile-body M` 输出同轴孔对建议（位置/轴线/建议直径范围），确认后写入 `bolts[]`；只建议不自动落盘。
 - 建模：每颗螺钉为一根圆截面等效梁，连接 `reference_body`(如腔体) 与 `mobile_body`(如盖板) 的同轴孔圆柱面；两零件贴合面不绑定，自动生成的 `ContactRegion` 会被抑制（只传递相对力/变形，避免面绑定过刚）。
 - 默认螺钉材料：**304 不锈钢**（E=193 GPa, ν=0.30, ρ=7930 kg/m³，模型材料名 `BOLT_304_STAINLESS`）。修改方式：① 写 `material: "304"` 等别名；② `material: 任意名称` + `material_properties: {youngs_modulus_Pa, poisson_ratio, density_kg_m3}`（导入为 `BOLT_MAT_nn`）；③ `material` 写模型中已有 ASCII 材料名且不给 properties。
 - 必要输入：`position_mm`、`axis`、`diameter_mm`（或 `effective_diameter_mm`）、`connection: beam`、`reference_body`、`mobile_body`；`materials[].target` 必须同时覆盖这两个 body（例如规则 `body:all` 解析到 `[0,1]`）。
 - 自动找孔：需要先用当前版本 `inventory` 重新盘点（输出圆柱面 `surface_type/radius_raw/axis_point_raw/axis_direction_raw`）；默认位置容差 0.5 mm、轴线 3°、孔径 0.55–1.45×名义半径；0 个/多个候选都会报出候选原因，不猜孔。手工兜底：`reference_face_ids: [id]` + `mobile_face_ids: [id]`（每侧 1 个面，必须属于对应 body）。
 - 模板：`templates/bolt_connection_template.yaml`；完整说明/真机基准/边界：`docs/BOLT_CONNECTIONS.md`。夹具示例：`cases/_benchmarks/bolt_cover_case/case.yaml`。
-- 不支持：`preload_N` 预紧、螺纹接触/摩擦/滑移、多材料或 workflow/动态链中的螺栓（会明确拒绝）。
+- 不支持：`preload_N` 预紧、螺纹接触/摩擦/滑移、workflow/动态链中的螺栓（会明确拒绝）；多材料静态已支持（v0.12.0）。
 
 ## 两个决策门与 study（v0.9.1）
 
@@ -45,7 +58,8 @@ v0.9.1 把流程改成「**门 1（模型级，`start-case`）→ 边界条件�
 
 **门 1（模型级几何前处理，必须由用户选择）**
 
-- 模型到位后**必须由用户三选一**：A 不优化 / B 优化·保守（选 mode，用默认规则）/ C 优化·精细（给一份 SIM-GEOM-OPT YAML）。Agent 按 `SKILL.md` 步骤 0 的模板提问，不得代选；`start-case --decision` 必填。
+- **单模型**：模型到位后**必须由用户三选一**：A 不优化 / B 优化·保守（选 mode，用默认规则）/ C 优化·精细（给一份 SIM-GEOM-OPT YAML）。Agent 按 `SKILL.md` 步骤 0 的模板提问，不得代选；`start-case --decision` 必填。
+- **装配模式（v0.10.0，多零件推荐）**：输入 `assembly.yaml`（`parts: [{id, file}]`，每件单实体、已按配合坐标导出）与 `gate1_decisions.yaml`；对**每个子零件**分别问 A 不优化（`skip`）/ B 优化·保守（`conservative`）/ C 优化·精细（`fine`，SIM-GEOM-OPT YAML）/ D 自定义（`custom`：用户写删什么/留什么/保护哪里，Agent 生成 YAML 回显确认，原话记 `request`）。命令 `start-case --assembly assembly.yaml --decisions gate1_decisions.yaml --study-id <id>`：逐件独立优化 → 按清单顺序 compound 装配（不融合）→ 盘点 → 体积+面数+顶点数指纹映射 `body_roles` → 骨架 case 预填 `body:<role>` selection_rules。MVP 不做摆放变换；详见 `docs/GEOMETRY_OPTIMIZATION.md` §2.1。
 - 优化会删小圆角 / 倒角 / 碎面 / 小孔 / 凸台，不划网格、不求解，另存新 STEP，原始模型不动；无保护区时子技能自动保守不删小孔/小凸台。
 - 命令：`start-case <model.step> --decision skip|optimize --study-id <id> [--mode structural|thermal-steady|thermal-transient|icepak] [--config geom.yaml] [--study-root DIR] [--timeout-s 300]`。`optimize` 不传 `--mode` 时默认 `structural`；`--config` 的 `mode` 与 `--mode` 必须一致。默认 study 根 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\studies`。
 - study 目录 `<study-root>/<study-id>/` 含：`study.json`、`01_geometry/`（最终模型：skip 为 `source.<ext>`；optimize 为 `final.step` 并附 `optimization_result.json`）、`02_inventory/observed_inventory.json`（对最终模型真机盘点一次）、`03_case/case.yaml`（骨架：`mesh.decision: ask`、`model.file` 指最终几何、materials/loads/supports/selection_rules 注释待补全）、`runs/`。

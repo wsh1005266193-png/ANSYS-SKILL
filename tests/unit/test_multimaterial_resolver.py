@@ -352,7 +352,6 @@ def test_single_material_is_rejected_by_multimaterial_resolver() -> None:
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("gravity", GravitySpec(direction=(0.0, 0.0, -1.0))),
         ("thermal", ThermalSpec(sources=[HeatSource(target="body:A", power_W=1.0)])),
         ("bolts", [BoltSpec(id="B1", position_mm=(0.0, 0.0, 0.0))]),
         (
@@ -377,34 +376,46 @@ def test_unsupported_physics_is_rejected_not_ignored(field: str, value: object) 
         build_multimaterial_static_setup_from_case(_case(**{field: value}), _inventory(), element_size_mm=2.0)
 
 
-@pytest.mark.parametrize(
-    "loads,message",
-    [
-        ([], "单个 force"),
-        (
-            [
-                PressureLoad(type="pressure", target="face:tip", value_Pa=1000.0),
-            ],
-            "单个 force",
-        ),
-        (
-            [
-                MomentLoad(type="moment", target="face:tip", vector_Nm=(0.0, 0.0, 1.0)),
-            ],
-            "单个 force",
-        ),
-        (
-            [
-                ForceLoad(type="force", target="face:tip", vector_N=(1000.0, 0.0, 0.0)),
-                ForceLoad(type="force", target="face:tip", vector_N=(0.0, 10.0, 0.0)),
-            ],
-            "单个 force",
-        ),
-    ],
-)
-def test_only_one_force_load_is_accepted(loads: list[object], message: str) -> None:
-    with pytest.raises(UnsupportedStaticScope, match=message):
-        build_multimaterial_static_setup_from_case(_case(loads=loads), _inventory(), element_size_mm=2.0)
+def test_gravity_is_accepted_in_multimaterial_resolver() -> None:
+    resolved = build_multimaterial_static_setup_from_case(
+        _case(loads=[], gravity=GravitySpec(direction=(0.0, 0.0, -1.0), acceleration_m_s2=9.80665)),
+        _inventory(),
+        element_size_mm=2.0,
+    )
+    setup = resolved.setup
+    assert setup.gravity is not None
+    assert setup.gravity.acceleration_vector_m_s2() == pytest.approx((0.0, 0.0, -9.80665))
+    assert setup.forces == () and setup.pressures == ()
+    assert setup.force_face_ids == ()
+
+
+def test_multimaterial_accepts_multiple_forces_and_pressure_and_rejects_moment_and_empty() -> None:
+    loads = [
+        ForceLoad(type="force", target="face:tip", vector_N=(1000.0, 0.0, 0.0)),
+        ForceLoad(type="force", target="face:tip", vector_N=(0.0, 10.0, 0.0)),
+        PressureLoad(type="pressure", target="face:tip", value_Pa=1000.0),
+    ]
+    resolved = build_multimaterial_static_setup_from_case(
+        _case(loads=loads), _inventory(), element_size_mm=2.0
+    )
+    setup = resolved.setup
+    assert len(setup.forces) == 2
+    assert len(setup.pressures) == 1
+    assert setup.pressures[0].magnitude_Pa == 1000.0
+    # 兼容旧字段：单力场景沿用第一个 force
+    assert setup.force_face_ids == setup.forces[0].face_ids
+    assert setup.force_vector_N == (1000.0, 0.0, 0.0)
+
+    with pytest.raises(UnsupportedStaticScope, match="至少需要 gravity"):
+        build_multimaterial_static_setup_from_case(
+            _case(loads=[]), _inventory(), element_size_mm=2.0
+        )
+    with pytest.raises(UnsupportedStaticScope, match="只支持 force/pressure"):
+        build_multimaterial_static_setup_from_case(
+            _case(loads=[MomentLoad(type="moment", target="face:tip", vector_Nm=(0.0, 0.0, 1.0))]),
+            _inventory(),
+            element_size_mm=2.0,
+        )
 
 
 def test_multiple_fixed_supports_rejected() -> None:

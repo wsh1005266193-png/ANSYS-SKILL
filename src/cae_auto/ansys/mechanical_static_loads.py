@@ -32,6 +32,8 @@ import math
 import re
 from dataclasses import dataclass
 
+from cae_auto.engineering_data import material_xml_for_override
+
 from .materials_import import LinearElasticMaterial, build_matml_library
 from .mechanical_bolts import BeamBoltEquivalent
 from .mechanical_static import SingleMaterialOverride
@@ -274,6 +276,49 @@ BOLT_COUNT = @BOLT_COUNT@
 BOLTS_JSON = @BOLTS_JSON@
 BOLTS = json.loads(BOLTS_JSON)
 BOLT_MATERIALS_XML = @BOLT_MATERIALS_XML@
+MATERIAL_XML = @MATERIAL_XML@
+
+
+def _prefer_engineering_data_material(model):
+    if not MATERIAL_ENABLED:
+        return
+    name = MATERIAL_LABEL
+    if not name:
+        return
+    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+    matches = [m for m in materials if str(m.Name) == name]
+    if len(matches) == 0:
+        xml_path = os.path.join(RD, "engineering_data_material.xml")
+        fh = open(xml_path, "wb")
+        try:
+            fh.write(unicode(MATERIAL_XML).encode("utf-8"))
+        finally:
+            fh.close()
+        model.Materials.Import(xml_path)
+        try:
+            model.Materials.RefreshMaterials()
+        except Exception:
+            pass
+        materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+        matches = [m for m in materials if str(m.Name) == name]
+    if len(matches) != 1:
+        raise Exception(
+            "cannot resolve Engineering Data named material %r (matches=%d)"
+            % (name, len(matches))
+        )
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    for body in bodies:
+        body.Material = name
+    try:
+        model.Materials.RefreshMaterials()
+    except Exception:
+        pass
+    assigned = sorted(set([str(b.Material) for b in bodies]))
+    if assigned != [name]:
+        raise Exception(
+            "Engineering Data named material assignment mismatch: %r (expected %r)"
+            % (assigned, [name])
+        )
 
 STATUS_PATH = os.path.join(RD, "mech_status.txt")
 RESULT_PATH = os.path.join(RD, "results.json")
@@ -773,6 +818,7 @@ def create_bolt_beams(model):
 
 def main():
     model = ExtAPI.DataModel.Project.Model
+    _prefer_engineering_data_material(model)
     bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
     if not bodies:
         raise RuntimeError("no bodies in imported model")
@@ -938,6 +984,7 @@ def render_mechanical_static_loads_setup(
         "@MATERIAL_E_PA@": repr(float(config.material.youngs_modulus_Pa) if config.material else 0.0),
         "@MATERIAL_NU@": repr(float(config.material.poisson_ratio) if config.material else 0.0),
         "@MATERIAL_DENSITY@": repr(float(config.material.density_kg_m3) if config.material else 0.0),
+        "@MATERIAL_XML@": json.dumps(material_xml_for_override(config.material)),
         "@GRAVITY_ENABLED@": "True" if gravity_enabled else "False",
         "@GRAVITY_ACCEL_VECTOR_M_S2@": json.dumps(gravity_vector),
         "@FORCE_LOADS@": json.dumps(force_payload),
