@@ -1,4 +1,4 @@
-# 用户输入与统一流水线交接说明（v0.13.0）
+# 用户输入与统一流水线交接说明（v1.0.0）
 
 ## 当前可以一键运行的范围
 
@@ -29,7 +29,7 @@
 - 所有求解模板在 `GenerateMesh` 后会回读实际 `ElementSize` 与 `UseAdaptiveSizing=False`；不匹配/读取失败会让 setup 失败。`results.json` 的 `mesh_element_size_mm` 是实际回读值（请求值见 `mesh_element_size_requested_mm`）。
 - `config/defaults.yaml` 是已实现默认值的参考表（不被 pipeline 加载）；实际默认值以结果 assumptions 为准。
 
-## 单位制（v0.14.0）
+## 单位制（v0.14.0 起；v1.0.0 定版）
 
 - 所有 Mechanical 批处理运行（`workbench_batch` 及 SRS/热-结构链 journal）在发送 setup 脚本前把 `ExtAPI.DataModel.Project.UnitSystem` 同步为 **StandardNMM（mm, kg, N, s, mV, mA）**；回读写入 `unit_system.txt`（`requested=StandardNMM` / `before=` / `after=StandardNMM`），失败 fail-closed。
 - 结果 JSON 中的原始字符串按当前单位制回读（如 `2 [mm]`、`32.1 [MPa]`、`1000 [N]`）；`pipeline_result.json` / `metrics` 仍按单位感知换算为 SI（m/Pa/N）。

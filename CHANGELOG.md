@@ -2,6 +2,22 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [1.0.0] - 2026-12-22
+
+### 正式版 — 首次 V1.0.0 定版
+
+- **版本**：`VERSION` / `pyproject.toml` / `src/cae_auto/__init__.py` → `1.0.0`；Git tag `v1.0.0`；归档快照 `G:\AI\05_archive\snapshots\ANSYS-SKILL-v1.0.0\`（只读追溯，活跃源码仍在本仓库）。
+- **定版能力基线（v0.10.0–v0.14.0 累计）**：门 1 装配模式逐件优化（skip/conservative/fine/custom）→ compound 装配 → 盘点与 body↔role 指纹绑定；统一材质牌号库（5052-H34 / 6061-T651，grade-only）与 Workbench Engineering Data 集成；多材料静态 + gravity/多力/压力 + 简化梁螺栓（含 `bolt-candidates` 孔对建议）；`static_structural → modal → random_vibration` 链多材料/多活动体/简化梁螺栓；`StandardNMM`（mm, kg, N, s）单位制强制同步与 `unit_system.txt` 证据；门 2 `case.mesh`（ask/default/explicit/convergence）与 `mesh-convergence` 多档收敛研究；`study` 目录与 `run-case --study` 登记；离线单测 **3204 passed**。
+- **定版真机验收（DZ097 腔体+盖板）**：`G:\AI\04_tests\dz097_full_pipeline_20261222\`
+  - 输入与门 1：`03.04.01.0182-QW8.034.179-腔体-CV1.0.STEP`（1 实体）+ `03.04.02.0126-QW8.040.116-盖板-CV1.0.STEP`（5 实体；用户确认忽略 4 个 5×5×5 小块）；两件均 B 优化·保守（腔体 face 467→192，盖板 face 82→34）；原始盖板与腔体坐标系不一致，用户确认后绕 X 轴 +90° 对齐并嵌入腔体顶部 z=18.5~20 沉槽（相交体积 0）；装配 `final.step` 2 实体 SHA-256 `4fefdf92d13d82969e78d98a7b97997cb952b433328dce60b31a4231caf02bf9`，`body_roles={0:cavity,1:cover}`。
+  - 边界与工况：固定 face 787（腔体 z=0 外底面，20788.4 mm²）；8×M3 简化梁螺栓（8 对同轴孔，轴 −Z，z=12.75）；材质库 grade 5052-H34 / 6061-T651；−Z 1 g；Z 向 16 点 PSD（seed 20261221）；门 2 用户选择 C 收敛研究。
+  - 收敛研究 `conv01`（`study\runs\dz097_full_pipeline\conv01`）：3 档 2.8 / 2.0 / 1.428571 mm 全部 `succeeded`；`converged=false`，唯一超标项 `static_equivalent_stress_max_Pa`（L2 493530.48 → L3 462324.70 Pa，变化 6.32% > 5%）；其余指标 L2→L3 变化 0.04%~0.26%（静力位移 0.0011729、反力 0.0004175、RV 位移 0.0011461、RV 应力 0.0026083）。用户选择 L3 网格。
+  - 正式 `r01`（`study\runs\dz097_full_pipeline\r01`；L3 显式 1.4285714285714286 mm，189,233 单元 / 388,163 节点）：`succeeded`（331.641 s，`manifest_verified=true`，`transport_ok=true`，`readback_status=OK`）；Static Structural / Modal / Random Vibration 三分析 `Solved`；`material_mode=imported_engineering_data_matml_per_body`、`all_material_checks_passed=1`、`body_materials_after_assign` = 0:5052-H34 / 1:6061-T651；`bolt_count=8`、`bolt_contact_suppression.suppressed_count=1`；固定 face 787 `FullyDefined`；`unit_system before/after=StandardNMM`；`mesh.ElementSize` 回读 `1.4285714285714286 [mm]`。
+  - `r01` 指标：静力最大总变形 `1.6814607311847767e-6 m`、最大等效应力 `462324.702569243 Pa`、固定面反力 `2.366877108471355 N`；模态前 6 阶 `471.0304643012 / 721.5575375724 / 876.8342836768 / 954.1230170356 / 1281.308732646 / 1377.23949119 Hz`；RV 1σ 方向变形 `4.9341101199388503e-5 m`、1σ 等效应力 `12293149.471282959 Pa`；4× 线性度标定 `9.868220239877701e-5 m` / `24586298.942565918 Pa`。
+  - 只读重开 `proj.wbpj` 探针（`work\reopen_probe\probe_mech.json`）确认：3 分析 Solved、Static 含 Standard Earth Gravity（Z = −9806.65 mm/s²）与 Fixed Support（face 787）、Modal 含 Pre-Stress (Static Structural)、RV 含 Modal 初始条件与 PSD G Acceleration、8 根梁 `Bolt_B01..B08`（radius 1.5 [mm]、BOLT_304_STAINLESS、Suppressed False）、两体材料 5052-H34/6061-T651、`Project.UnitSystem=StandardNMM`、`mesh.ElementSize=1.4285714285714286 [mm]`。
+  - 已知口径：`study-status` 报 `stale/case_changed`（`start-case` 写出骨架 case 后人工补全/改 mesh 未刷新 study.json 哈希；runs 登记不受影响）。
+- **已知边界**：独立动态链多材料/螺栓、螺栓预紧/接触非线性、FR4 正交各向异性材料、plan 诊断分层、study 哈希刷新命令、多实例 role 消歧仍未实现（详见 `SKILL.md` 与 `docs/`）。
+
 ## [0.14.0] - 2026-12-22
 
 ### Added — 机械单位制同步（StandardNMM = mm, kg, N, s）
