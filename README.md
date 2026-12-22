@@ -1,6 +1,6 @@
 # ANSYS-SKILL
 
-ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块做发布引用；**唯一源码维护位置仍是本仓库**（子技能 `sim-geom-opt` 也不再单设仓库/子模块）。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v1.0.0**（定版：门 1 装配模式逐件优化与装配（skip/conservative/fine/custom）+ 统一材质牌号库与 Engineering Data + 多材料静态+重力/多力/压力+简化梁螺栓 + 预应力 RV 链多材料/多体/梁螺栓 + `StandardNMM` 单位制同步 + 两个决策门：模型级 `start-case`/study 目录、case 级 `case.mesh` 与 `mesh-convergence` 收敛研究；定版真机验收 DZ097 腔体+盖板+8×M3 螺栓全流程，见 `CHANGELOG.md` `[1.0.0]`；定版归档快照见 `G:\AI\05_archive\snapshots\ANSYS-SKILL-v1.0.0\`）。
+ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块做发布引用；**唯一源码维护位置仍是本仓库**（子技能 `sim-geom-opt` 也不再单设仓库/子模块）。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v1.0.1**（文档口径修正版，能力基线同 v1.0.0 定版：门 1 装配模式逐件优化与装配（skip/conservative/fine/custom）+ 统一材质牌号库与 Engineering Data + 多材料静态+重力/多力/压力+简化梁螺栓 + 预应力 RV 链多材料/多体/梁螺栓 + `StandardNMM` 单位制同步 + 两个决策门：模型级 `start-case`/study 目录、case 级 `case.mesh` 与 `mesh-convergence` 收敛研究；定版真机验收 DZ097 腔体+盖板+8×M3 螺栓全流程，见 `CHANGELOG.md` `[1.0.0]`；定版归档快照见 `G:\AI\05_archive\snapshots\ANSYS-SKILL-v1.0.0\`）。
 
 ## 内容
 

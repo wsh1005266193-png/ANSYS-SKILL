@@ -52,6 +52,9 @@ thermal:
       max_jacobian_ratio: 20.0
       require_mesh_nonempty: true
   fluid:
+    # 预留段（未实现）：`medium: fluid` 当前在网格契约层显式拒绝
+    # （cae_auto/meshing/thermal/contract.py），此段仅供后续 Fluent 分支
+    # 沿用，当前网格运行不加载/不使用。
     # Fluent Meshing (watertight) for a fluid / conjugate-heat-transfer domain.
     # `global_max_size_mm: auto` derives from the imported CAD bounding box via
     # `bbox_diagonal_divisor`; anything else must be a positive size in mm.

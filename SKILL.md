@@ -5,7 +5,7 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 
 # ANSYS Automation（2026-12-22 更新）
 
-当前发布版本：`1.0.0`（V1.0.0 定版：门 1 装配模式逐件优化/装配 + 统一材质牌号库与 Engineering Data + 多材料静态+重力/多力/压力+简化梁螺栓 + **预应力 RV 链多材料/多体/梁螺栓** + `StandardNMM` 单位制同步 + 门 2 网格决策与 `mesh-convergence` 收敛研究；单模型 `start-case` 与两个决策门保持兼容；定版真机验收见 `CHANGELOG.md` `[1.0.0]`；见 `VERSION` / `docs/GEOMETRY_OPTIMIZATION.md` / `docs/MESHING.md` / `docs/BOLT_CONNECTIONS.md` / `docs/AUDIT_REMEDIATION_2026-12-19.md`）。
+当前发布版本：`1.0.1`（文档口径修正版，能力基线同 V1.0.0 定版：门 1 装配模式逐件优化/装配 + 统一材质牌号库与 Engineering Data + 多材料静态+重力/多力/压力+简化梁螺栓 + **预应力 RV 链多材料/多体/梁螺栓** + `StandardNMM` 单位制同步 + 门 2 网格决策与 `mesh-convergence` 收敛研究；单模型 `start-case` 与两个决策门保持兼容；定版真机验收见 `CHANGELOG.md` `[1.0.0]`；见 `VERSION` / `docs/GEOMETRY_OPTIMIZATION.md` / `docs/MESHING.md` / `docs/BOLT_CONNECTIONS.md` / `docs/AUDIT_REMEDIATION_2026-12-19.md`）。
 
 ## 当前定位与真实边界
 

@@ -1,4 +1,4 @@
-# 用户输入与统一流水线交接说明（v1.0.0）
+# 用户输入与统一流水线交接说明（v1.0.1）
 
 ## 当前可以一键运行的范围
 
@@ -89,7 +89,7 @@ v0.9.1 把流程改成「**门 1（模型级，`start-case`）→ 边界条件�
 ## 建议用户交付的最小输入包
 
 1. `CAD`：STEP（`.step/.stp`）或可在 Workbench 导入的格式，单位声明（通常 mm）。
-2. 材料：每个体/体的物理名和目标牌号；显式 `properties`（E/ν/ρ）是 static、随机振动/谐响应/瞬态/疲劳/拓扑及全部 workflow 链的必需项；`steady_thermal` 可显式允许模型默认材料（`--allow-model-default-material`）或给 k/cp；SRS 可选显式单材料 E/ν/ρ override（k/cp、强度字段不接受）；`thermal_static_chain` 需统一材料卡 E/ν/ρ/k/cp。牌号库映射尚未实现，不会静默使用默认钢材。
+2. 材料：每个体/体的物理名和目标牌号；已接入材质牌号库的路由（见下文「材质牌号库（v0.11.0）」）可只写 `grade` 由 `config/material_library.yaml` 解析，也可写显式 `properties`（E/ν/ρ，显式优先；未知牌号或缺路由所需字段会报错，不会静默使用默认钢材）；未接入的路由仍要求显式 `properties`。`steady_thermal` 可显式允许模型默认材料（`--allow-model-default-material`）或给 k/cp；SRS 可选显式单材料 E/ν/ρ override（k/cp、强度字段不接受）；`thermal_static_chain` 需统一材料卡 E/ν/ρ/k/cp；`thermal_structural_one_way` 命中库的 grade 会被显式拒绝。
 3. 坐标系：清楚说明重力方向、载荷方向、固定面、发热体/面和功率 W、PSD/SRS 数据、谐响应频率范围/阻尼、瞬态时程、疲劳 S-N 曲线（用户提供）。
 4. 如果只有几何位置/面描述：先 `inventory`（或 `start-case` 的 `02_inventory`）导出 body/face ID 与面清单，把清单给用户手动指定 face id，再通过 `selection_rules` 指定；当前生产脚本不按“底面/安装孔”猜面，v0.9.1 也没有按几何特征自动选面的新规则与面法向字段。
 5. 验收：材料强度/许用值、变形/应力/温度限值、网格收敛/允许偏差；没有这些则只报告数值与假设，不签发合格结论。

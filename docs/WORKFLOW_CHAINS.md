@@ -99,12 +99,12 @@ workflow:
 用户只给工况描述时，由 agent 按以下顺序拟定 `case.yaml`，不确定项不猜：
 
 1. **拆任务块**：识别是否存在“先静态预应力/预紧，再模态，再做随机振动/SRS”或热→静力、静力→疲劳/拓扑、模态→谐响应/瞬态等前后依赖；v0.7.0 已落地的 9 条链见 §1/§6（全部要求严格线性依赖），其余组合按当前否定边界说明。
-2. **必问/必填项**：CAD 文件、材料（显式 E/ν/ρ；热链还需 k/cp；疲劳需用户 S-N 曲线；谐响应/瞬态需阻尼与频率范围/时程）、固定面、静态载荷（或重力）、PSD 表（频率-幅值）、激励方向等按所选路由/链给全。
+2. **必问/必填项**：CAD 文件、材料（显式 E/ν/ρ 或已接入路由的 grade 牌号库；热链还需 k/cp；疲劳需用户 S-N 曲线；谐响应/瞬态需阻尼与频率范围/时程）、固定面、静态载荷（或重力）、PSD 表（频率-幅值）、激励方向等按所选路由/链给全。
 3. **可拟定的默认值**（写入结果 assumptions；适用于 v0.6.0 基线链）：网格尺寸 2.0 mm（强制生效并回读）；模态 6 阶；阻尼 1%；PSD 线性度 4× 标定；`config/defaults.yaml` 是参考表，pipeline 不读取它。v0.7.0 新链的阻尼、时程、S-N 曲线、拓扑约束等均为显式输入，不设隐式默认。
 4. **校验**：`plan` 通过 → `inventory` 得到真实 face/body ID（inventory 自动写入 `model_sha256`；旧盘点缺哈希需重新盘点或显式 `--allow-unverified-inventory`，不匹配始终拒绝）→ 把 `selection_rules` 换成真实 ID → `run-case`。
 5. **交付解读**：静态段给位移/应力/支反力；RV 段给 1σ 位移/等效应力与 4× 标定值；新链的指标/限制见 `CHANGELOG.md` `[0.7.0]` 与 `results.json` assumptions；结果只在该模型/边界/假设下有效。
 
-## 6. v0.7.0 已接通单组与 workflow 链（真机已验证）
+## 6. v0.7.0 已接通单组与 workflow 链（真机已验证；v0.13.0 的 bolts/多材料/多体扩展见 §4）
 
 - **新单组 / 新链能力**：
   - `harmonic_response`（MSUP，`modal → harmonic_response` 包装或单组；单谐波 force/pressure 激励 + 线性扫频 + 显式 `damping_ratio`；pressure 仅 `phase_deg=0`，force 沿 +Y）；
@@ -120,7 +120,7 @@ workflow:
   - `steady_thermal → static_structural`（route `thermal_static_chain`）
   - `static_structural → fatigue`（route `static_fatigue`）
   - `static_structural → topology_optimization`（route `static_topology_optimization`）
-- **输入契约**：顶层新增 `harmonic_response`、`transient_structural`、`fatigue`、`topology_optimization` 严格模型；`workflow` 顶层输入覆盖校验对未编排字段报错；`bolts`/`requested_metrics`/`coupling` 在 workflow 模式显式拒绝。
+- **输入契约**：顶层新增 `harmonic_response`、`transient_structural`、`fatigue`、`topology_optimization` 严格模型；`workflow` 顶层输入覆盖校验对未编排字段报错；v0.13.0 起 `bolts` 仅在 `static_structural → modal → random_vibration` 链开放，其它 workflow 链显式拒绝；`requested_metrics`/`coupling` 在 workflow 模式显式拒绝。
 - **限制**：未接入 `static→modal→SRS`、预应力 harmonic/transient、热-结构下游动力学链（`steady_thermal→static→modal/RV/SRS/harmonic/transient`）、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则链与 Design Validation 下游链；transient `direct`、harmonic `full`、压力谐波非零相位、多材料动态、接触/非线性等不在本轮。详见 `CHANGELOG.md` `[0.7.0]`。
 
 ## 7. 后续扩展点

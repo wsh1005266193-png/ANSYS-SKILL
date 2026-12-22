@@ -2,6 +2,15 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [1.0.1] - 2026-12-22
+
+### Fixed — 文档口径同步与网格默认值注释
+
+- **`docs/USER_INPUT_GUIDE.md`**：修正「建议用户交付的最小输入包」第 2 条仍写「牌号库映射尚未实现」及「显式 properties 为全部 workflow 链必需项」的过期表述，改为与 v0.11.0 材质牌号库（grade-only 解析，显式 properties 优先）一致；补注 `thermal_structural_one_way` 命中库的 grade 仍显式拒绝。
+- **`docs/WORKFLOW_CHAINS.md`**：修正 §6「`bolts` 在 workflow 模式显式拒绝」的过期描述，改为 v0.13.0 口径：`bolts` 仅在 `static_structural → modal → random_vibration` 链开放，其它 workflow 链显式拒绝；`requested_metrics`、`coupling` 在 workflow 模式仍全部拒绝；同步 §5 材料必问项与 §6 标题说明。
+- **`config/mesh_defaults.yaml`**：`thermal.fluid` 段补充「预留段（未实现），`medium: fluid` 显式拒绝，当前网格运行不使用」注释，避免被误读为已支持 Fluent 流体网格；段本身保留（schema 校验与测试依赖）。
+- **版本**：`VERSION` / `pyproject.toml` / `src/cae_auto/__init__.py` → `1.0.1`；无代码行为变更（`study-status` 无自动刷新 `case.sha256` 命令仍作为已知限制记录于 `[1.0.0]` 与 `docs/USER_INPUT_GUIDE.md`）。
+
 ## [1.0.0] - 2026-12-22
 
 ### 正式版 — 首次 V1.0.0 定版
