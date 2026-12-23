@@ -34,6 +34,32 @@ def _copy_fixture(tmp_path: Path, mesh: dict | None = None) -> Path:
 
 def _extra_doc(*, min_eq: float, max_skew: float = 0.2, nodes: int = 100, elements: int = 200) -> dict:
     return {
+        "mesh_controls": {
+            "expected": {
+                "global_size_mm": 2.0,
+                "element_order": None,
+                "capture_curvature": None,
+                "curvature_normal_angle_deg": None,
+                "growth_rate": None,
+                "refinements": [],
+                "methods": [],
+                "use_adaptive_sizing": False,
+                "mesh_optimization": False,
+                "target_quality": None,
+            },
+            "readback": {
+                "global_size": "2 [mm]",
+                "element_order": "ProgramControlled",
+                "use_adaptive_sizing": "False",
+                "capture_curvature": "True",
+                "curvature_normal_angle": "30 [deg]",
+                "growth_rate": "1.3",
+                "mesh_optimization": "False",
+                "target_quality": "0",
+                "methods": [],
+                "sizings": [],
+            },
+        },
         "mesh_stats": {"nodes": nodes, "elements": elements},
         "quality": {
             "ElementQuality": {
@@ -311,3 +337,198 @@ def test_apply_mesh_extras_invalid_gate_from_constructed_spec_returns_error(
     assert error.startswith("网格质量门槛校验/评估失败: ")
     assert "max_skewness" in error
     assert "mesh_quality_gates_passed" not in extra
+
+
+def _write_extra(run_dir: Path, doc: dict) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "mesh_extra.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_apply_mesh_extras_missing_mesh_controls_fails(tmp_path: Path) -> None:
+    case = load_case_file(_copy_fixture(tmp_path, mesh={"decision": "explicit"})).case
+    doc = _extra_doc(min_eq=0.5)
+    doc.pop("mesh_controls")
+    run_dir = tmp_path / "run"
+    _write_extra(run_dir, doc)
+    extra, error = pipeline._apply_mesh_extras(case, run_dir, {})
+    assert error is not None and "mesh_controls" in error
+
+
+def test_apply_mesh_extras_control_mismatch_fails(tmp_path: Path) -> None:
+    case = load_case_file(_copy_fixture(tmp_path, mesh={"decision": "explicit"})).case
+    doc = _extra_doc(min_eq=0.5)
+    doc["mesh_controls"]["expected"]["growth_rate"] = 1.3
+    doc["mesh_controls"]["readback"]["growth_rate"] = "1.4"
+    run_dir = tmp_path / "run"
+    _write_extra(run_dir, doc)
+    extra, error = pipeline._apply_mesh_extras(case, run_dir, {})
+    assert error is not None and "GrowthRate" in error
+    assert "mesh_nodes" in extra
+
+
+def test_apply_mesh_extras_quality_error_fails_without_gates(tmp_path: Path) -> None:
+    case = load_case_file(_copy_fixture(tmp_path, mesh={"decision": "explicit"})).case
+    doc = _extra_doc(min_eq=0.5)
+    doc["quality"]["ElementQuality"]["error"] = "boom"
+    run_dir = tmp_path / "run"
+    _write_extra(run_dir, doc)
+    _extra, error = pipeline._apply_mesh_extras(case, run_dir, {})
+    assert error is not None and "ElementQuality" in error
+
+
+def test_apply_mesh_extras_compute_quality_error_fails_without_gates(tmp_path: Path) -> None:
+    case = load_case_file(_copy_fixture(tmp_path, mesh={"decision": "explicit"})).case
+    doc = _extra_doc(min_eq=0.5)
+    doc["compute_quality_error"] = "RuntimeError('compute boom')"
+    run_dir = tmp_path / "run"
+    _write_extra(run_dir, doc)
+    _extra, error = pipeline._apply_mesh_extras(case, run_dir, {})
+    assert error is not None and "ComputeMeshQualityMetrics" in error
+
+
+def test_apply_mesh_extras_missing_or_bad_stats_fails_without_gates(tmp_path: Path) -> None:
+    case = load_case_file(_copy_fixture(tmp_path, mesh={"decision": "explicit"})).case
+    for index, stats in enumerate((None, {}, {"nodes": 0, "elements": 0}, {"error": "stat boom"})):
+        doc = _extra_doc(min_eq=0.5)
+        if stats is None:
+            doc.pop("mesh_stats")
+        else:
+            doc["mesh_stats"] = stats
+        run_dir = tmp_path / f"run{index}"
+        _write_extra(run_dir, doc)
+        _extra, error = pipeline._apply_mesh_extras(case, run_dir, {})
+        assert error is not None and "mesh_stats" in error
+
+
+def test_apply_mesh_extras_quality_profile_thermal_uses_thermal_defaults(tmp_path: Path) -> None:
+    thermal_case = load_case_file(
+        _copy_fixture(
+            tmp_path / "thermal",
+            mesh={
+                "decision": "explicit",
+                "quality_profile": "thermal_solid",
+                "quality_gates": {"max_aspect_ratio": 20.0},
+            },
+        )
+    ).case
+    run_thermal = tmp_path / "thermal" / "run"
+    _write_extra(run_thermal, _extra_doc(min_eq=0.22))
+    extra, error = pipeline._apply_mesh_extras(thermal_case, run_thermal, {})
+    assert error is None
+    assert extra["mesh_quality_gates_passed"] is True
+
+    structural_case = load_case_file(
+        _copy_fixture(
+            tmp_path / "structural",
+            mesh={
+                "decision": "explicit",
+                "quality_profile": "structural",
+                "quality_gates": {"max_aspect_ratio": 20.0},
+            },
+        )
+    ).case
+    run_structural = tmp_path / "structural" / "run"
+    _write_extra(run_structural, _extra_doc(min_eq=0.22))
+    extra2, error2 = pipeline._apply_mesh_extras(structural_case, run_structural, {})
+    assert error2 is not None and "网格质量门槛未通过" in error2
+    assert extra2["mesh_quality_gates_passed"] is False
+
+
+def test_precheck_case_mesh_refinements_rejects_bad_body_before_run(tmp_path: Path) -> None:
+    case_path = _copy_fixture(
+        tmp_path,
+        mesh={
+            "decision": "explicit",
+            "refinements": [{"target": "body", "body_indices": [999], "size_mm": 0.5}],
+        },
+    )
+    run_root = tmp_path / "runs"
+    with pytest.raises(ValueError, match="mesh.refinements 预检失败"):
+        pipeline.run_case(case_path, run_id="pre01", run_root=run_root)
+    assert not (run_root / "case" / "pre01").exists()
+
+
+def test_precheck_case_mesh_refinements_rejects_unknown_face(tmp_path: Path) -> None:
+    case_path = _copy_fixture(
+        tmp_path,
+        mesh={
+            "decision": "explicit",
+            "refinements": [{"target": "face", "face_ids": [999999], "size_mm": 0.5}],
+        },
+    )
+    with pytest.raises(ValueError, match="mesh.refinements 预检失败"):
+        pipeline.run_case(case_path, run_id="pre02", run_root=tmp_path / "runs")
+
+
+def _doc_with_full_controls() -> dict:
+    doc = _extra_doc(min_eq=0.5)
+    doc["mesh_controls"]["expected"] = {
+        "global_size_mm": 1.5,
+        "element_order": "quadratic",
+        "capture_curvature": True,
+        "curvature_normal_angle_deg": 25.0,
+        "growth_rate": 1.3,
+        "refinements": [
+            {"target": "face", "ids": [3], "size_mm": 0.8, "behavior": "hard"}
+        ],
+        "methods": [],
+        "use_adaptive_sizing": False,
+        "mesh_optimization": False,
+        "target_quality": None,
+    }
+    doc["mesh_controls"]["readback"] = {
+        "global_size": "1.5 [mm]",
+        "element_order": "Quadratic",
+        "use_adaptive_sizing": "False",
+        "capture_curvature": "True",
+        "curvature_normal_angle": "25 [deg]",
+        "growth_rate": "1.3",
+        "mesh_optimization": "False",
+        "target_quality": "0",
+        "methods": [],
+        "sizings": [
+            {
+                "target": "face",
+                "selected_entity_ids": [3],
+                "readback": {
+                    "name": "Face Sizing",
+                    "type": "ElementSize",
+                    "element_size": "0.8 [mm]",
+                    "behavior": "Hard",
+                    "suppressed": "False",
+                    "location_ids": [3],
+                },
+            }
+        ],
+    }
+    return doc
+
+
+def test_apply_mesh_extras_full_controls_pass(tmp_path: Path) -> None:
+    case = load_case_file(_copy_fixture(tmp_path, mesh={"decision": "explicit"})).case
+    run_dir = tmp_path / "run"
+    _write_extra(run_dir, _doc_with_full_controls())
+    extra, error = pipeline._apply_mesh_extras(case, run_dir, {})
+    assert error is None
+    assert extra["mesh_nodes"] == 100
+    assert extra["mesh_min_element_quality"] == pytest.approx(0.5)
+
+
+def test_apply_mesh_extras_sizing_location_mismatch_fails(tmp_path: Path) -> None:
+    case = load_case_file(_copy_fixture(tmp_path, mesh={"decision": "explicit"})).case
+    doc = _doc_with_full_controls()
+    doc["mesh_controls"]["readback"]["sizings"][0]["readback"]["location_ids"] = [4]
+    run_dir = tmp_path / "run"
+    _write_extra(run_dir, doc)
+    _extra, error = pipeline._apply_mesh_extras(case, run_dir, {})
+    assert error is not None and "refinements[0]" in error
+
+
+def test_apply_mesh_extras_accepts_localized_sizing_names(tmp_path: Path) -> None:
+    case = load_case_file(_copy_fixture(tmp_path, mesh={"decision": "explicit"})).case
+    doc = _doc_with_full_controls()
+    doc["mesh_controls"]["readback"]["sizings"][0]["readback"]["name"] = "面尺寸调整"
+    run_dir = tmp_path / "run"
+    _write_extra(run_dir, doc)
+    _extra, error = pipeline._apply_mesh_extras(case, run_dir, {})
+    assert error is None

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -120,6 +121,16 @@ def _mesh_settings_summary(spec: Any) -> dict[str, Any]:
         "element_order": None if spec is None else spec.element_order,
         "refinement_count": 0 if spec is None else len(spec.refinements),
         "quality_gates": {} if spec is None else dict(spec.quality_gates),
+        "quality_profile": None if spec is None else getattr(spec, "quality_profile", None),
+        "method": None if spec is None else getattr(spec, "method", None),
+        "methods": [] if spec is None else [
+            {"method": m.method, "body_indices": list(m.body_indices)}
+            for m in getattr(spec, "methods", [])
+        ],
+        "gate_mode": None if spec is None else getattr(spec, "gate_mode", None),
+        "use_adaptive_sizing": None if spec is None else getattr(spec, "use_adaptive_sizing", None),
+        "mesh_optimization": None if spec is None else getattr(spec, "mesh_optimization", None),
+        "target_quality": None if spec is None else getattr(spec, "target_quality", None),
     }
 
 
@@ -187,6 +198,28 @@ def _resolve_mesh_options(case: CaseSpec, *, element_size_mm: float) -> tuple[An
         }
         for item in spec.refinements
     )
+    methods = tuple(
+        {"method": item.method, "body_indices": list(item.body_indices)}
+        for item in getattr(spec, "methods", [])
+    )
+    thresholds: tuple[tuple[str, float], ...] = ()
+    gate_mode = getattr(spec, "gate_mode", None) or "strict"
+    if gate_mode == "balanced" and spec.quality_gates:
+        from cae_auto.meshing.common.defaults import structural_defaults, thermal_solid_defaults
+        from cae_auto.meshing.common.quality import merge_quality_gates
+
+        profile = getattr(spec, "quality_profile", None)
+        defaults = (
+            thermal_solid_defaults()["quality_gates"]
+            if profile == "thermal_solid"
+            else structural_defaults()["quality_gates"]
+        )
+        merged = merge_quality_gates(defaults, spec.quality_gates)
+        thresholds = (
+            ("ElementQuality", float(merged["min_element_quality"])),
+            ("Skewness", float(merged["max_skewness"])),
+            ("AspectRatio", float(merged["max_aspect_ratio"])),
+        )
     return (
         MeshOptions(
             growth_rate=spec.growth_rate,
@@ -195,6 +228,12 @@ def _resolve_mesh_options(case: CaseSpec, *, element_size_mm: float) -> tuple[An
             element_order=spec.element_order,
             refinements=refinements,
             write_quality=True,
+            method=getattr(spec, "method", None) or "program_controlled",
+            methods=methods,
+            use_adaptive_sizing=bool(getattr(spec, "use_adaptive_sizing", None) or False),
+            mesh_optimization=bool(getattr(spec, "mesh_optimization", None) or False),
+            target_quality=getattr(spec, "target_quality", None),
+            custom_warning_thresholds=thresholds,
         ),
         effective_size,
     )
@@ -217,14 +256,41 @@ def _parse_mesh_count(value: Any) -> int | None:
     return None
 
 
+def _validate_case_mesh_refinements(case: CaseSpec, inventory: Mapping[str, Any]) -> None:
+    """P0-1: pre-check case.mesh explicit refinements against inventory before launch."""
+    spec = case.mesh
+    if spec is None or spec.decision != "explicit" or not spec.refinements:
+        return
+    from cae_auto.meshing.backends.mechanical_mesh import RefinementPlan
+    from cae_auto.meshing.common.geometry import validate_refinements_against_inventory
+
+    items = []
+    for item in spec.refinements:
+        items.append(
+            RefinementPlan(
+                kind=item.target,
+                size_mm=float(item.size_mm),
+                behavior=item.behavior,
+                body_indices=tuple(int(x) for x in (item.body_indices or ())),
+                face_ids=tuple(int(x) for x in (item.face_ids or ())),
+            )
+        )
+    try:
+        validate_refinements_against_inventory(items, inventory)
+    except ValueError as exc:
+        raise ValueError(f"mesh.refinements 预检失败: {exc}") from exc
+
+
 def _apply_mesh_extras(
     case: CaseSpec, run_dir: Path, metrics: dict[str, Any]
 ) -> tuple[dict[str, Any], str | None]:
     """Read mesh_extra.json (explicit mesh) and merge stats/quality into metrics.
 
-    Returns (extra_metrics, error_or_None). Only called when MeshOptions were passed,
-    i.e. the case asked for explicit mesh settings; quality_gates are evaluated only
-    when the case gives them explicitly (older/default cases keep old behavior).
+    Returns (extra_metrics, error_or_None). Fail-closed: missing/corrupted
+    stats, quality records, compute error or control readback all return an
+    error even when the case did not declare quality_gates. Quality gates are
+    evaluated only when the case gives them explicitly; the default gate
+    profile is structural unless ``quality_profile: thermal_solid`` is set.
     """
     extra_path = run_dir / "mesh_extra.json"
     if not extra_path.is_file():
@@ -236,20 +302,66 @@ def _apply_mesh_extras(
     if not isinstance(extra, dict):
         return {}, "mesh_extra.json 不是 JSON 对象"
 
-    from cae_auto.meshing.common.defaults import structural_defaults
+    from cae_auto.meshing.common.case_controls import check_case_mesh_controls
+    from cae_auto.meshing.common.defaults import structural_defaults, thermal_solid_defaults
     from cae_auto.meshing.common.quality import (
         evaluate_quality_gates,
+        mechanical_metric_errors,
         merge_quality_gates,
         normalize_mechanical_metrics,
     )
 
-    raw_stats = extra.get("mesh_stats") if isinstance(extra.get("mesh_stats"), dict) else {}
-    raw_quality = extra.get("quality") if isinstance(extra.get("quality"), dict) else {}
-    normalized = normalize_mechanical_metrics(raw_quality)
+    errors: list[str] = []
+    control_check = check_case_mesh_controls(extra.get("mesh_controls"))
+    if extra.get("mesh_controls_error"):
+        errors.append(f"网格控制回读异常: {extra.get('mesh_controls_error')}")
+    if not control_check["ok"]:
+        details = control_check.get("errors") or ["回读校验失败"]
+        errors.append("网格控制回读不一致: " + "; ".join(str(item) for item in details[:6]))
 
-    extra_metrics: dict[str, Any] = {}
+    compute_error = extra.get("compute_quality_error")
+    if compute_error:
+        errors.append(f"网格质量指标计算失败 (ComputeMeshQualityMetrics): {compute_error}")
+
+    raw_stats_raw = extra.get("mesh_stats")
+    if not isinstance(raw_stats_raw, Mapping):
+        errors.append("mesh_extra.json 缺少 mesh_stats 对象")
+        raw_stats: Mapping[str, Any] = {}
+    else:
+        raw_stats = raw_stats_raw
+        if raw_stats.get("error"):
+            errors.append(f"mesh_stats 读取失败: {raw_stats.get('error')}")
     nodes = _parse_mesh_count(raw_stats.get("nodes"))
     elements = _parse_mesh_count(raw_stats.get("elements"))
+    if raw_stats_raw is not None and (nodes is None or elements is None or nodes <= 0 or elements <= 0):
+        errors.append(f"mesh_stats 缺少有效 nodes/elements（nodes={raw_stats.get('nodes')!r}, elements={raw_stats.get('elements')!r}）")
+
+    raw_quality_raw = extra.get("quality")
+    if not isinstance(raw_quality_raw, Mapping) or not raw_quality_raw:
+        errors.append("mesh_extra.json 缺少 quality 指标记录")
+        raw_quality: Mapping[str, Any] = {}
+        normalized: dict[str, dict[str, float | None]] = {}
+    else:
+        raw_quality = raw_quality_raw
+        metric_errors = mechanical_metric_errors(raw_quality)
+        if metric_errors:
+            errors.append(
+                "网格质量指标读取失败: "
+                + "; ".join(f"{name}: {message}" for name, message in metric_errors.items())
+            )
+        normalized = normalize_mechanical_metrics(raw_quality)
+        for metric_name, fields in (
+            ("ElementQuality", ("minimum", "average", "maximum")),
+            ("Skewness", ("minimum", "maximum")),
+            ("AspectRatio", ("minimum", "maximum")),
+            ("JacobianRatio", ("minimum", "maximum")),
+        ):
+            record = normalized.get(metric_name) or {}
+            missing = [field for field in fields if record.get(field) is None]
+            if missing:
+                errors.append(f"网格质量指标 {metric_name} 缺失或无法解析: {missing}")
+
+    extra_metrics: dict[str, Any] = {}
     if nodes is not None:
         extra_metrics["mesh_nodes"] = nodes
     if elements is not None:
@@ -266,14 +378,28 @@ def _apply_mesh_extras(
         if value is not None:
             extra_metrics[key] = value
 
+    if errors:
+        return extra_metrics, "; ".join(errors)
+
     override_gates = case.mesh.quality_gates if case.mesh is not None else {}
     if not override_gates:
         return extra_metrics, None
 
     try:
-        defaults = structural_defaults()["quality_gates"]
+        profile = getattr(case.mesh, "quality_profile", None) if case.mesh is not None else None
+        if profile == "thermal_solid":
+            defaults = thermal_solid_defaults()["quality_gates"]
+        else:
+            defaults = structural_defaults()["quality_gates"]
         gates = merge_quality_gates(defaults, override_gates)
-        gate_result = evaluate_quality_gates(gates, normalized, raw_stats)
+        gate_result = evaluate_quality_gates(
+            gates,
+            normalized,
+            raw_stats,
+            native_stats=extra.get("ansys_quality_stats"),
+            custom_exceedance=extra.get("custom_exceedance"),
+            gate_mode=getattr(case.mesh, "gate_mode", None) or "strict",
+        )
     except Exception as exc:
         return extra_metrics, "网格质量门槛校验/评估失败: " + str(exc)
     extra_metrics["mesh_quality_gates_passed"] = bool(gate_result["passed"])
@@ -435,6 +561,11 @@ def preview_case(
         blockers.append(
             "mesh.decision=ask 待用户决策；请先询问用户网格方案（default / explicit / convergence）后修改 case.mesh"
         )
+    if isinstance(inventory_data, dict):
+        try:
+            _validate_case_mesh_refinements(case, inventory_data)
+        except ValueError as exc:
+            blockers.append(str(exc))
     one_shot = bool(
         route_error is None
         and single_route is not None
@@ -1521,6 +1652,9 @@ def run_case(
         inventory = json.loads(inv_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"inventory JSON 无法解析: {inv_path}: {exc}") from exc
+    if not isinstance(inventory, Mapping):
+        raise ValueError(f"inventory 不是 JSON 对象: {inv_path}")
+    _validate_case_mesh_refinements(case, inventory)
     route, template, setup_script, readback_script, assumptions, resolution, resolved_obj = _prepare_route(
         case,
         inventory,

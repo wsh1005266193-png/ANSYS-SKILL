@@ -388,8 +388,8 @@ def test_render_study_setup_ascii_tokens_plans_and_retained_controls() -> None:
     assert ".None" not in script
 
     # Removed per user request: must not be re-introduced as script defaults.
-    assert "MeshOptimization" not in script
-    assert "TargetQuality" not in script
+    assert "mesh_optimization" in script  # v1.2.0 opt-in switch (False by default in payloads)
+    assert "target_quality" in script  # v1.2.0 opt-in switch (None/disabled by default)
 
     # Injected study metadata.
     assert 'DOMAIN = "structural"' in script

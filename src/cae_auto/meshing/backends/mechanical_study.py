@@ -47,6 +47,45 @@ _STUDY_CONVERGENCE_NOTE = (
 )
 
 
+def _quality_progression(runs: Sequence[Mapping[str, Any]], *, tolerance: float = 0.05) -> dict[str, Any]:
+    """L4 diagnostic: quality should not regress as the mesh is refined."""
+    if len(runs) < 2:
+        return {"enabled": False, "tolerance": tolerance, "ok": None, "violations": []}
+    higher_better = (("ElementQuality", "minimum"), ("ElementQuality", "average"))
+    lower_better = (
+        ("Skewness", "maximum"),
+        ("AspectRatio", "maximum"),
+        ("JacobianRatio", "maximum"),
+    )
+    violations: list[dict[str, Any]] = []
+    for previous, current in zip(runs, runs[1:]):
+        for metric_name, field in higher_better + lower_better:
+            prev_record = (previous.get("metrics") or {}).get(metric_name) or {}
+            curr_record = (current.get("metrics") or {}).get(metric_name) or {}
+            prev_value = prev_record.get(field)
+            curr_value = curr_record.get(field)
+            if not isinstance(prev_value, (int, float)) or not isinstance(curr_value, (int, float)):
+                continue
+            if isinstance(prev_value, bool) or isinstance(curr_value, bool):
+                continue
+            denom = max(abs(float(prev_value)), 1e-300)
+            delta = (float(curr_value) - float(prev_value)) / denom
+            regressed = delta < -tolerance if (metric_name, field) in higher_better else delta > tolerance
+            if regressed:
+                violations.append(
+                    {
+                        "from_level": previous.get("level"),
+                        "to_level": current.get("level"),
+                        "metric": metric_name,
+                        "field": field,
+                        "previous": float(prev_value),
+                        "current": float(curr_value),
+                        "relative_change": delta,
+                    }
+                )
+    return {"enabled": True, "tolerance": tolerance, "ok": not violations, "violations": violations}
+
+
 def _empty_controls(plan: MechanicalMeshPlan) -> dict[str, Any]:
     return {
         "global_size_ok": False,
@@ -69,6 +108,14 @@ def _empty_controls(plan: MechanicalMeshPlan) -> dict[str, Any]:
         "growth_rate_ok": False,
         "requested_growth_rate": float(plan.growth_rate),
         "readback_growth_rate": None,
+        "mesh_optimization_ok": False,
+        "requested_mesh_optimization": bool(plan.mesh_optimization),
+        "readback_mesh_optimization": None,
+        "target_quality_ok": False,
+        "requested_target_quality": None if plan.target_quality is None else float(plan.target_quality),
+        "readback_target_quality": None,
+        "methods_ok": False,
+        "method_details": [],
         "refinements_ok": False,
         "refinement_details": [],
         "all_ok": False,
@@ -88,6 +135,7 @@ def run_mechanical_study(
     stage_name: str,
     title: str,
     assumptions: Sequence[str],
+    case_mesh_block: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     validate_run_id(run_id)
     items = list(plans)
@@ -157,7 +205,14 @@ def run_mechanical_study(
         metrics = normalize_mechanical_metrics(raw_metrics) if has_rec else {}
         if metric_error:
             metrics = {}
-        quality = evaluate_quality_gates(spec.quality_gates, metrics, mesh_stats)
+        quality = evaluate_quality_gates(
+            spec.quality_gates,
+            metrics,
+            mesh_stats,
+            native_stats=rec_data.get("ansys_quality_stats") if hasattr(rec_data, "get") else None,
+            custom_exceedance=rec_data.get("custom_exceedance") if hasattr(rec_data, "get") else None,
+            gate_mode=getattr(spec, "gate_mode", "strict"),
+        )
         controls = applied_control_checks(plan, rec_data) if rec_data else _empty_controls(plan)
         nodes = mesh_stats.get("nodes")
         elements = mesh_stats.get("elements")
@@ -182,6 +237,8 @@ def run_mechanical_study(
             "nodes": nodes,
             "node_budget": int(plan.node_budget),
             "within_budget": bool(isinstance(nodes, int) and nodes <= int(plan.node_budget)),
+            "budget_exceeded": bool(isinstance(nodes, int) and nodes > int(plan.node_budget)),
+            "used_ratio": (float(nodes) / float(plan.node_budget)) if isinstance(nodes, int) else None,
         }
         level_error: str | None = None
         if not transport_ok:
@@ -258,6 +315,9 @@ def run_mechanical_study(
                     "ansys_quality_stats": rec_data.get("ansys_quality_stats") if rec_data else None,
                     "preview_image": rec_data.get("preview_image") if rec_data else None,
                     "preview_image_error": rec_data.get("preview_image_error") if rec_data else None,
+                    "quality_preview_images": rec_data.get("quality_preview_images") if rec_data else None,
+                    "quality_preview_error": rec_data.get("quality_preview_error") if rec_data else None,
+                    "custom_exceedance": rec_data.get("custom_exceedance") if rec_data else None,
                     "generate_seconds": rec_data.get("generate_seconds") if rec_data else None,
                     "compute_metrics_warning": compute_warning,
                     "errors": rec_data.get("errors") if rec_data else None,
@@ -273,6 +333,11 @@ def run_mechanical_study(
         overall_status = "quality_failed"
     else:
         overall_status = "failed"
+
+    quality_progression = _quality_progression(runs, tolerance=0.05)
+    if getattr(spec, "gate_mode", "strict") == "balanced" and quality_progression.get("ok") is False and overall_status == "succeeded":
+        overall_status = "quality_failed"
+        phase_errors.append("L4 质量单调性回退（balanced 模式）：" + str(quality_progression.get("violations")[:2]))
 
     error: str | None = None
     if overall_status != "succeeded":
@@ -321,6 +386,7 @@ def run_mechanical_study(
         "inventory_path": str(spec.inventory_path) if spec.inventory_path else None,
         "levels": levels,
         "plans": audits,
+        "quality_progression": quality_progression,
         "assumptions": list(assumptions),
         "transport_ok": transport_ok,
         "transport": json.loads(batch.to_json()),
@@ -334,6 +400,20 @@ def run_mechanical_study(
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
     }
     write_json(run_dir / "mesh_study_quality.json", audit_payload)
+
+    case_mesh_block_path: Path | None = None
+    if case_mesh_block is not None:
+        from ..common.case_mesh_export import format_case_mesh_block_yaml
+
+        case_mesh_block_path = run_dir / "case_mesh_block.yaml"
+        case_mesh_block_path.write_text(
+            format_case_mesh_block_yaml(
+                case_mesh_block,
+                source=f"{spec.case_id}/{run_id} ({domain}, medium level)",
+                level="medium",
+            ),
+            encoding="utf-8",
+        )
 
     # Combined human-readable report (one report per level + a top summary)
     summary_lines = [
@@ -367,6 +447,7 @@ def run_mechanical_study(
     summary_lines += [
         "",
         f"- 总体状态：**{overall_status}**；节点计数随档位严格递增：**{progression_ok}**（仅当全部档位实际生成网格且节点数逐档严格增加时为 true；不代表质量门槛或数值收敛通过）。",
+        f"- L4 质量单调性（2–5% 噪声容差）：**{quality_progression.get('ok')}**；violations：{len(quality_progression.get('violations') or [])}。",
         f"- {_STUDY_CONVERGENCE_NOTE}",
         "",
     ]
@@ -444,6 +525,8 @@ def run_mechanical_study(
         "workbench_stdout.log",
         "workbench_stderr.log",
     ]
+    if case_mesh_block_path is not None:
+        evidence_names.append("case_mesh_block.yaml")
     try:
         manifest_info = finalize_manifest(
             run_dir,
@@ -499,9 +582,12 @@ def run_mechanical_study(
         "node_progression": [{"level": lv, "nodes": v} for lv, v in nodes_seq],
         "element_progression": [{"level": lv, "elements": v} for lv, v in elements_seq],
         "monotonic_refinement_observed": progression_ok,
+        "quality_progression": quality_progression,
         "convergence_note": _STUDY_CONVERGENCE_NOTE,
         "report_path": str(run_dir / "mesh_study_report.md"),
         "quality_path": str(run_dir / "mesh_study_quality.json"),
+        "case_mesh_block_path": str(case_mesh_block_path) if case_mesh_block_path is not None else None,
+        "case_mesh_block": dict(case_mesh_block) if case_mesh_block is not None else None,
         **manifest_info,
         "error": error,
     }

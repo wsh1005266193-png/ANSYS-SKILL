@@ -15,9 +15,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from ..backends.mechanical_mesh import ELEMENT_ORDERS, RefinementPlan
+from ..backends.mechanical_mesh import BodyMethodPlan, ELEMENT_ORDERS, RefinementPlan
 from ..common.defaults import thermal_solid_defaults
 from ..common.geometry import validate_raw_length_unit
+from ..common.methods import parse_methods
+from ..common.selectors import validate_face_selectors
 from ..common.quality import merge_quality_gates
 from ..common.run_support import validate_case_id
 from ..common.yaml_io import load_yaml_mapping
@@ -34,6 +36,16 @@ _SOLID_ALLOWED_KEYS = {
     "curvature_normal_angle_deg",
     "capture_curvature",
     "element_order",
+    "quality_plots",
+    "size_strategy",
+    "method",
+    "methods",
+    "gate_mode",
+    "use_adaptive_sizing",
+    "mesh_optimization",
+    "target_quality",
+    "auto_refine",
+    "face_selectors",
     "refinements",
     "quality_gates",
     "refinement_factor",
@@ -62,6 +74,16 @@ class ThermalSolidMeshSpec:
     refinement_factor: float
     raw_length_unit: str = "mm"
     allow_unverified_inventory: bool = False
+    quality_plots: str = "primary"
+    size_strategy: str = "legacy"
+    method: str = "program_controlled"
+    methods: tuple[BodyMethodPlan, ...] = ()
+    gate_mode: str = "strict"
+    use_adaptive_sizing: bool = False
+    mesh_optimization: bool = False
+    target_quality: float | None = None
+    auto_refine: bool = False
+    face_selectors: tuple[dict, ...] = ()
 
 
 def _num(value: Any, label: str, *, minimum: float | None = None, maximum: float | None = None) -> float:
@@ -130,8 +152,8 @@ def _parse_refinements(raw: Any) -> tuple[RefinementPlan, ...]:
                 raise ValueError(f"{label} 为 face 目标时不能给 body_indices")
             faces: list[int] = []
             for value in raw_faces:
-                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                    raise ValueError(f"{label}.face_ids 只能含非负整数，实际含 {value!r}")
+                if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                    raise ValueError(f"{label}.face_ids 只能含正整数，实际含 {value!r}")
                 faces.append(value)
             if len(set(faces)) != len(faces):
                 raise ValueError(f"{label}.face_ids 含重复项")
@@ -214,12 +236,46 @@ def _parse_thermal_solid(
         minimum=1.0,
         maximum=179.0,
     )
-    capture_curvature = raw.get("capture_curvature", True)
+    capture_curvature = raw.get("capture_curvature", cfg.get("capture_curvature", True))
     if not isinstance(capture_curvature, bool):
         raise ValueError("capture_curvature 必须是布尔值 true/false")
     element_order = raw.get("element_order", cfg["element_order"])
     if element_order not in ELEMENT_ORDERS:
         raise ValueError(f"element_order 必须是 {list(ELEMENT_ORDERS)} 之一，实际 {element_order!r}")
+    quality_plots = raw.get("quality_plots", cfg.get("quality_plots", "primary"))
+    if quality_plots not in ("primary", "all", "none"):
+        raise ValueError(f"quality_plots 必须是 'primary' | 'all' | 'none'，实际 {quality_plots!r}")
+    size_strategy = raw.get("size_strategy", cfg.get("size_strategy", "legacy"))
+    if size_strategy not in ("legacy", "auto_v2"):
+        raise ValueError(f"size_strategy 必须是 'legacy' | 'auto_v2'，实际 {size_strategy!r}")
+    method = raw.get("method", cfg.get("mesh_method", "program_controlled"))
+    if method not in ("program_controlled", "automatic", "sweep", "hex_dominant", "multi_zone", "tetra_patch_conforming", "tetra_patch_independent"):
+        raise ValueError(f"method 非法: {method!r}")
+    raw_methods = parse_methods(raw.get("methods"), label="methods")
+    methods = tuple(BodyMethodPlan(method=item["method"], body_indices=tuple(item["body_indices"])) for item in raw_methods)
+    for item in methods:
+        item.validate()
+    gate_mode = raw.get("gate_mode", cfg.get("gate_mode", "strict"))
+    if gate_mode not in ("strict", "balanced"):
+        raise ValueError(f"gate_mode 必须是 'strict' | 'balanced'，实际 {gate_mode!r}")
+    use_adaptive_sizing = raw.get("use_adaptive_sizing", cfg.get("use_adaptive_sizing", False))
+    if not isinstance(use_adaptive_sizing, bool):
+        raise ValueError("use_adaptive_sizing 必须是布尔值 true/false")
+    mesh_optimization = raw.get("mesh_optimization", False)
+    if not isinstance(mesh_optimization, bool):
+        raise ValueError("mesh_optimization 必须是布尔值 true/false")
+    raw_target_quality = raw.get("target_quality")
+    target_quality = None
+    if raw_target_quality is not None:
+        target_quality = _num(raw_target_quality, "target_quality", minimum=1e-9, maximum=1.0)
+        if target_quality <= 0.0:
+            raise ValueError(f"target_quality 必须 > 0，实际 {raw_target_quality!r}")
+    auto_refine = raw.get("auto_refine", False)
+    if not isinstance(auto_refine, bool):
+        raise ValueError("auto_refine 必须是布尔值 true/false")
+    face_selectors = tuple(validate_face_selectors(raw.get("face_selectors")))
+    if (auto_refine or face_selectors) and inventory_path is None:
+        raise ValueError("给出 auto_refine/face_selectors 时必须同时提供 inventory")
     quality_gates = merge_quality_gates(cfg["quality_gates"], raw.get("quality_gates"))
     refinement_factor = _num(
         raw.get("refinement_factor", cfg["refinement_factor"]),
@@ -253,6 +309,16 @@ def _parse_thermal_solid(
         refinement_factor=refinement_factor,
         raw_length_unit=raw_length_unit,
         allow_unverified_inventory=allow_unverified_inventory,
+        quality_plots=str(quality_plots),
+        size_strategy=str(size_strategy),
+        method=str(method),
+        methods=methods,
+        gate_mode=str(gate_mode),
+        use_adaptive_sizing=use_adaptive_sizing,
+        mesh_optimization=mesh_optimization,
+        target_quality=target_quality,
+        auto_refine=auto_refine,
+        face_selectors=face_selectors,
     )
 
 

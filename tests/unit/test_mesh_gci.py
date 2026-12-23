@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from cae_auto.gci import (
+    classify_and_order,
+    effective_refinement_ratio,
+    evaluate_metric_gci,
+    metric_role,
+    summarize_gci,
+)
+
+
+def test_nasa_three_grid_vector() -> None:
+    # NASA GRC example: fine->coarse values (0.97050, 0.96854, 0.96178), r=2
+    rec = evaluate_metric_gci(
+        [0.96178, 0.96854, 0.97050],
+        [2.0, 1.0, 0.5],
+        None,
+        p_theory=2.0,
+        tolerance=0.05,
+        role="primary",
+    )
+    assert rec["convergence_type"] == "monotonic_convergence"
+    assert rec["observed_order_p"] == pytest.approx(1.7861696, rel=1e-6)
+    assert rec["gci_fine_pct"] == pytest.approx(0.103083, rel=1e-4)
+    assert rec["gci_mid_pct"] == pytest.approx(0.356249, rel=1e-4)
+    assert rec["asymptotic_ratio"] == pytest.approx(1.002024, rel=1e-4)
+    assert rec["extrapolated_value"] == pytest.approx(0.9713003, rel=1e-5)
+    assert rec["verdict"] == "pass"
+
+
+def test_nonuniform_r_iteration_recovers_analytic_order() -> None:
+    h = [2.24, 1.4, 1.0]  # coarse -> fine
+    values = [100.0 + 0.1 * x * x for x in h]
+    rec = evaluate_metric_gci(values, h, None, p_theory=2.0, tolerance=0.05)
+    assert rec["observed_order_p"] == pytest.approx(2.0, abs=1e-6)
+    direct = math.log((values[0] - values[1]) / (values[1] - values[2])) / math.log(1.4)
+    assert abs(rec["observed_order_p"] - direct) > 0.1
+    assert rec["r_source"] == "nominal"
+    assert rec["verdict"] == "pass"
+
+
+def test_effective_refinement_ratio_uses_elements() -> None:
+    n = [1000, 8000, 64000]  # coarse -> fine; doubling r in 3D
+    rec = evaluate_metric_gci(
+        [100.0, 102.0, 102.5],
+        [4.0, 2.0, 1.0],
+        n,
+        p_theory=2.0,
+        tolerance=0.05,
+    )
+    assert rec["r_source"] == "elements"
+    assert rec["r21_effective"] == pytest.approx(2.0)
+    assert rec["r32_effective"] == pytest.approx(2.0)
+    assert effective_refinement_ratio(1000, 8000) == pytest.approx(2.0)
+    assert effective_refinement_ratio(0, 10) is None
+
+
+def test_two_level_assumed_order_never_pass() -> None:
+    rec = evaluate_metric_gci([10.0, 10.1], [2.0, 1.0], None, p_theory=1.0, tolerance=0.05)
+    assert rec["p_source"] == "assumed"
+    assert rec["fs"] == 3.0
+    assert rec["asymptotic_ratio"] is None
+    assert rec["verdict"] == "warn"
+    assert "two_level_assumed_order" in rec["reasons"]
+
+
+def test_monotonic_divergence_fails_with_negative_order() -> None:
+    # coarse 1.0, mid 1.2, fine 1.3 -> eps21=0.1, eps32=-0.2? choose sequence with 0<rho<1
+    order = classify_and_order(1.3, 1.2, 1.1, 2.0, 2.0)  # eps21=-0.1, eps32=-0.1 -> rho=1 degenerate
+    assert order["type"] == "non_asymptotic"
+    # increasing increments: fine=1.0, mid=1.1, coarse=1.3 => eps21=0.1, eps32=0.2 -> rho? 2 -> converging;
+    # divergence: fine=1.0, mid=1.3, coarse=1.35 => eps21=0.3, eps32=0.05 -> rho=0.1667
+    div = classify_and_order(1.0, 1.3, 1.35, 2.0, 2.0)
+    assert div["type"] == "monotonic_divergence"
+    assert div["p_status"] == "negative"
+    rec = evaluate_metric_gci([1.35, 1.3, 1.0], [2.0, 1.0, 0.5], None, p_theory=2.0)
+    assert rec["verdict"] == "fail"
+    assert rec["gci_fine_pct"] is None
+
+
+def test_oscillatory_convergence_can_warn_but_not_pass() -> None:
+    order = classify_and_order(1.0, 1.2, 0.9, 2.0, 2.0)  # eps21=0.2, eps32=-0.3 -> rho=-1.5
+    assert order["type"] == "oscillatory_convergence"
+    assert order["p"] is not None and order["p"] > 0
+    rec = evaluate_metric_gci([0.9, 1.2, 1.0], [2.0, 1.0, 0.5], None, p_theory=2.0, tolerance=1.0)
+    assert rec["verdict"] in ("warn", "fail")
+    assert rec["verdict"] != "pass"
+    assert "oscillatory_convergence" in rec["reasons"]
+
+
+def test_gci_exceeds_tolerance_fails() -> None:
+    rec = evaluate_metric_gci([10.0, 11.0, 11.2], [2.0, 1.0, 0.5], None, p_theory=2.0, tolerance=0.001)
+    assert rec["gci_fine_pct"] > 100 * 0.001
+    assert rec["verdict"] == "fail"
+    assert "gci_exceeds_tolerance" in rec["reasons"]
+
+
+def test_crosses_zero_warns() -> None:
+    rec = evaluate_metric_gci([-1.0, 0.5, 0.7], [2.0, 1.0, 0.5], None, p_theory=2.0, tolerance=10.0)
+    assert rec["crosses_zero"] is True
+    assert rec["verdict"] == "warn"
+    assert "crosses_zero" in rec["reasons"]
+
+
+def test_zero_change_warns_and_does_not_fail() -> None:
+    rec = evaluate_metric_gci([5.0, 5.0, 5.0], [2.0, 1.0, 0.5], None, p_theory=2.0)
+    assert rec["convergence_type"] == "zero_change"
+    assert rec["gci_fine_pct"] == 0.0
+    assert rec["extrapolated_value"] == 5.0
+    assert rec["verdict"] == "warn"
+    assert "zero_change" in rec["reasons"]
+
+
+def test_missing_or_non_finite_inputs_unknown() -> None:
+    rec = evaluate_metric_gci([1.0], [1.0], None, p_theory=2.0)
+    assert rec["verdict"] == "unknown"
+    rec2 = evaluate_metric_gci([1.0, float("nan"), 2.0], [2.0, 1.0, 0.5], None)
+    assert rec2["verdict"] == "unknown"
+    rec3 = evaluate_metric_gci([0.0, 0.0, 0.0], [2.0, 1.0, 0.5], None)
+    assert rec3["verdict"] in ("fail", "unknown")
+
+
+def test_summarize_roles_and_grade() -> None:
+    assert metric_role("max_total_deformation_m") == "primary"
+    assert metric_role("max_equivalent_stress_Pa") == "diagnostic"
+    assert metric_role("strain_energy_J") == "primary"
+    assert metric_role("modal_frequency_1_Hz") == "primary"
+    assert metric_role("reaction_total_N") == "primary"
+    assert metric_role("some_other_metric") == "secondary"
+
+    by_metric = {
+        "max_total_deformation_m": {"role": "primary", "verdict": "pass", "reasons": [], "gci_fine_pct": 1.0, "observed_order_p": 2.0},
+        "strain_energy_J": {"role": "secondary", "verdict": "warn", "reasons": ["x"], "gci_fine_pct": 2.0},
+        "max_equivalent_stress_Pa": {"role": "diagnostic", "verdict": "fail", "reasons": ["stress"], "gci_fine_pct": 30.0},
+    }
+    summary = summarize_gci(by_metric)
+    assert summary["grade"] == "pass"
+    assert summary["gci_converged"] is True
+    assert summary["primary_metrics"] == ["max_total_deformation_m"]
+    assert summary["secondary_metrics"] == ["strain_energy_J"]
+    assert summary["diagnostic_metrics"] == ["max_equivalent_stress_Pa"]
+    assert summary["max_gci_fine_pct"] == 30.0
+    assert summary["worst_primary_metric"] == "max_total_deformation_m"
+
+    only_diag = summarize_gci({"max_equivalent_stress_Pa": {"role": "diagnostic", "verdict": "fail"}})
+    assert only_diag["grade"] == "unknown"
+    assert only_diag["gci_converged"] is None
+    empty = summarize_gci({})
+    assert empty["grade"] == "unknown"

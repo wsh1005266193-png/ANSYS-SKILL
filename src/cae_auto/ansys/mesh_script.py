@@ -28,6 +28,14 @@ _ELEMENT_ORDER_ENUM = {
     "program_controlled": "ElementOrder.ProgramControlled",
 }
 _QUALITY_METRICS = ("ElementQuality", "Skewness", "AspectRatio", "JacobianRatio")
+_METHOD_ENUMS = {
+    "automatic": ("Automatic", None),
+    "sweep": ("Sweep", None),
+    "hex_dominant": ("HexDominant", None),
+    "multi_zone": ("MultiZone", None),
+    "tetra_patch_conforming": ("AllTriAllTet", "PatchConforming"),
+    "tetra_patch_independent": ("AllTriAllTet", "PatchIndependent"),
+}
 
 
 @dataclass(frozen=True)
@@ -40,11 +48,49 @@ class MeshOptions:
     element_order: str | None = None  # "linear" | "quadratic" | "program_controlled"
     refinements: tuple[dict, ...] = ()  # {"target": "body"|"face", "ids": [...], "size_mm": ..., "behavior": "soft"|"hard"}
     write_quality: bool = True
+    method: str = "program_controlled"
+    methods: tuple[dict, ...] = ()  # {"method": ..., "body_indices": [...]}
+    use_adaptive_sizing: bool = False
+    mesh_optimization: bool = False
+    target_quality: float | None = None
+    custom_warning_thresholds: tuple[tuple[str, float], ...] = ()
 
 
-def _quality_lines() -> list[str]:
+def _quality_lines(options: MeshOptions | None = None) -> list[str]:
     """Return the relative-indented lines that write ``mesh_extra.json``."""
-    return [
+    opts = options if isinstance(options, MeshOptions) else MeshOptions()
+    expected = {
+        "element_order": opts.element_order,
+        "capture_curvature": opts.capture_curvature,
+        "curvature_normal_angle_deg": (
+            float(opts.curvature_normal_angle_deg)
+            if opts.capture_curvature and opts.curvature_normal_angle_deg is not None
+            else None
+        ),
+        "growth_rate": float(opts.growth_rate) if opts.growth_rate is not None else None,
+        "method": str(opts.method),
+        "methods": (
+            ([{"method": str(opts.method), "body_indices": [], "scope": "all"}]
+             if opts.method and opts.method != "program_controlled" else [])
+            + [
+                {"method": str(item.get("method")), "body_indices": [int(x) for x in item.get("body_indices", [])], "scope": "body"}
+                for item in opts.methods
+            ]
+        ),
+        "use_adaptive_sizing": bool(opts.use_adaptive_sizing),
+        "mesh_optimization": bool(opts.mesh_optimization),
+        "target_quality": None if opts.target_quality is None else float(opts.target_quality),
+        "refinements": [
+            {
+                "target": ref.get("target"),
+                "ids": [int(x) for x in ref.get("ids", [])],
+                "size_mm": float(ref.get("size_mm")),
+                "behavior": str(ref.get("behavior", "soft")),
+            }
+            for ref in opts.refinements
+        ],
+    }
+    lines: list[str] = [
         "def _mesh_json_value(value):",
         "    try:",
         "        return float(value)",
@@ -57,6 +103,21 @@ def _quality_lines() -> list[str]:
         "            return str(value)",
         "        except Exception:",
         '            return "<unprintable>"',
+        "def _mesh_text(value):",
+        "    try:",
+        '        return unicode(value).replace(u"\\x00", u"").strip()',
+        "    except Exception:",
+        "        try:",
+        "            return str(value)",
+        "        except Exception:",
+        '            return "<unprintable>"',
+        "def _mesh_safe_text(obj, name):",
+        "    try:",
+        "        return _mesh_text(getattr(obj, name))",
+        "    except Exception as exc:",
+        '        return "ERR " + repr(exc)',
+        "_MESH_EXPECTED = " + repr(expected),
+        '_MESH_EXPECTED["global_size_mm"] = _mesh_json_value(ELEMENT_SIZE_MM)',
         "try:",
         '    _mesh_extra = {"mesh_stats": {}, "quality": {}}',
         "    try:",
@@ -67,15 +128,71 @@ def _quality_lines() -> list[str]:
         "    except Exception as exc:",
         '        _mesh_extra["mesh_stats"] = {"error": repr(exc)}',
         "    try:",
+        "        _mesh_controls_rb = {",
+        '            "global_size": _mesh_safe_text(mesh, "ElementSize"),',
+        '            "element_order": _mesh_safe_text(mesh, "ElementOrder"),',
+        '            "use_adaptive_sizing": _mesh_safe_text(mesh, "UseAdaptiveSizing"),',
+        '            "capture_curvature": _mesh_safe_text(mesh, "CaptureCurvature"),',
+        '            "curvature_normal_angle": _mesh_safe_text(mesh, "CurvatureNormalAngle"),',
+        '            "growth_rate": _mesh_safe_text(mesh, "GrowthRate"),',
+        '            "mesh_optimization": _mesh_safe_text(mesh, "MeshOptimization"),',
+        '            "target_quality": _mesh_safe_text(mesh, "TargetQuality"),',
+        '            "sizings": [],',
+        '            "methods": [],',
+        "        }",
+        "        for _mesh_idx in range(len(_mesh_control_objects)):",
+        "            _mesh_obj = _mesh_control_objects[_mesh_idx]",
+        "            _mesh_rb = {",
+        '                "name": _mesh_safe_text(_mesh_obj, "Name"),',
+        '                "type": _mesh_safe_text(_mesh_obj, "Type"),',
+        '                "element_size": _mesh_safe_text(_mesh_obj, "ElementSize"),',
+        '                "behavior": _mesh_safe_text(_mesh_obj, "Behavior"),',
+        '                "suppressed": _mesh_safe_text(_mesh_obj, "Suppressed"),',
+        "            }",
+        "            try:",
+        '                _mesh_rb["location_ids"] = [int(_mesh_lid) for _mesh_lid in _mesh_obj.Location.Ids]',
+        "            except Exception as exc:",
+        '                _mesh_rb["location_ids_error"] = repr(exc)',
+        '            _mesh_rb["location_ids_before_mesh"] = _mesh_location_before_ids[_mesh_idx]',
+        "            _mesh_controls_rb[\"sizings\"].append({",
+        '                "target": _MESH_EXPECTED["refinements"][_mesh_idx]["target"],',
+        '                "selected_entity_ids": _mesh_selected_ids[_mesh_idx],',
+        '                "readback": _mesh_rb,',
+        "            })",
+        "        for _mesh_midx in range(len(_mesh_method_objects)):",
+        "            _mesh_mobj = _mesh_method_objects[_mesh_midx]",
+        "            _mesh_mrb = {",
+        '                "name": _mesh_safe_text(_mesh_mobj, "Name"),',
+        '                "method": _mesh_safe_text(_mesh_mobj, "Method"),',
+        '                "algorithm": _mesh_safe_text(_mesh_mobj, "Algorithm"),',
+        '                "suppressed": _mesh_safe_text(_mesh_mobj, "Suppressed"),',
+        '                "active": _mesh_safe_text(_mesh_mobj, "Active"),',
+        "            }",
+        "            try:",
+        '                _mesh_mrb["location_ids"] = [int(_mesh_mlid) for _mesh_mlid in _mesh_mobj.Location.Ids]',
+        "            except Exception as exc:",
+        '                _mesh_mrb["location_ids_error"] = repr(exc)',
+        '            _mesh_controls_rb["methods"].append({',
+        '                "method": _mesh_method_specs[_mesh_midx]["method"],',
+        '                "scope": _mesh_method_specs[_mesh_midx]["scope"],',
+        '                "body_indices": _mesh_method_specs[_mesh_midx]["body_indices"],',
+        '                "selected_entity_ids": _mesh_method_specs[_mesh_midx]["selected_entity_ids"],',
+        '                "readback": _mesh_mrb,',
+        "            })",
+        '        _mesh_extra["mesh_controls"] = {"expected": _MESH_EXPECTED, "readback": _mesh_controls_rb}',
+        "    except Exception as exc:",
+        '        _mesh_extra["mesh_controls_error"] = repr(exc)',
+        "    try:",
         "        mesh.ComputeMeshQualityMetrics()",
         "    except Exception as exc:",
         '        _mesh_extra["compute_quality_error"] = repr(exc)',
         "    try:",
         "        for _mesh_metric_name in (",
-        '            "ElementQuality",',
-        '            "Skewness",',
-        '            "AspectRatio",',
-        '            "JacobianRatio",',
+    ]
+    for name in _QUALITY_METRICS:
+        lines.append('            "%s",' % name)
+    lines.extend(
+        [
         "        ):",
         '            _mesh_record = {"metric": _mesh_metric_name}',
         "            try:",
@@ -97,6 +214,55 @@ def _quality_lines() -> list[str]:
         "        except Exception:",
         "            pass",
         "    try:",
+        "        _mesh_native = {}",
+        "        for _mesh_native_name in (",
+        '            "ElementQuality",',
+        '            "Skewness",',
+        '            "AspectRatio",',
+        '            "JacobianRatio",',
+        "        ):",
+        "            _mesh_native_rec = {}",
+        "            try:",
+        "                _mesh_native_enum = getattr(MeshMetricType, _mesh_native_name)",
+        "                for _mesh_native_method, _mesh_native_key in (",
+        '                    ("GetVolumeMeshQualityCountFailed", "count_failed"),',
+        '                    ("GetVolumeMeshQualityPercentageFailed", "percentage_failed"),',
+        '                    ("GetVolumeMeshQualityWarningCountFailed", "warning_count"),',
+        '                    ("GetVolumeMeshQualityWarningPercentageFailed", "warning_percentage_failed"),',
+        '                    ("GetVolumeMeshQualityErrorLimit", "error_limit"),',
+        '                    ("GetVolumeMeshQualityWarningLimit", "warning_limit"),',
+        '                    ("GetVolumeMeshQualityErrorLimitIsDefault", "error_limit_is_default"),',
+        '                    ("GetVolumeMeshQualityWarningLimitIsDefault", "warning_limit_is_default"),',
+        "                ):",
+        "                    try:",
+        "                        _mesh_native_rec[_mesh_native_key] = _mesh_json_value(getattr(mesh, _mesh_native_method)(_mesh_native_enum))",
+        "                    except Exception as exc:",
+        '                        _mesh_native_rec[_mesh_native_key + "_error"] = repr(exc)',
+        "            except Exception as exc:",
+        '                _mesh_native_rec["error"] = repr(exc)',
+        "            _mesh_native[_mesh_native_name] = _mesh_native_rec",
+        '        _mesh_extra["ansys_quality_stats"] = _mesh_native',
+        "    except Exception as exc:",
+        '        _mesh_extra["ansys_quality_stats_error"] = repr(exc)',
+        "    _mesh_custom_thresholds = " + repr([(str(k), float(v)) for k, v in opts.custom_warning_thresholds]),
+        "    if _mesh_custom_thresholds:",
+        "        _mesh_custom = {}",
+        "        for _mesh_cm_name, _mesh_cm_limit in _mesh_custom_thresholds:",
+        '            _mesh_cm_rec = {"threshold": float(_mesh_cm_limit)}',
+        "            try:",
+        "                _mesh_cm_enum = getattr(MeshMetricType, _mesh_cm_name)",
+        "                _mesh_cm_old = mesh.GetVolumeMeshQualityWarningLimit(_mesh_cm_enum)",
+        "                try:",
+        "                    mesh.SetVolumeMeshQualityWarningLimit(_mesh_cm_enum, float(_mesh_cm_limit))",
+        '                    _mesh_cm_rec["warning_count"] = _mesh_json_value(mesh.GetVolumeMeshQualityWarningCountFailed(_mesh_cm_enum))',
+        '                    _mesh_cm_rec["warning_percentage"] = _mesh_json_value(mesh.GetVolumeMeshQualityWarningPercentageFailed(_mesh_cm_enum))',
+        "                finally:",
+        "                    mesh.SetVolumeMeshQualityWarningLimit(_mesh_cm_enum, _mesh_cm_old)",
+        "            except Exception as exc:",
+        '                _mesh_cm_rec["error"] = repr(exc)',
+        "            _mesh_custom[_mesh_cm_name] = _mesh_cm_rec",
+        '        _mesh_extra["custom_exceedance"] = _mesh_custom',
+        "    try:",
         '        _mesh_extra_file = open(os.path.join(RD, "mesh_extra.json"), "wb")',
         "        try:",
         '            _mesh_extra_file.write(json.dumps(_mesh_extra, ensure_ascii=True, sort_keys=True).encode("utf-8"))',
@@ -106,14 +272,20 @@ def _quality_lines() -> list[str]:
         "        pass",
         "except Exception:",
         "    pass",
-    ]
+        ]
+    )
+    return lines
 
 
 def _options_lines(options: MeshOptions, result_var: str | None) -> list[str]:
     lines: list[str] = [
         "# " + MESH_CONTROLS_MARKER,
-        "mesh.UseAdaptiveSizing = False",
+        "mesh.UseAdaptiveSizing = " + ("True" if options.use_adaptive_sizing else "False"),
     ]
+    if options.mesh_optimization:
+        lines.append("mesh.MeshOptimization = True")
+        if options.target_quality is not None:
+            lines.append("mesh.TargetQuality = " + repr(float(options.target_quality)))
     if options.element_order is not None:
         enum_expr = _ELEMENT_ORDER_ENUM.get(options.element_order)
         if enum_expr is None:
@@ -134,7 +306,48 @@ def _options_lines(options: MeshOptions, result_var: str | None) -> list[str]:
     if options.growth_rate is not None:
         lines.append("mesh.GrowthRate = " + repr(float(options.growth_rate)))
 
+    method_specs = []
+    if options.method and options.method != "program_controlled":
+        enum_member, algo_member = _METHOD_ENUMS.get(options.method, (None, None))
+        if enum_member is None:
+            raise ValueError("unsupported mesh method: %r" % (options.method,))
+        method_specs.append({"method": options.method, "scope": "all", "body_indices": [], "method_enum": enum_member, "algorithm": algo_member})
+    for item in options.methods:
+        name = str(item.get("method"))
+        enum_member, algo_member = _METHOD_ENUMS.get(name, (None, None))
+        if enum_member is None:
+            raise ValueError("unsupported mesh method: %r" % (name,))
+        method_specs.append({"method": name, "scope": "body", "body_indices": [int(x) for x in item.get("body_indices", [])], "method_enum": enum_member, "algorithm": algo_member})
+    lines.append("_mesh_method_objects = []")
+    lines.append("_mesh_method_specs = " + repr(method_specs))
+    if method_specs:
+        lines.append("bodies = list(ExtAPI.DataModel.Project.Model.Geometry.GetChildren(DataModelObjectCategory.Body, True))")
+        lines.extend([
+            "for _ms in _mesh_method_specs:",
+            "    mobj = mesh.AddAutomaticMethod()",
+            "    _mesh_method_objects.append(mobj)",
+            '    if _ms["scope"] == "all":',
+            "        _mids = [int(b.GetGeoBody().Id) for b in bodies]",
+            "    else:",
+            "        _mids = []",
+            '        for _mbi in _ms["body_indices"]:',
+            "            _bi = int(_mbi)",
+            "            if _bi < 0 or _bi >= len(bodies):",
+            '                raise Exception("method body index out of range: %d (body count=%d)" % (_bi, len(bodies)))',
+            "            _mids.append(int(bodies[_bi].GetGeoBody().Id))",
+            "    _msel = ExtAPI.SelectionManager.CreateSelectionInfo(SelectionTypeEnum.GeometryEntities)",
+            "    _msel.Ids = _mids",
+            "    mobj.Location = _msel",
+            '    mobj.Method = getattr(MethodType, _ms["method_enum"])',
+            '    if _ms["algorithm"] is not None:',
+            '        mobj.Algorithm = getattr(MeshMethodAlgorithm, _ms["algorithm"])',
+            '    _ms["selected_entity_ids"] = [int(x) for x in _mids]',
+        ])
+
     refinements = list(options.refinements)
+    lines.append("_mesh_control_objects = []")
+    lines.append("_mesh_selected_ids = []")
+    lines.append("_mesh_location_before_ids = []")
     if refinements:
         lines.append("_MESH_REFINEMENTS = " + json.dumps(refinements, ensure_ascii=True))
         if any(ref.get("target") == "body" for ref in refinements):
@@ -165,6 +378,12 @@ def _options_lines(options: MeshOptions, result_var: str | None) -> list[str]:
                 "        sizing.Behavior = SizingBehavior.Hard",
                 "    else:",
                 "        sizing.Behavior = SizingBehavior.Soft",
+                "    _mesh_control_objects.append(sizing)",
+                "    _mesh_selected_ids.append([int(_mesh_id) for _mesh_id in ids])",
+                "    try:",
+                "        _mesh_location_before_ids.append([int(_mesh_lid) for _mesh_lid in sizing.Location.Ids])",
+                "    except Exception as exc:",
+                "        _mesh_location_before_ids.append('ERR ' + repr(exc))",
             ]
         )
 
@@ -176,7 +395,7 @@ def _options_lines(options: MeshOptions, result_var: str | None) -> list[str]:
     else:
         lines.append("mesh.GenerateMesh()")
     if options.write_quality:
-        lines.extend(_quality_lines())
+        lines.extend(_quality_lines(options))
     return lines
 
 

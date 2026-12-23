@@ -14,6 +14,13 @@ element_order: linear            # linear (default for pure thermal) | quadratic
 growth_rate: 1.3
 capture_curvature: true
 curvature_normal_angle_deg: 30.0
+# quality_plots: primary           # primary (default) | all | none
+# size_strategy: legacy            # legacy (default) | auto_v2 (opt-in v2 sizing)
+# method: program_controlled        # automatic | sweep | hex_dominant | multi_zone | tetra_patch_conforming | tetra_patch_independent
+# methods: [{target: body, body_indices: [0], method: sweep}]
+# gate_mode: strict                 # strict (default) | balanced
+# use_adaptive_sizing: false / mesh_optimization: false / target_quality: 0.30
+# auto_refine: false / face_selectors: [{rule: cylinder_radius_le, value: 2.0, size_mm: 1.0}]
 
 # v1 does not auto-detect heat sources / thermal interfaces: list them explicitly.
 # Use finer sizing on heat-source bodies/faces, thermal-interface faces and thin

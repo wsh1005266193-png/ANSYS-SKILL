@@ -597,3 +597,132 @@ def test_mesh_statistics_excluded_from_convergence_comparison(
     assert result["finest_pair"] == "L1-L2"
     assert result["finest_pair_max_relative_change"] == pytest.approx(1.0 / 101.0)
     assert result["converged"] is True
+
+
+def test_level_case_inherits_template_settings_and_scales_refinements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_path = tmp_path / "model.step"
+    model_path.write_text("ISO-10303-21;", encoding="utf-8")
+    (tmp_path / "observed_inventory.json").write_text(
+        json.dumps({"schema_version": "1.0", "bodies": []}), encoding="utf-8"
+    )
+    case = {
+        "schema_version": "1.0",
+        "case_id": "conv_case",
+        "model": {"file": "model.step", "units": "mm"},
+        "materials": [{"target": "body:beam", "grade": "DEFAULT"}],
+        "supports": [{"type": "fixed", "target": "face:F_fixed"}],
+        "loads": [{"type": "force", "target": "face:F_load", "vector_N": [0.0, 1.0, 0.0]}],
+        "mesh": {
+            "decision": "convergence",
+            "growth_rate": 1.2,
+            "capture_curvature": True,
+            "curvature_normal_angle_deg": 25.0,
+            "element_order": "quadratic",
+            "refinements": [
+                {"target": "face", "face_ids": [10], "size_mm": 1.0, "behavior": "hard"}
+            ],
+        },
+    }
+    case_path = tmp_path / "case.yaml"
+    case_path.write_text(yaml.safe_dump(case, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={level: {"max_total_deformation_m": 1.0 + 0.01 * level} for level in (1, 2, 3)},
+    )
+    result = run_mesh_convergence(
+        case_path,
+        run_id="convInherit",
+        run_root=tmp_path / "runs",
+        levels=3,
+        factor=1.4,
+        element_size_mm=2.0,
+    )
+    run_dir = Path(result["run_dir"])
+    for index, size in enumerate(result["sizes_mm"], start=1):
+        level_data = yaml.safe_load(
+            (run_dir / "level_cases" / f"level_{index}.yaml").read_text(encoding="utf-8")
+        )
+        mesh = level_data["mesh"]
+        assert mesh["decision"] == "explicit"
+        assert mesh["global_size_mm"] == pytest.approx(size)
+        assert mesh["growth_rate"] == 1.2
+        assert mesh["capture_curvature"] is True
+        assert mesh["curvature_normal_angle_deg"] == 25.0
+        assert mesh["element_order"] == "quadratic"
+        assert "quality_gates" not in mesh
+        assert mesh["refinements"][0]["size_mm"] == pytest.approx(size / 2.0)
+        assert mesh["refinements"][0]["behavior"] == "hard"
+    assert result["decision_mode"] == "legacy"
+    assert result["legacy_converged"] is True
+    assert result["gci"]["enabled"] is True
+    assert result["level_mesh_settings"]["refinements_rule"].startswith("scheme_A")
+
+
+def test_gci_decision_mode_pass_warn_and_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    base = 2.0
+    factor = DEFAULT_FACTOR
+    sizes = [base * factor, base, base / factor]
+    values = {
+        level: {"max_total_deformation_m": 100.0 + 0.01 * (size ** 2)}
+        for level, size in enumerate(sizes, start=1)
+    }
+    _install_fake_run_case(monkeypatch, metrics_by_level=values)
+    result = run_mesh_convergence(
+        case_path,
+        run_id="convGci",
+        run_root=tmp_path / "runs",
+        decision_mode="gci",
+    )
+    assert result["decision_mode"] == "gci"
+    assert result["gci"]["summary"]["grade"] == "pass"
+    assert result["gci_grade"] == "pass"
+    assert result["observed_order_p"] == pytest.approx(2.0, abs=1e-6)
+    assert result["converged"] is True
+    assert result["legacy_converged"] is True
+    assert result["gci_converged"] is True
+    assert result["gci"]["by_metric"]["max_total_deformation_m"]["verdict"] == "pass"
+
+    case_dir = tmp_path / "stress"
+    case_dir.mkdir()
+    case_path2, _ = _write_case(case_dir)
+    _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={
+            level: {"max_equivalent_stress_Pa": v}
+            for level, v in ((1, 100.0), (2, 102.0), (3, 102.5))
+        },
+    )
+    result2 = run_mesh_convergence(
+        case_path2,
+        run_id="convGciUnknown",
+        run_root=tmp_path / "runs2",
+        decision_mode="gci",
+    )
+    assert result2["gci"]["summary"]["grade"] == "unknown"
+    assert result2["converged"] is None
+    assert result2["status"] == "failed"
+
+    case_dir3 = tmp_path / "legacy"
+    case_dir3.mkdir()
+    case_path3, _ = _write_case(case_dir3)
+    _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={
+            level: {"max_equivalent_stress_Pa": v}
+            for level, v in ((1, 100.0), (2, 102.0), (3, 102.5))
+        },
+    )
+    result3 = run_mesh_convergence(
+        case_path3,
+        run_id="convLegacy",
+        run_root=tmp_path / "runs3",
+        decision_mode="legacy",
+    )
+    assert result3["gci"]["summary"]["grade"] == "unknown"
+    assert result3["converged"] is True
+    assert result3["status"] == "succeeded"

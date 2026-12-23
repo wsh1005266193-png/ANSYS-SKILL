@@ -16,6 +16,17 @@ element_order: quadratic           # quadratic | linear | program_controlled
 growth_rate: 1.3                   # 1.0..5.0
 capture_curvature: true
 curvature_normal_angle_deg: 30.0   # 1..179
+# quality_plots: primary           # primary (default: ElementQuality contour only) | all | none
+# size_strategy: legacy            # legacy (default) | auto_v2 (opt-in v2 sizing: per-body t/3, thin 2V/A, budget)
+# method: program_controlled        # automatic | sweep | hex_dominant | multi_zone | tetra_patch_conforming | tetra_patch_independent
+# methods:                          # optional per-body methods (do not overlap body_indices across entries)
+#   - {target: body, body_indices: [0], method: sweep}
+# gate_mode: strict                 # strict (default) | balanced
+# use_adaptive_sizing: false        # opt-in experiment: v252 may ignore explicit ElementSize
+# mesh_optimization: false          # opt-in experiment; target_quality: 0.30
+# auto_refine: false                # true injects auto suggestions/face_selectors; default only audit/report
+# face_selectors:                   # rule-based face selection (needs inventory)
+#   - {rule: cylinder_radius_le, value: 2.0, size_mm: 1.0, behavior: soft}
 
 # Optional local sizing controls. Sizes are medium-level; coarse/fine runs scale them
 # by the same factor as the global size.

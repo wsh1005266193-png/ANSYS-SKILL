@@ -2,6 +2,43 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [1.2.0] - 2026-12-23
+
+### Added — 网格子模块批次 2（P1-1…P1-6 + G2 第一步/G6/G7）
+
+- **P1-1 方法控制**：`mesh-structural`/`mesh-thermal` 与 `case.mesh explicit` 新增可选 `method`（`program_controlled` 默认 | `automatic` | `sweep` | `hex_dominant` | `multi_zone` | `tetra_patch_conforming` | `tetra_patch_independent`）与 `methods`（按 body 指定 `{target: body, body_indices, method}`，拒绝重叠）；模板用 `mesh.AddAutomaticMethod()` + `MethodType`/`MeshMethodAlgorithm` 设置，每档删除重建，生成前后回读并 fail-closed 核对（兼容中英文对象名；全局方法允许丢弃被抑制体的子集 Location）；`convergence` 模板设置可携带 `method/methods` 并逐档继承。
+- **P1-2 + G7 自动加密建议/规则选面**：新增 `common/autosizing.py`（薄体 `2V/A` 门控、圆柱面 `2πR/12`、Torus 圆角、小面两级、旧 inventory 降级）与 `common/selectors.py`（`cylinder_radius_le/ge`、`face_area_le`、`centroid_axis_le/ge`、`surface_type_contains`）；meshing spec 新增 `auto_refine`（默认 false：只在 audit/报告中给建议）与 `face_selectors`（规则解析为 face id，显式 refinements 优先）；`auto_refine: true` 才注入规划；`case_mesh_block.yaml` 导出 method/methods。
+- **P1-3 + G2 质量门禁分层**：`gate_mode`（默认 `strict`）新增 `balanced`（原生 error=0 + 原生 warning 占比≤1% + 工程阈值超限占比≤1%，不再用最坏单单元门槛）；`quality.py` 新增 `evaluate_native_quality` / `evaluate_custom_exceedance`，严格模式有原生统计时也强制 L1 error=0（`JacobianRatio` 原生不支持按 v252 实测跳过）；模板与 `mesh_script` 增加 `warning_percentage_failed`、`*IsDefault` 采集与临时改写 WarningLimit 读取 `custom_exceedance`（失败 fail-closed）；多档研究新增 L4 质量单调性检查（5% 容差；balanced 下回退判 `quality_failed`）。
+- **P1-4 + G6 优化/自适应开关**：新增 `use_adaptive_sizing`（默认 false）、`mesh_optimization`（默认 false）、`target_quality`（(0,1]）；显式 opt-in 后模板设置 `UseAdaptiveSizing=True` / `MeshOptimization=True` / `TargetQuality` 并回读核对；开启时报告 assumptions 警告，默认行为不变。
+- **P1-5 重试决策纯函数**：新增 `common/retry.py`（`plan_retry`/`summarize_attempt`：生成失败按 `Sweep→MultiZone→HexDominant→TetraPC→Automatic` 阶梯；质量失败单变量 `enable_mesh_optimization` 或 `scale_sizes 0.8`；显式 hard/非自动模式不重试；最多 2 次；原阈值不变）。runner 自动重试编排尚未接入（留待下一批，纯函数与测试已就绪）。
+- **P1-6 对齐**：`mesh_script.py` 与 mesh-only 模板的全局控制回读、原生质量统计、自定义超限采集字段对齐。
+- **测试**：新增 `tests/unit/mesh/test_mesh_batch2.py`、`test_mesh_gates_v2.py`、`test_mesh_autosizing.py`、`test_mesh_retry.py`，更新旧夹具（默认键集 gate_mode、mesh_controls expected methods/优化字段、模板字符串断言）。
+- **真机验证（2026-12-23）**：`mesh-structural` 结构梁 `method: sweep` + `gate_mode: balanced` 跑通（`methods_ok=true`、quality gates 通过、`manifest_verified=true`）；`run-case` explicit（cantilever，`method: sweep` + balanced）`succeeded`、`mesh_quality_gates_passed=true`；探针补齐热梁 Sweep/HexDominant/MultiZone/AllTriAllTet、结构梁 AllTriAllTet、thermal quality_stats/controls（汇总见 `G:\AI_tests\evidencensys_probes\meshing_probe_v2\PROBE_RESULTS_20261222.md`）。
+- **已知未完成**：P1-5 的 runner 自动重试循环未接入；DZ097 上的 balanced 只读验证未跑；`AspectRatio` 的 WarningLimit 改写行为待复核（探针显示 set 后未变化）。
+
+## [1.1.0] - 2026-12-22
+
+### Added — 网格子模块批次 1（调研 P0-1…P0-8 + G1/G4/C2）
+
+- **P0-1**：`case.mesh explicit` 的 `refinements` 在 `run_case`/`preview_case` 启动前按 inventory 预检（body 越界/未知 face id/重叠）；独立 spec 与 `RefinementPlan` 的 `face_ids` 统一要求正整数。
+- **P0-2**：`ansys/mesh_script.py` 在 `mesh_extra.json` 写 `mesh_controls`（expected+readback：global size、ElementOrder、UseAdaptiveSizing、CaptureCurvature、CurvatureNormalAngle、GrowthRate、各 sizing 的 name/type/size/behavior/suppressed/location_ids）；`pipeline._apply_mesh_extras` 逐项比对，不一致即 fail-closed。
+- **P0-3**：`_apply_mesh_extras` 对 `compute_quality_error`、quality 记录带 error、指标缺失/无法解析、`mesh_stats` 缺失/非法一律 fail-closed（即使未写 `quality_gates`）。
+- **P0-4**：`MeshSpec` 新增 explicit-only `quality_profile: structural|thermal_solid`；写 `quality_gates` 时按 profile 选取默认段（未写时仍取 structural 以兼容旧结果）。
+- **P0-5**：`config/mesh_defaults.yaml` 两段补齐 `capture_curvature`、`use_adaptive_sizing`、`mesh_method`（占位 program_controlled）、`quality_plots`、`size_strategy`；`capture_curvature` 默认改由配置提供；新增可选键保持 `schema_version: "1.0"`。
+- **P0-6**：`mesh.decision: convergence` 允许携带 `growth_rate/capture_curvature/curvature_normal_angle_deg/element_order/refinements` 作为各档共用模板；`mesh-convergence` 生成 level case 时继承这些设置，`global_size_mm` 按档覆盖，`refinements.size_mm` 按 `size_i / element_size_mm` 缩放（方案 A），不继承 `quality_gates`。
+- **P0-7**：新增 `src/cae_auto/gci.py`（Celik/ASME 风格 `r_eff`、收敛类型分类、非均匀 r 不动点观测阶、GCI fine/mid、渐近比、Richardson 外推、两档假定阶、零差/跨零/退化边界、主/次/诊断指标汇总）；`convergence.py` 结果始终新增 `decision_mode/legacy_converged/gci/gci_grade/observed_order_p/gci_fine_pct/gci_mid_pct/asymptotic_ratio/monotonic/extrapolated_value/level_mesh_settings`；`--criterion gci` 时 `converged=(grade=="pass")`，默认 `legacy` 保持旧 41 条测试语义；报告新增 GCI/Richardson 表。
+- **P0-8**：新增 `src/cae_auto/meshing/common/sizing_v2.py`（曲率弦长/矢高、`h_budget`、节点估算、v2 全局尺寸：`L_max/14`、per-body `t_body/3`、薄体门控 `2V/A`、预算反推）；planner 审计始终记录 `sizing_v2_suggestion`，`size_strategy: auto_v2` 时才替换默认；新增 `quality_plots` spec 字段。
+- **G1**：网格预览后按 `quality_plots`（默认 `primary`）导出 `mesh_preview_quality_ElementQuality.png`（`all` 导出各指标，`none` 关闭；三档为 `mesh_preview_<level>_quality_<Metric>.png`），失败只记录 `quality_preview_error`。
+- **G4**：`mesh-structural`/`mesh-thermal` 单档与三档运行输出 `case_mesh_block.yaml`（medium 档、可直接粘贴进 `case.yaml` 的 `mesh:` 块），并写入报告节与 outcome（`case_mesh_block_path`/`case_mesh_block`）。
+- **C2**：`structural/planner.py`、`thermal/solid/planner.py` 改用 `scale_sizes_for_level`（去重）；`ansys/mesh_script.py` 的 `_QUALITY_METRICS` 改为真实驱动生成脚本的指标循环。
+- **测试**：新增 `tests/unit/mesh/test_mesh_sizing_v2.py`、`tests/unit/mesh/test_mesh_batch1.py`、`tests/unit/test_mesh_gci.py`，并扩充 `test_mesh_gate.py`/`test_convergence.py`/`test_mesh_script.py`/`test_mesh_contract.py`；旧用例同步更新（默认键集、face_ids>0、mesh_controls 夹具、convergence 模板设置）。
+- **文档/模板**：`docs/MESHING.md`、`SKILL.md`、`README.md`、三份 YAML 模板、`docs` 相关字段说明同步。
+- **真机发现/修复（2026-12-22）**：Mechanical 中文界面下 sizing 对象 `Name` 回读为「几何体尺寸调整 / 面尺寸调整」；`applied_control_checks` 与 `check_case_mesh_controls` 改为同时接受英文/中文标准对象名（真机 `mesh-structural` 结构梁 medium 复跑：`succeeded`、`controls_ok=true`、`manifest_verified=true`，生成 `mesh_preview_quality_ElementQuality.png` 与 `case_mesh_block.yaml`，证据 `G:\AI_projects\simulation-automationnsys_work\cae_auto\mesh_batch1_test\mesh_structural_beam_refined1chk2`）。
+- **真机显式网格验证（2026-12-22）**：`run-case`（`cantilever_batch1_explicit`，`mesh.decision: explicit`，global 2.0 mm、face 362 1.5 mm soft、quadratic/curvature 30°/growth 1.3）`succeeded`、`manifest_verified=true`；`mesh_controls` 回读一致（`location_ids=[362]`、对象名「面尺寸调整」兼容），`metrics` 并入 `mesh_nodes=5991/mesh_elements=875` 与四指标；证据 `G:\AI_projects\simulation-automationnsys_work\cae_auto\mesh_batch1_test\explicit_run
+uns\cantilever_batch1_explicit\exp04`。顺带修复多个 Mechanical 模板中 `str(m.Name)`/`str(b.Material)`/`str(material.Name)` 在中文/Unicode 名称下抛 `UnicodeEncodeError` 的预置问题（改用 `unicode(...)`）。
+- **批次0 探针（结构梁部分）**：Sweep/HexDominant/MultiZone 均设值成功并生成网格；`ElementQuality/Skewness/AspectRatio` 原生统计可用、`percentage_failed` 为百分数、`JacobianRatio` 原生统计在该物理场不支持；限值改写对 ElementQuality/Skewness 即时生效并可精确恢复（AspectRatio 未见变化待复核）；6 类局部控件对象均可创建并已记录属性；热梁变体、AllTriAllTet、DZ097 待跑。汇总见 `G:\AI_tests\evidencensys_probes\meshing_probe_v2\PROBE_RESULTS_20261222.md`。
+- **验证状态**：离线全量单测通过（`tests/unit` 全部通过）；本机 v252 真机 `mesh-structural` 结构梁 medium、`mesh-thermal` 热梁 medium、`run-case` explicit（cantilever）均 `succeeded` 且 `manifest_verified=true`；其余真机探针项（方法控制/质量统计语义等）见 `G:\AI_tests\evidencensys_probes\meshing_probe_v2\`（批次 0，未完成的真机项不冒充已实测）。
+
 ## [1.0.1] - 2026-12-22
 
 ### Fixed — 文档口径同步与网格默认值注释

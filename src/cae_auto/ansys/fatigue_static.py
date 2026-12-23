@@ -542,7 +542,7 @@ def _prefer_engineering_data_material(model):
     if not name:
         return
     materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-    matches = [m for m in materials if str(m.Name) == name]
+    matches = [m for m in materials if unicode(m.Name) == name]
     if len(matches) == 0:
         xml_path = os.path.join(RD, "engineering_data_material.xml")
         fh = open(xml_path, "wb")
@@ -556,7 +556,7 @@ def _prefer_engineering_data_material(model):
         except Exception:
             pass
         materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-        matches = [m for m in materials if str(m.Name) == name]
+        matches = [m for m in materials if unicode(m.Name) == name]
     if len(matches) != 1:
         raise Exception(
             "cannot resolve Engineering Data named material %r (matches=%d)"
@@ -569,7 +569,7 @@ def _prefer_engineering_data_material(model):
         model.Materials.RefreshMaterials()
     except Exception:
         pass
-    assigned = sorted(set([str(b.Material) for b in bodies]))
+    assigned = sorted(set([unicode(b.Material) for b in bodies]))
     if assigned != [name]:
         raise Exception(
             "Engineering Data named material assignment mismatch: %r (expected %r)"
@@ -685,11 +685,11 @@ def apply_mesh(mesh):
 
 
 def find_active_material(model, bodies):
-    names = sorted(set([str(b.Material) for b in bodies if not b.Suppressed]))
+    names = sorted(set([unicode(b.Material) for b in bodies if not b.Suppressed]))
     if len(names) != 1:
         raise RuntimeError("single-material scope requires one active material, got %r" % names)
     materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-    matches = [m for m in materials if str(m.Name) == names[0]]
+    matches = [m for m in materials if unicode(m.Name) == names[0]]
     if len(matches) != 1:
         raise RuntimeError("cannot uniquely resolve material %r (matches=%d)" % (names[0], len(matches)))
     return matches[0]
@@ -728,7 +728,7 @@ def apply_material_override(model, bodies):
     return material, {
         "mode": "modified_single_material_in_place",
         "requested_label": MATERIAL_LABEL,
-        "workbench_material": str(material.Name),
+        "workbench_material": unicode(material.Name),
         "youngs_modulus_Pa": e_read,
         "poisson_ratio": nu_read,
         "density_kg_m3": rho,

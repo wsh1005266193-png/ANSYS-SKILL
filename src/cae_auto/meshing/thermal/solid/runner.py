@@ -23,6 +23,7 @@ from ...common.quality import (
     mechanical_metric_errors,
     normalize_mechanical_metrics,
 )
+from ...common.case_mesh_export import case_mesh_dict_from_plan, format_case_mesh_block_yaml, write_case_mesh_block
 from ...common.report import render_ansys_quality_stats, render_mesh_report
 from ...common.run_support import (
     DEFAULT_RUN_ROOT,
@@ -46,6 +47,7 @@ _EVIDENCE_NAMES = (
     "mesh_quality.json",
     "mesh_report.md",
     "mesh_preview.png",
+    "case_mesh_block.yaml",
     "journal.wbjn",
     "journal_log.txt",
     "mech_setup.py",
@@ -93,6 +95,10 @@ def run_thermal_solid_mesh(
         spec, level=level, defaults=defaults, inventory=inventory
     )
     plan: MechanicalMeshPlan = resolved.mechanical
+    medium_resolved = build_thermal_solid_plan(spec, level="medium", defaults=defaults, inventory=inventory)
+    case_mesh_block = case_mesh_dict_from_plan(
+        medium_resolved.mechanical, quality_gates=spec.quality_gates
+    )
 
     spec_bytes = Path(spec.source_path).read_bytes()
     inventory_bytes = Path(spec.inventory_path).read_bytes() if spec.inventory_path else None
@@ -119,6 +125,12 @@ def run_thermal_solid_mesh(
         inventory_bytes=inventory_bytes,
     )
 
+    case_mesh_block_path = write_case_mesh_block(
+        run_dir / "case_mesh_block.yaml",
+        case_mesh_block,
+        source=f"{spec.case_id}/{run_id} (thermal-solid, medium level)",
+        level="medium",
+    )
     transport_ok = bool(batch.done and batch.returncode == 0 and not batch.timed_out and not batch.failed_marker)
     result: dict[str, Any] = {}
     error: str | None = None
@@ -155,7 +167,14 @@ def run_thermal_solid_mesh(
     metrics = normalize_mechanical_metrics(raw_metrics) if result else {}
     if metric_error:
         metrics = {}
-    quality = evaluate_quality_gates(spec.quality_gates, metrics, mesh_stats)
+    quality = evaluate_quality_gates(
+        spec.quality_gates,
+        metrics,
+        mesh_stats,
+        native_stats=result.get("ansys_quality_stats") if result else None,
+        custom_exceedance=result.get("custom_exceedance") if result else None,
+        gate_mode=spec.gate_mode,
+    )
     controls = applied_control_checks(plan, result) if result else {
         "global_size_ok": False,
         "requested_global_size_mm": float(plan.global_size_mm),
@@ -188,6 +207,8 @@ def run_thermal_solid_mesh(
         "nodes": nodes,
         "node_budget": int(plan.node_budget),
         "within_budget": bool(isinstance(nodes, int) and nodes <= int(plan.node_budget)),
+        "budget_exceeded": bool(isinstance(nodes, int) and nodes > int(plan.node_budget)),
+        "used_ratio": (float(nodes) / float(plan.node_budget)) if isinstance(nodes, int) else None,
     }
     if not generated:
         status = "failed"
@@ -205,6 +226,10 @@ def run_thermal_solid_mesh(
         status = "succeeded"
 
     assumptions = list(_ASSUMPTIONS)
+    if plan.use_adaptive_sizing:
+        assumptions.append("use_adaptive_sizing=true 仅显式 opt-in 实验开关：v252 可能忽略显式全局 ElementSize，请结合回读/网格指标确认。")
+    if plan.mesh_optimization:
+        assumptions.append("mesh_optimization=true 仅显式 opt-in 实验开关：网格生成时间可能增加；DZ097 实验记录见 docs/MESHING.md。")
     if not budget["within_budget"] and nodes is not None:
         assumptions.append(
             f"节点数 {nodes} 超过预设预算 {plan.node_budget}；请在使用该网格求解前评估内存/时间或加密策略。"
@@ -234,6 +259,9 @@ def run_thermal_solid_mesh(
             "preview_image_error": result.get("preview_image_error") if result else None,
             "generate_seconds": result.get("generate_seconds") if result else None,
             "compute_metrics_warning": compute_warning,
+            "quality_preview_images": result.get("quality_preview_images") if result else None,
+            "quality_preview_error": result.get("quality_preview_error") if result else None,
+            "custom_exceedance": result.get("custom_exceedance") if result else None,
         },
         "applied_controls": controls,
         "mesh_stats": mesh_stats,
@@ -287,6 +315,34 @@ def run_thermal_solid_mesh(
     ansys_stats_text = render_ansys_quality_stats(result.get("ansys_quality_stats")) if result else ""
     if ansys_stats_text:
         extra_sections.append(("ANSYS 自带网格质量统计（参考，不参与本工具门槛判定）", ansys_stats_text))
+    extra_sections.append(
+        (
+            "可直接粘贴进 case.yaml 的 mesh 块（medium 档）",
+            "```yaml" + chr(10)
+            + format_case_mesh_block_yaml(
+                case_mesh_block,
+                source=f"{spec.case_id}/{run_id} (thermal-solid, medium level)",
+                level="medium",
+            )
+            + chr(10) + "```",
+        )
+    )
+    _candidates = resolved.audit.get("candidate_refinements") or []
+    if _candidates:
+        _cand_lines = []
+        for _cand in _candidates:
+            _tgt = (
+                f"body {_cand.get('body_indices')}"
+                if _cand.get("kind") == "body"
+                else f"face {_cand.get('face_ids')}"
+            )
+            _cand_lines.append(f"- {_tgt}: size {_cand.get('size_mm')} mm ({_cand.get('behavior')})")
+        extra_sections.append(
+            (
+                "自动加密/规则选面候选（auto_refine=%s；未注入时仅供审阅）" % bool(resolved.audit.get("auto_refine")),
+                chr(10).join(_cand_lines),
+            )
+        )
     report = render_mesh_report(
         title=f"热网格（固体）报告 — {spec.case_id} / {run_id} ({level})",
         run_info=run_info,
@@ -301,6 +357,11 @@ def run_thermal_solid_mesh(
     (run_dir / "mesh_report.md").write_text(report, encoding="utf-8")
 
     command = ("RunWB2.exe", "-B", "-R", str(run_dir / "journal.wbjn"))
+    evidence_names = list(_EVIDENCE_NAMES)
+    for _quality_preview_path in (result.get("quality_preview_images") or []) if result else []:
+        _name = Path(str(_quality_preview_path)).name
+        if _name not in evidence_names:
+            evidence_names.append(_name)
     try:
         manifest_info = finalize_manifest(
             run_dir,
@@ -311,7 +372,7 @@ def run_thermal_solid_mesh(
             stage_status=status,
             returncode=batch.returncode,
             timed_out=batch.timed_out,
-            evidence_names=_EVIDENCE_NAMES,
+            evidence_names=evidence_names,
         )
     except ManifestValidationError as exc:
         manifest_info = failed_manifest_info(run_dir, exc)
@@ -343,6 +404,11 @@ def run_thermal_solid_mesh(
         "report_path": str(run_dir / "mesh_report.md"),
         "quality_path": str(run_dir / "mesh_quality.json"),
         "preview_image_path": str(preview_path) if preview_path.is_file() else None,
+        "quality_preview_images": [
+            str(Path(p)) for p in (result.get("quality_preview_images") or []) if Path(str(p)).is_file()
+        ] if result else [],
+        "case_mesh_block_path": str(case_mesh_block_path),
+        "case_mesh_block": dict(case_mesh_block),
         **manifest_info,
         "error": error,
     }
@@ -382,6 +448,11 @@ def run_thermal_solid_study(
         resolved = build_thermal_solid_plan(spec, level=level, defaults=defaults, inventory=inventory)
         plans.append((level, resolved.mechanical))
         audits.append(resolved.audit)
+    if "medium" in [item[0] for item in plans]:
+        medium_plan = dict(plans)["medium"]
+    else:
+        medium_plan = build_thermal_solid_plan(spec, level="medium", defaults=defaults, inventory=inventory).mechanical
+    case_mesh_block = case_mesh_dict_from_plan(medium_plan, quality_gates=spec.quality_gates)
     return run_mechanical_study(
         spec=spec,
         plans=plans,
@@ -394,4 +465,5 @@ def run_thermal_solid_study(
         stage_name="mesh-thermal-solid-study",
         title="热网格（固体）",
         assumptions=_ASSUMPTIONS,
+        case_mesh_block=case_mesh_block,
     )

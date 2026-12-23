@@ -11,6 +11,7 @@ import math
 from pathlib import Path
 from typing import Any, Mapping
 
+from .methods import METHOD_NAMES
 from .yaml_io import load_yaml_mapping
 
 _CONFIG_RELATIVE_PATH = Path("config") / "mesh_defaults.yaml"
@@ -107,7 +108,13 @@ def _validate_mechanical_section(raw: Any, label: str) -> dict[str, Any]:
         "auto_size",
         "growth_rate",
         "curvature_normal_angle_deg",
+        "capture_curvature",
         "element_order",
+        "use_adaptive_sizing",
+        "mesh_method",
+        "quality_plots",
+        "size_strategy",
+        "gate_mode",
         "refinement_factor",
         "levels",
         "node_budget",
@@ -120,6 +127,25 @@ def _validate_mechanical_section(raw: Any, label: str) -> dict[str, Any]:
     element_order = cfg["element_order"]
     if element_order not in ("quadratic", "linear", "program_controlled"):
         raise MeshDefaultsError(f"{label}.element_order 非法: {element_order!r}")
+    for flag_key in ("capture_curvature", "use_adaptive_sizing"):
+        if not isinstance(cfg[flag_key], bool):
+            raise MeshDefaultsError(f"{label}.{flag_key} 必须是 true/false")
+    if cfg["mesh_method"] not in METHOD_NAMES:
+        raise MeshDefaultsError(
+            f"{label}.mesh_method 必须是 {list(METHOD_NAMES)} 之一，实际 {cfg['mesh_method']!r}"
+        )
+    if cfg["quality_plots"] not in ("primary", "all", "none"):
+        raise MeshDefaultsError(
+            f"{label}.quality_plots 必须是 primary/all/none，实际 {cfg['quality_plots']!r}"
+        )
+    if cfg["size_strategy"] not in ("legacy", "auto_v2"):
+        raise MeshDefaultsError(
+            f"{label}.size_strategy 必须是 legacy/auto_v2，实际 {cfg['size_strategy']!r}"
+        )
+    if cfg["gate_mode"] not in ("strict", "balanced"):
+        raise MeshDefaultsError(
+            f"{label}.gate_mode 必须是 strict/balanced，实际 {cfg['gate_mode']!r}"
+        )
     levels = cfg["levels"]
     if not isinstance(levels, list) or [str(x) for x in levels] != ["coarse", "medium", "fine"]:
         raise MeshDefaultsError(f"{label}.levels 必须为 [coarse, medium, fine]")
@@ -129,7 +155,13 @@ def _validate_mechanical_section(raw: Any, label: str) -> dict[str, Any]:
         "curvature_normal_angle_deg": _finite_number(
             cfg["curvature_normal_angle_deg"], f"{label}.curvature_normal_angle_deg", minimum=1.0, maximum=179.0
         ),
+        "capture_curvature": bool(cfg["capture_curvature"]),
         "element_order": str(element_order),
+        "use_adaptive_sizing": bool(cfg["use_adaptive_sizing"]),
+        "mesh_method": str(cfg["mesh_method"]),
+        "quality_plots": str(cfg["quality_plots"]),
+        "size_strategy": str(cfg["size_strategy"]),
+        "gate_mode": str(cfg["gate_mode"]),
         "refinement_factor": _finite_number(cfg["refinement_factor"], f"{label}.refinement_factor", minimum=1.05, maximum=3.0),
         "levels": ["coarse", "medium", "fine"],
         "node_budget": _positive_int(cfg["node_budget"], f"{label}.node_budget"),

@@ -143,6 +143,13 @@ def main(argv: list[str] | None = None) -> int:
     p_conv.add_argument("--levels", type=int, default=3)
     p_conv.add_argument("--factor", type=float, default=1.4)
     p_conv.add_argument("--tolerance", type=float, default=0.05)
+    p_conv.add_argument(
+        "--criterion",
+        choices=("legacy", "gci"),
+        default="legacy",
+        help="收敛判据：legacy=最细两档最大相对变化（默认）；gci=GCI/Richardson（converged=grade pass）",
+    )
+    p_conv.add_argument("--p-theory", type=float, default=None, help="GCI 理论阶（两档默认阶；缺省按 element_order 推断）")
     p_conv.add_argument("--element-size-mm", type=float, default=2.0)
     p_conv.add_argument("--timeout-s", type=int, default=1800)
     p_conv.add_argument("--setup-timeout-s", type=int, default=600)
@@ -391,6 +398,8 @@ def main(argv: list[str] | None = None) -> int:
                 element_size_mm=args.element_size_mm,
                 timeout_s=args.timeout_s,
                 setup_timeout_s=args.setup_timeout_s,
+                decision_mode=getattr(args, "criterion", "legacy"),
+                p_theory=getattr(args, "p_theory", None),
             )
         except (ValueError, FileNotFoundError, FileExistsError) as exc:
             print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))

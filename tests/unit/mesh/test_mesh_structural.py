@@ -601,8 +601,8 @@ def test_structural_spec_rejects_invalid_raw_length_unit(tmp_path: Path, bad_uni
             RefinementPlan(kind="face", size_mm=1.0, behavior="soft", face_ids=(10, 7)),
         ),
         (
-            {"target": "face", "face_ids": [0], "size_mm": 1e-9, "behavior": "hard"},
-            RefinementPlan(kind="face", size_mm=1e-9, behavior="hard", face_ids=(0,)),
+            {"target": "face", "face_ids": [1], "size_mm": 1e-9, "behavior": "hard"},
+            RefinementPlan(kind="face", size_mm=1e-9, behavior="hard", face_ids=(1,)),
         ),
         (
             {"target": "body", "body_indices": [0], "size_mm": 5.0, "behavior": "soft"},
@@ -648,7 +648,7 @@ def test_refinements_preserve_order_and_mix_body_and_face(tmp_path: Path) -> Non
 
 def test_refinements_length_limit_200_accepted_201_rejected(tmp_path: Path) -> None:
     def make(count: int) -> list[dict[str, Any]]:
-        return [{"target": "face", "face_ids": [i], "size_mm": 0.5} for i in range(count)]
+        return [{"target": "face", "face_ids": [i + 1], "size_mm": 0.5} for i in range(count)]
 
     spec = load_structural_spec(_write_spec_with_inventory(tmp_path, _base_spec(refinements=make(200)), name="ok200.yaml"))
     assert len(spec.refinements) == 200
@@ -813,12 +813,12 @@ def test_body_and_face_refinements_use_separate_overlap_namespaces(tmp_path: Pat
     raw = _base_spec(
         refinements=[
             {"target": "body", "body_indices": [0], "size_mm": 0.5},
-            {"target": "face", "face_ids": [0], "size_mm": 0.25},
+            {"target": "face", "face_ids": [1], "size_mm": 0.25},
         ]
     )
     spec = load_structural_spec(_write_spec_with_inventory(tmp_path, raw))
     assert spec.refinements[0].body_indices == (0,)
-    assert spec.refinements[1].face_ids == (0,)
+    assert spec.refinements[1].face_ids == (1,)
 
 
 # --- quality_gates merging --------------------------------------------------

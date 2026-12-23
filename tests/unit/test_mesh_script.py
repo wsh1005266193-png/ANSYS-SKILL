@@ -207,6 +207,9 @@ def test_render_mesh_block_options_executes_with_stub_mesh_and_writes_quality(tm
             self.value = value
             self.unit = unit
 
+        def __str__(self):
+            return "%s [%s]" % (self.value, self.unit)
+
     class FakeSizing:
         def __init__(self):
             self.Location = None
@@ -361,6 +364,18 @@ def test_render_mesh_block_options_executes_with_stub_mesh_and_writes_quality(tm
     assert face_sizing.Behavior == "Hard"
 
     payload = json.loads((tmp_path / "mesh_extra.json").read_text(encoding="utf-8"))
+    controls = payload["mesh_controls"]
+    assert controls["expected"]["global_size_mm"] == 2.0
+    assert controls["expected"]["element_order"] == "quadratic"
+    assert controls["expected"]["capture_curvature"] is True
+    assert controls["expected"]["curvature_normal_angle_deg"] == 30.0
+    assert controls["expected"]["growth_rate"] == 1.2
+    assert len(controls["expected"]["refinements"]) == 2
+    assert controls["readback"]["use_adaptive_sizing"] == "False"
+    assert controls["readback"]["global_size"].startswith("2")
+    assert len(controls["readback"]["sizings"]) == 2
+    assert controls["readback"]["sizings"][0]["selected_entity_ids"] == [101]
+    assert controls["readback"]["sizings"][1]["selected_entity_ids"] == [24, 25]
     assert payload["mesh_stats"] == {"nodes": 120.0, "elements": 60.0}
     assert set(payload["quality"]) == {
         "ElementQuality",

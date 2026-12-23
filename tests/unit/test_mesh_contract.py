@@ -21,7 +21,7 @@ def test_default_decision_without_settings_ok() -> None:
     assert spec.decision == "default"
 
 
-@pytest.mark.parametrize("decision", ["ask", "default", "convergence"])
+@pytest.mark.parametrize("decision", ["ask", "default"])
 def test_non_explicit_decision_rejects_settings(decision: str) -> None:
     with pytest.raises(ValidationError):
         MeshSpec(decision=decision, global_size_mm=1.5)
@@ -30,6 +30,25 @@ def test_non_explicit_decision_rejects_settings(decision: str) -> None:
             decision=decision,
             refinements=[{"target": "body", "body_indices": [0], "size_mm": 1.0}],
         )
+
+
+def test_convergence_accepts_template_settings_but_rejects_size_and_gates() -> None:
+    spec = MeshSpec(
+        decision="convergence",
+        growth_rate=1.2,
+        capture_curvature=True,
+        curvature_normal_angle_deg=30.0,
+        element_order="quadratic",
+        refinements=[{"target": "body", "body_indices": [0], "size_mm": 1.0}],
+    )
+    assert spec.decision == "convergence"
+    assert len(spec.refinements) == 1
+    with pytest.raises(ValidationError):
+        MeshSpec(decision="convergence", global_size_mm=1.5)
+    with pytest.raises(ValidationError):
+        MeshSpec(decision="convergence", quality_gates={"min_element_quality": 0.3})
+    with pytest.raises(ValidationError):
+        MeshSpec(decision="convergence", quality_profile="thermal_solid")
 
 
 def test_explicit_accepts_full_settings() -> None:
@@ -220,3 +239,15 @@ def test_growth_rate_and_angle_bounds() -> None:
         )
     with pytest.raises(ValidationError):
         MeshSpec(decision="explicit", global_size_mm=0.0)
+
+
+def test_quality_profile_explicit_only() -> None:
+    spec = MeshSpec(decision="explicit", quality_profile="thermal_solid")
+    assert spec.quality_profile == "thermal_solid"
+    spec2 = MeshSpec(decision="explicit", quality_profile="structural")
+    assert spec2.quality_profile == "structural"
+    with pytest.raises(ValidationError):
+        MeshSpec(decision="explicit", quality_profile="fluid")
+    for decision in ("ask", "default"):
+        with pytest.raises(ValidationError):
+            MeshSpec(decision=decision, quality_profile="thermal_solid")

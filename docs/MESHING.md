@@ -1,6 +1,6 @@
-# 网格划分能力（v0.9.1 文档；网格能力自 v0.5.0 引入）：结构网格、固体热网格与 case 级 `case.mesh`
+# 网格划分能力（v1.2.0 文档；网格能力自 v0.5.0 引入）：结构网格、固体热网格与 case 级 `case.mesh`
 
-> 适用版本：`ANSYS-SKILL` 子仓库 v0.9.1（`mesh-structural` / `mesh-thermal` 后端自 v0.5.0 起未变；v0.9.1 新增 case 级 `case.mesh` 接入 `run-case` 与 `mesh-convergence` 收敛研究）；ANSYS 2025 R2（v252，第三方整合安装）。
+> 适用版本：`ANSYS-SKILL` 子仓库 v1.2.0（批次1证据链+GCI；批次2方法控制、auto_refine/规则选面建议、balanced 门禁、优化/自适应 opt-in、重试决策纯函数）；ANSYS 2025 R2（v252，第三方整合安装）。
 > 本文件描述当前已实现并经过真实验证的网格能力、输入契约、质量门槛、提速逻辑与边界。
 
 ## 1. 范围与结论
@@ -98,8 +98,14 @@ reports/mesh_structural.md, reports/mesh_thermal_solid.md
 | `global_size_mm` | `auto` 或正数（mm，medium 档基准尺寸）；显式数值时可不给 inventory（但给 `refinements` 仍需 inventory） |
 | `refinement_factor` | 可选 `1.05..3.0`，默认 1.4；coarse = base×r，fine = base/r；局部尺寸同倍率缩放 |
 | `element_order` | 结构默认 `quadratic`；热固体默认 `linear`；均支持 `program_controlled` |
-| `growth_rate` / `curvature_normal_angle_deg` | 默认 1.3 / 30°（1..179）；CaptureCurvature 默认开 |
+| `growth_rate` / `curvature_normal_angle_deg` | 默认 1.3 / 30°（1..179）；CaptureCurvature 默认开（默认值来自 `config/mesh_defaults.yaml` 的 `capture_curvature`） |
 | `capture_curvature` | 默认 true；v252 中切换它会清掉已设 ElementSize，脚本固定 ElementSize 最后设并在生成后回读 |
+| `quality_plots` | 可选 `primary`（默认，仅 ElementQuality 质量云图）/ `all`（各指标各一张）/ `none`；生成 `mesh_preview_quality_<Metric>.png`（三档为 `mesh_preview_<level>_quality_<Metric>.png`），失败只记录原因不影响网格结果 |
+| `size_strategy` | 可选 `legacy`（默认，现行 `min(bbox_diag/divisor, min_body_extent/3)`）/ `auto_v2`（opt-in：per-body `t_body/3`、薄体门控 `2V/A`、`L_max/14`、节点预算反推 `h_budget`；审计同时记录 `sizing_v2_suggestion` 供参考） |
+| `method` / `methods` | `method` 默认 `program_controlled`，可选 `automatic/sweep/hex_dominant/multi_zone/tetra_patch_conforming/tetra_patch_independent`；`methods: [{target: body, body_indices: [...], method: ...}]` 按 body 控制，重复 body 拒绝 |
+| `gate_mode` | `strict`（默认，现行 6 键最坏单元门槛 + L1 原生 error=0 硬门）/ `balanced`（原生 error=0 + 原生 warning 占比≤1% + 工程阈值超限占比≤1%；不要求最坏单单元达标） |
+| `use_adaptive_sizing` / `mesh_optimization` / `target_quality` | 显式 opt-in 开关，默认 false / false / 不设；开启后模板设置并回读，assumptions 记录风险（v252 自适应尺寸可能忽略显式 ElementSize） |
+| `auto_refine` / `face_selectors` | `auto_refine` 默认 false：自动薄体/圆柱/圆角候选与 `face_selectors` 规则解析只在 audit/报告显示；为 true 才注入规划（显式 refinements 优先）；`face_selectors` 规则：`cylinder_radius_le/ge`、`face_area_le`、`centroid_axis_le/ge`、`surface_type_contains`（可选 `size_mm`/`behavior`/`axis`） |
 | `refinements` | 局部 sizing 列表：`target: body` + `body_indices`（0-based，inventory bodies 顺序）或 `target: face` + `face_ids`；`size_mm`>0（medium 档尺寸）；`behavior: soft`(默认)/`hard`。同一 body/face 重复、越界 body index、未知 face id 启动前拒绝 |
 | `quality_gates` | 可部分覆盖，与本域默认合并后完整校验 |
 
@@ -110,6 +116,8 @@ reports/mesh_structural.md, reports/mesh_thermal_solid.md
 | auto 全局尺寸（medium） | `min(bbox_diagonal/24, min_body_extent/3.0)`，夹在 `[0.05, 200]` mm | `min(bbox_diagonal/20, min_body_extent/3.0)`，夹在 `[0.05, 200]` mm |
 | 默认单元阶次 | `quadratic` | `linear` |
 | growth_rate / curvature angle | 1.3 / 30° | 1.3 / 30° |
+| capture_curvature / use_adaptive_sizing | true / false | true / false |
+| mesh_method / quality_plots / size_strategy / gate_mode | program_controlled / primary / legacy / strict | program_controlled / primary / legacy / strict |
 | 节点预算提醒 | 2,000,000 | 1,500,000 |
 | 质量门槛（初值） | EQ min ≥0.30、EQ avg ≥0.70；Skew max ≤0.85；AR max ≤5；Jac max ≤10；网格非空 | EQ min ≥0.20、EQ avg ≥0.65；Skew max ≤0.90；AR max ≤10；Jac max ≤20；网格非空 |
 
@@ -124,14 +132,16 @@ reports/mesh_structural.md, reports/mesh_thermal_solid.md
 4. **设置顺序与生成后回读**：先设 ElementOrder/CaptureCurvature/CurvatureNormalAngle/GrowthRate 与局部 sizing，最后设 `ElementSize`；GenerateMesh 完成后重新读取全部控制项：全局尺寸（解析 mm 比对）、ElementOrder（设置回读+生成后两处）、UseAdaptiveSizing=False、CaptureCurvature、CurvatureNormalAngle、GrowthRate；每个 sizing 的 kind、选中实体 ID、回读尺寸、Behavior、名称（Body/Face Sizing）、类型（ElementSize）、Suppressed=False、Location IDs 与预期集合一致。任何缺失/ERR/不一致 → `controls_ok=false` → 档位 `failed`、Manifest `failed`。
 5. **指标身份核验**：若脚本报告的实际激活 `MeshMetric` 名称缺失或与请求不一致，该指标全部当 None（门槛 FAIL），不会把旧指标套到新名字下。
 6. **质量指标**：v252 Mechanical 原生体积指标 `ElementQuality`（0–1，越大越好，综合主指标）、`Skewness`、`AspectRatio`、`JacobianRatio`；v252 体积网格**无** OrthogonalQuality，不使用。同时记录 ANSYS 原生 Warning/Error 计数（`GetVolumeMeshQualityCountFailed/WarningCountFailed/WarningLimit/ErrorLimit` 等）作为参考。
-7. **inventory 预检与指纹**：启动前校验 refinements 的 body 范围/face id/重复选择；inventory 必须带与当前模型 SHA-256 一致的 `model_sha256`（当前 `inventory` 命令自动写入；真实盘点 `meshinv01` 已验证），缺失或不一致默认拒绝；仅显式 `allow_unverified_inventory: true` 才接受旧盘点并标记未验证。输入的 spec/inventory 字节在启动前捕获，运行结束后写入 `input/` 快照；Manifest 哈希复验。`body_indices` 映射的当前 body geo ID 与回读 Location ID 对照；无跨版本持久 body 标识，模型变更须重新盘点。
+7. **inventory 预检与指纹**：启动前校验 refinements 的 body 范围/face id/重复选择（`case.mesh explicit` 的 refinements 现在也在 run-case 启动前预检，越界/未知 face id 直接退出码 2；`face_ids` 统一为正整数）；inventory 必须带与当前模型 SHA-256 一致的 `model_sha256`（当前 `inventory` 命令自动写入；真实盘点 `meshinv01` 已验证），缺失或不一致默认拒绝；仅显式 `allow_unverified_inventory: true` 才接受旧盘点并标记未验证。输入的 spec/inventory 字节在启动前捕获，运行结束后写入 `input/` 快照；Manifest 哈希复验。`body_indices` 映射的当前 body geo ID 与回读 Location ID 对照；无跨版本持久 body 标识，模型变更须重新盘点。
 8. **自动预览图**：GenerateMesh 后 `ExtAPI.Graphics.Camera.SetFit()` + `ExtAPI.Graphics.ExportImage(...)` 导出 `mesh_preview.png`（单档）或 `mesh_preview_<level>.png`（三档），已在批处理真实可用（800×600）；失败只记录原因不影响网格结果。单档报告内嵌相对链接。
+9. **质量云图（v1.1.0，G1）**：预览后按 `quality_plots`（默认 `primary`）设 `mesh.MeshMetric = ElementQuality` 再导出 `mesh_preview_quality_ElementQuality.png`（`all` 则逐指标导出 `mesh_preview_quality_<Metric>.png`，三档为 `mesh_preview_<level>_quality_<Metric>.png`）；导出后恢复 `MeshMetric=None`，失败只写 `quality_preview_error` 不影响网格状态。
+10. **case.mesh explicit 控制回读与 fail-closed（v1.1.0，P0-2/P0-3）**：`ansys/mesh_script.py` 在 `mesh_extra.json` 写 `mesh_controls`（expected + readback：global_size/ElementOrder/UseAdaptiveSizing/CaptureCurvature/CurvatureNormalAngle/GrowthRate/每个 sizing 的 name/type/element_size/behavior/suppressed/location_ids）；`_apply_mesh_extras` 比对不一致、`compute_quality_error`/`metrics` 记录带 error、`mesh_stats` 缺失或非法均 fail-closed（即使未写 `quality_gates`），`run-case` 判 `failed`。
 
 ## 6. 运行产物
 
-单档运行（`<run_root>\<case_id>\<run_id>\`）：`input/`（模型副本、`mesh_spec_snapshot.yaml`、`inventory_snapshot.json`）、`proj\proj.wbpj`+`proj_files\`（含 `dp0\global\MECH\SYS.mechdb` 带网格模型）、`mech_setup.py`、`journal.wbjn`、`mesh_mechanical_result.json`、`mesh_quality.json`、`mesh_report.md`、`mesh_preview.png`、`run_manifest.json`、`mesh_outcome.json`、`DONE/FAILED` 等。
+单档运行（`<run_root>\<case_id>\<run_id>\`）：`input/`（模型副本、`mesh_spec_snapshot.yaml`、`inventory_snapshot.json`）、`proj\proj.wbpj`+`proj_files\`（含 `dp0\global\MECH\SYS.mechdb` 带网格模型）、`mech_setup.py`、`journal.wbjn`、`mesh_mechanical_result.json`、`mesh_quality.json`、`mesh_report.md`、`mesh_preview.png`、按需 `mesh_preview_quality_<Metric>.png`、`case_mesh_block.yaml`（可直接粘贴进 case.yaml 的 medium 档 mesh 块，G4）、`run_manifest.json`、`mesh_outcome.json`、`DONE/FAILED` 等。
 
-三档研究（同一 `<run_root>\<case_id>\<run_id>\`）：`mesh_study_mechanical.json`（各档原始回读）、`mesh_study_quality.json`（规划审计/控制核对/指标/门槛/transport/耗时）、`mesh_study_report.md`（总览表 + 每档完整报告 + 预览图 + ANSYS 原生统计）、`mesh_preview_<level>.png`、`run_manifest.json`（stage `mesh-structural-study` / `mesh-thermal-solid-study`）、`mesh_study_outcome.json`（对外 JSON 摘要）、原生 `proj\proj.wbpj`（保存循环结束时最后一档的网格）、脚本/日志等。退出码与状态方式同单档；整体状态：全过 succeeded；均生成/控制通过但至少一档门槛失败 quality_failed；任一档生成/控制失败 failed。
+三档研究（同一 `<run_root>\<case_id>\<run_id>\`）：`mesh_study_mechanical.json`（各档原始回读）、`mesh_study_quality.json`（规划审计/控制核对/指标/门槛/transport/耗时）、`mesh_study_report.md`（总览表 + 每档完整报告 + 预览图 + ANSYS 原生统计）、`mesh_preview_<level>.png`、按需 `mesh_preview_<level>_quality_<Metric>.png`、`case_mesh_block.yaml`（medium 档，G4）、`run_manifest.json`（stage `mesh-structural-study` / `mesh-thermal-solid-study`）、`mesh_study_outcome.json`（对外 JSON 摘要）、原生 `proj\proj.wbpj`（保存循环结束时最后一档的网格）、脚本/日志等。退出码与状态方式同单档；整体状态：全过 succeeded；均生成/控制通过但至少一档门槛失败 quality_failed；任一档生成/控制失败 failed。
 
 **数值收敛**：三档只证明网格按档细化且质量达标；最大应力/位移/频率/温度等数值收敛需用求解器对三档分别求解后比较，本命令不求解、不宣称数值收敛。
 
@@ -193,8 +203,9 @@ $r='G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL'; $env:PYTHONUTF8='1'; $en
 - 不自动识别热源/热界面/接触对/螺栓孔；局部加密由用户在 `refinements` 用 body_indices / face_ids 显式指定（`inventory` 提供清单）。
 - 不提供壳/梁/混合维单元建模，不自动检测薄壁并强制扫掠层数；只做三维实体网格（body/face sizing + 全局曲率捕获）。
 - 不提供 Meshing 方法（Sweep/HexDominant/MultiZone 等）控制；默认由 Meshing 程序控制。
-- 只有最小/最大/平均/标准差质量统计与 ANSYS 原生计数；无逐单元位置/超限分布导出。门槛按最坏单元 min/max 判定，偏严格；`program_controlled` 只核对设置回读为 ProgramControlled，未逐单元核验实际阶次。
-- 自动尺寸基于包围盒对角线与最小 body 包围盒边长，不是真实壁厚/孔径/曲率分析；薄壁件建议显式全局尺寸 + 局部控制（见 DZ097 例子）。
+- 只有最小/最大/平均/标准差质量统计与 ANSYS 原生计数；无逐单元位置/超限分布导出（列为 P2）。门槛按最坏单元 min/max 判定，偏严格；`program_controlled` 只核对设置回读为 ProgramControlled，未逐单元核验实际阶次。v1.1.0 新增 strict/balanced 之外的 L1/L3/L4 仍属 P1 待做（当前仅原生计数参考）。
+- 自动尺寸默认仍是 legacy 包围盒公式；v2 尺寸（per-body `t_body/3`、薄体门控 `2V/A`、`L_max/14`、节点预算反推 `h_budget`）已实现为纯函数，审计记录 `sizing_v2_suggestion`，需 spec 显式 `size_strategy: auto_v2` 才替换默认；不自动识别孔径/圆角做局部加密（P1）。
+- v1.2.0 已提供 `method/methods`（Sweep/HexDominant/MultiZone/Tetra patch conforming/independent/Automatic）、自动加密建议器与规则选面（默认只出建议，`auto_refine: true` 才注入）、`gate_mode: balanced`、`MeshOptimization/UseAdaptiveSizing` opt-in；**runner 级自动重试循环（P1-5）、逐单元导出、常驻会话仍待后续批次**（重试决策纯函数 `common/retry.py` 已就绪）；`case.mesh explicit` 暂不消费 `auto_refine/face_selectors`（仅独立 mesh spec 支持）。
 - `mesh-structural` / `mesh-thermal` 不求解、不消费 `case.yaml`（独立 mesh spec）；v0.9.1 起求解阶段的网格设置走 `case.mesh`、数值收敛研究走 `mesh-convergence`（只对比指标稳定性，不构成物理验收）；宿主模板固定 `Static Structural` / `Steady-State Thermal`，未在其它结构/热分析系统内逐一自动生成。
 - 本机 ANSYS 为第三方整合“学习版”，许可/组件以每次真实运行实测为准，不保证长期稳定。
 - 用户真实产品验收：DZ097 为参考样件（用户接受外观）；该件交付版使用了已暂缓的实验开关；其它真实模型尚未验收。
@@ -223,8 +234,13 @@ $r='G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL'; $env:PYTHONUTF8='1'; $en
 | `element_order` | `linear` \| `quadratic` \| `program_controlled` |
 | `refinements` | 列表：`target: body` 配非空 `body_indices`（0-based，不重复）且不能给 `face_ids`；`target: face` 配非空 `face_ids`（正整数、不重复）且不能给 `body_indices`；`size_mm` 正数；`behavior: soft`（默认）\| `hard` |
 | `quality_gates` | 可用键：`min_element_quality`、`min_average_element_quality`、`max_skewness`（有限数且 ∈[0,1]）、`max_aspect_ratio`、`max_jacobian_ratio`（有限数且 ≥1）、`require_mesh_nonempty`（布尔）；未知键、越界值、非有限数、错类型在契约加载阶段即拒绝（`plan`/`run-case` 退出码 2） |
+| `quality_profile` | 可选 `structural`（默认，兼容旧行为）或 `thermal_solid`；仅在 `explicit` 下允许，决定 `quality_gates` 未覆盖键使用哪一段默认门槛（v1.1.0，P0-4） |
+| `method` / `methods` | 可选，同独立 spec；`methods: [{target: body, body_indices: [...], method: ...}]`；v1.2.0 支持并回读核对 |
+| `gate_mode` | 可选 `strict`（默认，兼容旧行为）或 `balanced`（v1.2.0，L1/L3 占比门禁） |
+| `use_adaptive_sizing` / `mesh_optimization` / `target_quality` | 可选显式 opt-in 开关，默认关闭；开启后回读核对 |
 
-- **质量门槛只在显式写出时评估并强制**：不写 `quality_gates` 时 `run-case` 只把网格统计/质量指标记入 `metrics`，不判门槛；写了则与 `config/mesh_defaults.yaml` 的 `structural` 段默认值合并后逐项判定（默认 `min_element_quality 0.30`、`min_average_element_quality 0.70`、`max_skewness 0.85`、`max_aspect_ratio 5.0`、`max_jacobian_ratio 10.0`、`require_mesh_nonempty true`）。门槛默认为工程初值，不是产品验收标准。
+- **质量门槛只在显式写出时评估并强制**：不写 `quality_gates` 时 `run-case` 只把网格统计/质量指标记入 `metrics`，不判门槛（但指标/mesh_controls/统计损坏仍 fail-closed 判 `failed`）；写了则与 `config/mesh_defaults.yaml` 的对应段（`quality_profile: structural` 默认取 structural；`thermal_solid` 取 thermal.solid）默认值合并后逐项判定（默认 `min_element_quality 0.30`、`min_average_element_quality 0.70`、`max_skewness 0.85`、`max_aspect_ratio 5.0`、`max_jacobian_ratio 10.0`、`require_mesh_nonempty true`）。门槛默认为工程初值，不是产品验收标准。
+- **convergence 的共用模板设置（v1.1.0，P0-6）**：`mesh.decision: convergence` 允许携带 `growth_rate` / `capture_curvature` / `curvature_normal_angle_deg` / `element_order` / `refinements` / `method` / `methods`（不能给 `global_size_mm` / `quality_gates` / `quality_profile` / `gate_mode` / `use_adaptive_sizing` / `mesh_optimization` / `target_quality`）；`mesh-convergence` 生成 level case 时继承这些设置，`global_size_mm` 按档位覆盖，`refinements` 的 `size_mm` 按 `size_i / element_size_mm` 同比例缩放（方案 A），`quality_gates` 不继承。
 - **运行结果（`explicit`）**：15 个求解模板的网格段统一由 `ansys/mesh_script.py` 生成（`MeshOptions`：element order / growth rate / 曲率捕获 / body·face 局部 sizing；全局 `ElementSize` 仍由既有 `UseAdaptiveSizing=False` + 回读逻辑保护）。`response_spectrum_srs`、`thermal_structural_one_way`、`thermal_static_chain` 三条专用 runner 路由同样把 `mesh_options` 透传进内部 `render_*_setup`，并在 `run_case` 拿到 batch 后校验实际落盘 `mech_setup.py` 含 `CAE_MESH_CONTROLS_APPLIED` 标记，缺失即 fail-closed（`failed` + 写 manifest）。运行目录写出 `mesh_extra.json`（节点/单元数与 `ElementQuality`/`Skewness`/`AspectRatio`/`JacobianRatio` 统计，进入 manifest 证据清单）；`run-case` 成功时 `metrics` 含 `mesh_nodes`、`mesh_elements`、`mesh_min_element_quality`、`mesh_avg_element_quality`、`mesh_max_skewness`、`mesh_max_aspect_ratio`、`mesh_max_jacobian_ratio`（`quality_gates` 非空时另有 `mesh_quality_gates_passed`）。门槛不过则 `run-case` 判 `failed`（`error` 含「网格质量门槛未通过」），`metrics` 清空；门槛合并/评估抛异常时由 `_apply_mesh_extras` 返回 error（`error` 含「网格质量门槛校验/评估失败」），同样判 `failed` 并写 manifest。
 - **定位区分**：`mesh-structural` / `mesh-thermal` 仍是独立的 mesh-only 预览/评估命令（用各自模板的 mesh spec，**不消费 `case.yaml`**，不求解）；要给求解过程设定精细网格、看质量门槛是否通过，用 `case.mesh`（`explicit`）交给 `run-case`。
 - 字段与门控细节以 `src/cae_auto/contract/models.py`、`src/cae_auto/pipeline.py::mesh_gate` 与 `SKILL.md` 步骤 1 为准。
@@ -234,17 +250,19 @@ $r='G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL'; $env:PYTHONUTF8='1'; $en
 ```powershell
 & $py -X utf8 -m cae_auto.cli mesh-convergence <case.yaml> --run-id c01 `
   [--run-root DIR] [--inventory PATH] [--sizes 2.8,2.0,1.43] [--levels 3] [--factor 1.4] [--tolerance 0.05] `
+  [--criterion legacy|gci] [--p-theory P] `
   [--element-size-mm 2.0] [--timeout-s 1800] [--setup-timeout-s 600]
 ```
 
 - **前提**：case 的 `mesh.decision` 必须为 `convergence`（否则拒绝，退出码 2）；inventory 定位优先级：`--inventory PATH` 优先；缺省先查 case 同目录 `observed_inventory.json`；若 case 位于 `<study>/03_case` 且 `<study>/study.json` 存在，则自动使用 `<study>/02_inventory/observed_inventory.json`；仍不存在则退出码 2。`--run-root` 默认同 `run-case`（`G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases`）。
 - **档位尺寸**：`--sizes` 逗号分隔、coarse→fine，**必须 2..5 档且严格递减**（重复/递增/单档/超 5 档都被拒绝，退出码 2）；不给时按 `--levels`（2..5 的整数，默认 3）、`--factor`（`1.0 < factor <= 5.0`，默认 1.4）与 `--element-size-mm`（默认 2.0）推导：`size_i = element_size_mm × factor^((levels-1)/2 - i)`（i 从 0 起），例如默认 3 档/1.4/2.0 → 约 2.8 / 2.0 / 1.43 mm。`--tolerance` 默认 0.05（有限正数）。`run_id` 匹配 `[A-Za-z0-9][A-Za-z0-9_.-]{0,47}` 且拼接 `_L<i>` 后缀后不超过 48 字符；结果的 `levels_requested` 记录实际档数。
-- **行为**：对每档尺寸在 `<run-root>/<case_id>/<run-id>/level_cases/level_<i>.yaml` 写出 level case——复制原 case，把 `mesh` 改为 `{decision: explicit, global_size_mm: <该档>}`（因此原 case 的 `refinements` / `quality_gates` 不会带入 level case），相对 `model.file` 改写为绝对路径；逐档调用 `pipeline.run_case`（`run_id` 加 `_L<i>` 后缀，运行产物在 `<run-root>/<case_id>/<run-id>_L<i>/`）。所有成功档共有的**有限数值指标**（`metrics` 中 int/float 且有限、非 bool；排除 `mesh_` 前缀的网格统计/质量指标，如 `mesh_nodes`、`mesh_elements`、`mesh_*_quality`——它们随网格加密必然变化，不是解的稳定性判据）用于比较：相邻档相对变化 `|b-a| / max(|a|,|b|,1e-300)`；**最细相邻两档**（最后两个成功档）的最大相对变化 ≤ tolerance 才判 `converged=true`，否则 `false`；成功档不足两档或缺少可比指标时 `converged=null`（无法判定），且若此时 `status` 仍为 `succeeded` 则改为 `failed` 并写明确 `error`（CLI 退出码 1）。任一档失败（`status != succeeded` 或运行异常）即停止后续档，整体 `status=failed` 并记录 `error`。
-- **产物**：`<run-root>/<case_id>/<run-id>/convergence_result.json`（含 `schema_version`、`status`、`case_id`、`run_id`、`run_dir`、`sizes_mm`、`tolerance`、`factor`、`levels_requested`、`runs`、`metric_names`、`comparisons`、`finest_pair`、`finest_pair_max_relative_change`、`converged`、`note`、`error`、`result_path`、`report_path`）与 `convergence_report.md`（档位汇总表、相邻档对比表、结论与说明）。
+- **行为**：对每档尺寸在 `<run-root>/<case_id>/<run-id>/level_cases/level_<i>.yaml` 写出 level case——复制原 case，把 `mesh` 改为 `{decision: explicit, global_size_mm: <该档>}`，并继承原 convergence `mesh` 的 `growth_rate/capture_curvature/curvature_normal_angle_deg/element_order/refinements`（`refinements` 的 `size_mm` 按 `size_i / element_size_mm` 缩放；不继承 `quality_gates`），相对 `model.file` 改写为绝对路径；逐档调用 `pipeline.run_case`（`run_id` 加 `_L<i>` 后缀，运行产物在 `<run-root>/<case_id>/<run-id>_L<i>/`）。所有成功档共有的**有限数值指标**（`metrics` 中 int/float 且有限、非 bool；排除 `mesh_` 前缀的网格统计/质量指标，如 `mesh_nodes`、`mesh_elements`、`mesh_*_quality`——它们随网格加密必然变化，不是解的稳定性判据）用于比较：相邻档相对变化 `|b-a| / max(|a|,|b|,1e-300)`；**最细相邻两档**（最后两个成功档）的最大相对变化 ≤ tolerance 才判 `converged=true`，否则 `false`；成功档不足两档或缺少可比指标时 `converged=null`（无法判定），且若此时 `status` 仍为 `succeeded` 则改为 `failed` 并写明确 `error`（CLI 退出码 1）。任一档失败（`status != succeeded` 或运行异常）即停止后续档，整体 `status=failed` 并记录 `error`。
+- **GCI 后处理（v1.1.0，P0-7）**：结果 JSON 始终新增 `decision_mode`（`legacy` 默认 / `gci`）、`legacy_converged`、`gci`（`config`/`levels_used`/`by_metric`/`summary`）、`gci_converged`、`gci_grade`、`observed_order_p`、`gci_fine_pct`、`gci_mid_pct`、`asymptotic_ratio`、`monotonic`、`extrapolated_value`、`level_mesh_settings`。GCI 采用 Celik(2008)：优先用 `mesh_elements` 计算 `r_eff=(N_fine/N_mid)^(1/3)`，否则回退名义 `r`；先按 `rho=eps32/eps21` 分类（单调收敛/发散、振荡收敛/发散、退化），均匀 `r` 用闭式、非均匀/振荡用不动点迭代求 `p`；`Fs=1.25`（三档及以上）/`3.0`（两档），两档假定 `p_theory` 且最高 `warn`；近零用 `scale` 归一化并 warn，跨零强制 warn；`mesh_` 前缀指标只用于取单元数；stress 系默认诊断角色，主指标按 displacement/deformation/frequency/temperature/reaction/strain_energy/heat_flow 规则识别（无主指标则 `grade=unknown`）。`decision_mode=gci` 时 `converged=(grade=="pass")`（`grade=unknown` → `converged=null` 走既有 failed 逻辑）；默认 `legacy` 仍按旧判据，旧字段与旧测试语义不变。`--criterion gci` 启用；`--p-theory` 可显式指定理论阶。
+- **产物**：`<run-root>/<case_id>/<run-id>/convergence_result.json`（含 `schema_version`、`status`、`case_id`、`run_id`、`run_dir`、`sizes_mm`、`tolerance`、`factor`、`levels_requested`、`runs`、`metric_names`、`comparisons`、`finest_pair`、`finest_pair_max_relative_change`、`converged`、上述 GCI 字段、`note`、`error`、`result_path`、`report_path`）与 `convergence_report.md`（档位汇总表、相邻档对比表、GCI/Richardson 表、结论与说明）。
 - **退出码**：`0` 成功（`status: succeeded`）；`1` 失败（任一档失败/异常、或无法判定收敛 `converged: null` → `status: failed`）；`2` 拒绝（`mesh.decision` 不是 `convergence`、缺 `observed_inventory.json`、参数非法含 `--sizes` 非 2..5 档/非严格递减、case 契约错误、`run_id` 拼接后超长等，stdout 为 `{"status": "rejected", "error": ...}`）。
 - **定位与口径**：收敛研究只对比网格变化下指标是否稳定（最细相邻两档指标相对变化是否不超过 tolerance），**不构成物理模型、边界条件或工程验收结论**；结果 JSON 的 `note` 字段同样声明这一点。`mesh-convergence` 不接 `--study`，不写入 `study.json`；它直接调用 `run_case`（不经过 CLI 的 study 登记）。
 
 ## 11. 版本与维护
 
-- 开工基线为子仓库 v0.3.0（几何前处理优化能力），本能力升 minor 到 **v0.5.0**；CHANGELOG 记录 Added/Fixed/Known limitations。**v0.9.1**：网格后端未改，新增 `case.mesh`（门 2）接入 `run-case`、`ansys/mesh_script.py` 统一 15 个求解模板网格段、`mesh-convergence` 收敛研究；`mesh-structural` / `mesh-thermal` 定位为预览/评估（不消费 `case.yaml`）。
+- 开工基线为子仓库 v0.3.0（几何前处理优化能力），本能力升 minor 到 **v0.5.0**；CHANGELOG 记录 Added/Fixed/Known limitations。**v0.9.1**：网格后端未改，新增 `case.mesh`（门 2）接入 `run-case`、`ansys/mesh_script.py` 统一 15 个求解模板网格段、`mesh-convergence` 收敛研究；`mesh-structural` / `mesh-thermal` 定位为预览/评估（不消费 `case.yaml`）。**v1.2.0**：批次 2——P1-1 方法控制（method/methods + 回读）、P1-2/G7 自动建议/规则选面（auto_refine/face_selectors，默认只出建议）、P1-3/G2 balanced 门禁 + L4 质量单调性、P1-4/G6 优化/自适应 opt-in 开关、P1-5 重试决策纯函数、P1-6 两路质量采集对齐。**v1.1.0**：批次 1——P0-1…P0-8（refinements 预检与 face_ids>0、case.mesh 控制回读、`_apply_mesh_extras` fail-closed、`quality_profile`、默认配置补键、convergence level case 继承/缩放、GCI/Richardson 纯函数与结果字段、尺寸 v2 纯函数与 `size_strategy: auto_v2`）、G1 质量云图、G4 `case_mesh_block.yaml` 导出、C2 清理；默认行为保持（新增能力 opt-in / 只增字段）。
 - 修改先在子仓库 `G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL` 完成并验证；父仓库 `G:\AI\01_projects\agent-tooling\MAVIS` 的子模块指针/README/总表按流程同步（接入后全量回归）。

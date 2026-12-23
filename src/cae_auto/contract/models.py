@@ -610,6 +610,40 @@ _MESH_QUALITY_GATE_KEYS = (
 )
 
 
+_METHOD_VALUES = (
+    "program_controlled",
+    "automatic",
+    "sweep",
+    "hex_dominant",
+    "multi_zone",
+    "tetra_patch_conforming",
+    "tetra_patch_independent",
+)
+
+
+class MeshMethodSpec(StrictModel):
+    """Per-body meshing method (explicit-only / convergence template)."""
+
+    target: Literal["body"] = "body"
+    body_indices: list[int]
+    method: Literal[
+        "automatic",
+        "sweep",
+        "hex_dominant",
+        "multi_zone",
+        "tetra_patch_conforming",
+        "tetra_patch_independent",
+    ]
+
+    @model_validator(mode="after")
+    def validate_body_indices(self) -> "MeshMethodSpec":
+        if not self.body_indices:
+            raise ValueError("methods.body_indices 必须是非空整数列表")
+        if any(i < 0 for i in self.body_indices) or len(self.body_indices) != len(set(self.body_indices)):
+            raise ValueError("methods.body_indices 必须是非负且不重复的整数列表")
+        return self
+
+
 class MeshSpec(StrictModel):
     """case 级网格决定（门 2，v0.9.1）。
 
@@ -629,6 +663,21 @@ class MeshSpec(StrictModel):
     element_order: Literal["linear", "quadratic", "program_controlled"] | None = None
     refinements: list[MeshRefinementSpec] = Field(default_factory=list)
     quality_gates: dict[str, float | bool] = Field(default_factory=dict)
+    quality_profile: Literal["structural", "thermal_solid"] | None = None
+    method: Literal[
+        "program_controlled",
+        "automatic",
+        "sweep",
+        "hex_dominant",
+        "multi_zone",
+        "tetra_patch_conforming",
+        "tetra_patch_independent",
+    ] | None = None
+    methods: list[MeshMethodSpec] = Field(default_factory=list)
+    gate_mode: Literal["strict", "balanced"] | None = None
+    use_adaptive_sizing: bool | None = None
+    mesh_optimization: bool | None = None
+    target_quality: float | None = Field(default=None, gt=0.0, le=1.0, allow_inf_nan=False)
 
     @field_validator("quality_gates")
     @classmethod
@@ -669,6 +718,16 @@ class MeshSpec(StrictModel):
         return self
 
     @model_validator(mode="after")
+    def validate_unique_method_bodies(self) -> "MeshSpec":
+        seen: set[int] = set()
+        for item in self.methods:
+            for idx in item.body_indices:
+                if idx in seen:
+                    raise ValueError(f"mesh.methods 重复选择 body {idx}；拒绝重叠方法控制")
+                seen.add(idx)
+        return self
+
+    @model_validator(mode="after")
     def validate_decision_shape(self) -> "MeshSpec":
         has_settings = (
             self.global_size_mm is not None
@@ -678,11 +737,40 @@ class MeshSpec(StrictModel):
             or self.element_order is not None
             or bool(self.refinements)
             or bool(self.quality_gates)
+            or self.quality_profile is not None
+            or self.method is not None
+            or bool(self.methods)
+            or self.gate_mode is not None
+            or self.use_adaptive_sizing is not None
+            or self.mesh_optimization is not None
+            or self.target_quality is not None
         )
-        if self.decision != "explicit" and has_settings:
+        if self.decision == "explicit":
+            return self
+        if self.decision == "convergence":
+            # convergence 允许携带“同一网格族”的模板设置（growth_rate /
+            # capture_curvature / curvature_normal_angle_deg / element_order /
+            # refinements），由 mesh-convergence 逐档继承并缩放；尺寸由档位
+            # 列表决定，质量门槛与 profile 不参与（避免中断收敛研究）。
+            if (
+                self.global_size_mm is not None
+                or bool(self.quality_gates)
+                or self.quality_profile is not None
+                or self.gate_mode is not None
+                or self.use_adaptive_sizing is not None
+                or self.mesh_optimization is not None
+                or self.target_quality is not None
+            ):
+                raise ValueError(
+                    "mesh.decision=convergence 不能给 global_size_mm/quality_gates/quality_profile/gate_mode/"
+                    "use_adaptive_sizing/mesh_optimization/target_quality；"
+                    "可给 growth_rate/capture_curvature/curvature_normal_angle_deg/element_order/refinements/method/methods 作为各档共用模板"
+                )
+            return self
+        if has_settings:
             raise ValueError(
-                "mesh.decision 为 ask/default/convergence 时不能同时给网格设置；"
-                "需要显式设置请用 decision: explicit"
+                "mesh.decision 为 ask/default 时不能同时给网格设置；"
+                "需要显式设置请用 decision: explicit（或 convergence 的共用模板设置）"
             )
         return self
 

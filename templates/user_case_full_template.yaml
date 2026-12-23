@@ -178,16 +178,20 @@ shock:
 #   explicit    -> use the mesh settings below (case.mesh).
 #   convergence -> `run-case` refuses; run `mesh-convergence <case.yaml> --run-id <id>` instead
 #                  (case dir must contain observed_inventory.json; compares metrics across
-#                  2-5 global sizes; stability check only, NOT acceptance/validation).
-# ALL settings below are allowed ONLY with `decision: explicit`; any other decision that carries
-# settings is rejected by the contract. With `explicit`, omitting global_size_mm falls back to
+#                  2-5 global sizes; stability check only, NOT acceptance/validation; may carry
+#                  growth_rate/capture_curvature/curvature_normal_angle_deg/element_order/
+#                  refinements as per-level template settings shared by all levels).
+# ALL settings below are allowed ONLY with `decision: explicit` (except the convergence template
+# settings above); any other decision that carries settings is rejected by the contract. With `explicit`, omitting global_size_mm falls back to
 # --element-size-mm (default 2.0); giving both with different values raises ValueError.
 # `quality_gates` are evaluated and enforced ONLY when written here; otherwise mesh stats/quality
 # metrics are still recorded in run-case metrics (mesh_nodes, mesh_elements,
 # mesh_min_element_quality, mesh_avg_element_quality, mesh_max_skewness, mesh_max_aspect_ratio,
 # mesh_max_jacobian_ratio) and mesh_extra.json is written to the run directory. When written,
 # quality_gates are merged onto the `structural` defaults in config/mesh_defaults.yaml
-# (0.30 / 0.70 / 0.85 / 5.0 / 10.0 / true); a failed gate makes run-case `failed`.
+# (0.30 / 0.70 / 0.85 / 5.0 / 10.0 / true), or thermal.solid defaults when
+# quality_profile: thermal_solid is set; a failed gate makes run-case `failed`.
+# Control readback (mesh_controls) and quality stats are fail-closed in v1.1.0.
 mesh:
   decision: ask                      # ask (default) | default | explicit | convergence
   # --- explicit-only settings (uncomment together with `decision: explicit`) ---
@@ -199,6 +203,12 @@ mesh:
   # refinements:                     # local sizing; body_indices 0-based, face_ids from inventory
   #   - {target: body, body_indices: [0], size_mm: 1.0, behavior: soft}   # behavior: soft (default) | hard
   #   - {target: face, face_ids: [1], size_mm: 0.5, behavior: hard}
+  # quality_profile: structural      # structural (default) | thermal_solid (selects default gate profile)
+  # method: sweep                    # optional: automatic | sweep | hex_dominant | multi_zone | tetra_patch_conforming | tetra_patch_independent
+  # methods: [{target: body, body_indices: [0], method: multi_zone}]
+  # gate_mode: strict                # strict (default) | balanced (native L1/L3 fractions)
+  # use_adaptive_sizing: false       # opt-in experiment
+  # mesh_optimization: false         # opt-in experiment (with target_quality: 0.30)
   # quality_gates:                   # evaluated/enforced ONLY when written (explicit only);
   #   min_element_quality: 0.30      # allowed keys are exactly the six below
   #   min_average_element_quality: 0.70

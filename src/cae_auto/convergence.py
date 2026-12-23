@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import math
 import re
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ import yaml
 
 from cae_auto import pipeline
 from cae_auto.contract import load_case_file
+from cae_auto.gci import evaluate_metric_gci, metric_role, summarize_gci
 from cae_auto.pipeline import DEFAULT_RUN_ROOT
 from cae_auto.run_manifest import atomic_write_json
 
@@ -206,6 +208,105 @@ def _finest_pair_summary(
     return finest_pair, max(relative_changes)
 
 
+def _normalize_inherited_mesh(
+    raw_mesh: Any, *, size_mm: float, base_element_size_mm: float
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """P0-6: build a level case mesh block inheriting the original template settings.
+
+    Only settings that keep the same grid family are carried: growth_rate,
+    capture_curvature, curvature_normal_angle_deg, element_order and
+    refinements (scheme A: local sizes scale with the same level ratio
+    ``size_mm / base_element_size_mm``). ``quality_gates`` are intentionally
+    not inherited so convergence runs are not interrupted by gate failures.
+    """
+    mesh: dict[str, Any] = {"decision": "explicit", "global_size_mm": float(size_mm)}
+    info: dict[str, Any] = {
+        "inherited_keys": [],
+        "refinements": "none",
+        "base_element_size_mm": float(base_element_size_mm),
+    }
+    if not isinstance(raw_mesh, Mapping):
+        return mesh, info
+    for key in (
+        "growth_rate",
+        "capture_curvature",
+        "curvature_normal_angle_deg",
+        "element_order",
+        "method",
+        "methods",
+    ):
+        if key in raw_mesh and raw_mesh[key] is not None:
+            mesh[key] = raw_mesh[key]
+            info["inherited_keys"].append(key)
+    raw_refinements = raw_mesh.get("refinements")
+    if isinstance(raw_refinements, list) and raw_refinements:
+        ratio = float(size_mm) / float(base_element_size_mm)
+        scaled: list[dict[str, Any]] = []
+        for item in raw_refinements:
+            if isinstance(item, Mapping) and item.get("size_mm") is not None:
+                copied = dict(item)
+                copied["size_mm"] = float(item["size_mm"]) * ratio
+                scaled.append(copied)
+        mesh["refinements"] = scaled
+        info["refinements"] = "scaled"
+        info["refinement_scale"] = ratio
+    elif isinstance(raw_refinements, list):
+        info["refinements"] = "empty"
+    return mesh, info
+
+
+def _resolve_p_theory(case: Any, p_theory: float | None) -> tuple[float, str]:
+    if p_theory is not None:
+        return _validate_finite_positive(p_theory, "p_theory"), "explicit"
+    mesh = getattr(case, "mesh", None)
+    order = getattr(mesh, "element_order", None) if mesh is not None else None
+    if order == "linear":
+        return 1.0, "element_order"
+    if order == "quadratic":
+        return 2.0, "element_order"
+    return 2.0, "default"
+
+
+def _build_gci_block(
+    successful_runs: list[dict[str, Any]],
+    *,
+    tolerance: float,
+    p_theory: float,
+    qoi_metrics: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    metric_names = _common_numeric_metric_names(successful_runs)
+    sizes = [float(run["size_mm"]) for run in successful_runs]
+    n_elements = [run["metrics"].get("mesh_elements") for run in successful_runs]
+    by_metric: dict[str, Any] = {}
+    for name in metric_names:
+        values = [run["metrics"][name] for run in successful_runs]
+        role = "primary" if qoi_metrics and name in qoi_metrics else metric_role(name)
+        by_metric[name] = evaluate_metric_gci(
+            values,
+            sizes,
+            n_elements,
+            p_theory=p_theory,
+            tolerance=tolerance,
+            role=role,
+        )
+    summary = summarize_gci(by_metric, qoi_metrics=qoi_metrics)
+    by_metric_out = summary.pop("by_metric", by_metric)
+    return {
+        "enabled": True,
+        "config": {
+            "tolerance": tolerance,
+            "fs_multi": 1.25,
+            "fs_two": 3.0,
+            "min_r": 1.3,
+            "asym_band": [0.9, 1.1],
+            "p_theory": p_theory,
+        },
+        "levels_used": min(3, len(successful_runs)),
+        "by_metric": by_metric_out,
+        "summary": summary,
+    }
+
+
 def _format_number(value: Any) -> str:
     if value is None:
         return "-"
@@ -281,6 +382,45 @@ def _render_report(result: dict[str, Any]) -> str:
     else:
         lines.append("无可用数值指标对比。")
 
+    lines.extend(["", "## GCI / Richardson", ""])
+    gci = result.get("gci") if isinstance(result.get("gci"), Mapping) else {}
+    gci_summary = gci.get("summary") if isinstance(gci.get("summary"), Mapping) else {}
+    lines.append(f"- decision_mode: `{result.get('decision_mode', 'legacy')}`")
+    lines.append(f"- gci_grade: `{gci_summary.get('grade', 'unknown')}`")
+    lines.append(f"- gci_converged: `{gci_summary.get('gci_converged')}`")
+    lines.append(
+        f"- primary_metrics: {', '.join(gci_summary.get('primary_metrics') or []) or '无（无主指标，grade=unknown）'}"
+    )
+    if gci_summary.get("worst_primary_metric"):
+        lines.append(f"- worst_primary_metric: `{gci_summary['worst_primary_metric']}`")
+    if gci_summary.get("gci_fine_pct") is not None:
+        lines.append(f"- gci_fine_pct: {_format_number(gci_summary.get('gci_fine_pct'))}")
+    if gci_summary.get("observed_order_p") is not None:
+        lines.append(f"- observed_order_p: {_format_number(gci_summary.get('observed_order_p'))}")
+    by_metric = gci.get("by_metric") if isinstance(gci.get("by_metric"), Mapping) else {}
+    if by_metric:
+        lines.append("")
+        lines.append("| Metric | Role | Type | p | GCI fine % | R_A | Verdict | Reasons |")
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for name, rec in by_metric.items():
+            if not isinstance(rec, Mapping):
+                continue
+            lines.append(
+                "| "
+                + " | ".join(
+                    (
+                        str(name),
+                        str(rec.get("role", "")),
+                        str(rec.get("convergence_type", "")),
+                        _format_number(rec.get("observed_order_p")),
+                        _format_number(rec.get("gci_fine_pct")),
+                        _format_number(rec.get("asymptotic_ratio")),
+                        str(rec.get("verdict", "")),
+                        ", ".join(str(x) for x in (rec.get("reasons") or [])),
+                    )
+                )
+                + " |"
+            )
     lines.extend(["", "## Conclusion", ""])
     finest_pair = result["finest_pair"]
     finest_relative = result["finest_pair_max_relative_change"]
@@ -328,6 +468,9 @@ def run_mesh_convergence(
     element_size_mm: float = 2.0,
     timeout_s: int = 1800,
     setup_timeout_s: int = 600,
+    decision_mode: str = "legacy",
+    p_theory: float | None = None,
+    qoi_metrics: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """对 ``mesh.decision == "convergence"`` 的 case 执行多档网格收敛研究。"""
 
@@ -336,6 +479,8 @@ def run_mesh_convergence(
     factor = _validate_factor(factor)
     tolerance = _validate_finite_positive(tolerance, "tolerance")
     element_size_mm = _validate_finite_positive(element_size_mm, "element_size_mm")
+    if decision_mode not in ("legacy", "gci"):
+        raise ValueError(f"decision_mode 必须是 'legacy' 或 'gci'，收到 {decision_mode!r}")
     resolved_sizes = _resolve_sizes(
         sizes,
         levels=levels,
@@ -345,6 +490,7 @@ def run_mesh_convergence(
 
     bundle = load_case_file(case_path)
     case = bundle.case
+    resolved_p_theory, p_theory_source = _resolve_p_theory(case, p_theory)
     mesh = case.mesh
     if mesh is None or mesh.decision != "convergence":
         actual = (
@@ -380,7 +526,12 @@ def run_mesh_convergence(
     for level, size in enumerate(resolved_sizes, start=1):
         level_run_id = f"{run_id}_L{level}"
         level_data = copy.deepcopy(raw_case_data)
-        level_data["mesh"] = {"decision": "explicit", "global_size_mm": size}
+        level_mesh, level_mesh_info = _normalize_inherited_mesh(
+            raw_case_data.get("mesh"),
+            size_mm=size,
+            base_element_size_mm=element_size_mm,
+        )
+        level_data["mesh"] = level_mesh
         model_section = level_data.get("model")
         if isinstance(model_section, dict):
             model_file = model_section.get("file")
@@ -412,6 +563,7 @@ def run_mesh_convergence(
                     "status": "failed",
                     "metrics": {},
                     "error": detail,
+                    "mesh_settings": level_mesh_info,
                 }
             )
             status = "failed"
@@ -425,6 +577,7 @@ def run_mesh_convergence(
                 "status": outcome.status,
                 "metrics": dict(outcome.metrics),
                 "error": outcome.error,
+                "mesh_settings": level_mesh_info,
             }
         )
         if outcome.status != "succeeded":
@@ -438,14 +591,29 @@ def run_mesh_convergence(
     metric_names = _common_numeric_metric_names(successful_runs)
     comparisons = _build_comparisons(successful_runs, metric_names)
     finest_pair, finest_relative = _finest_pair_summary(successful_runs, comparisons)
-    converged: bool | None
+    legacy_converged: bool | None
     if finest_relative is None:
-        converged = None
+        legacy_converged = None
     else:
-        converged = bool(finest_relative <= tolerance)
+        legacy_converged = bool(finest_relative <= tolerance)
+    gci = _build_gci_block(
+        successful_runs,
+        tolerance=tolerance,
+        p_theory=resolved_p_theory,
+        qoi_metrics=qoi_metrics,
+    )
+    gci["config"]["p_theory_source"] = p_theory_source
+    gci_summary = gci["summary"]
+    if decision_mode == "gci":
+        if gci_summary.get("grade") == "unknown":
+            converged = None
+        else:
+            converged = bool(gci_summary.get("grade") == "pass")
+    else:
+        converged = legacy_converged
     if status == "succeeded" and converged is None:
         status = "failed"
-        error = "无法判定收敛：成功档位不足或缺少公共有限数值指标"
+        error = "无法判定收敛：成功档位不足、缺少公共有限数值指标或 GCI 无法判定（grade=unknown）"
 
     result_path = run_dir / "convergence_result.json"
     report_path = run_dir / "convergence_report.md"
@@ -465,6 +633,24 @@ def run_mesh_convergence(
         "finest_pair": finest_pair,
         "finest_pair_max_relative_change": finest_relative,
         "converged": converged,
+        "decision_mode": decision_mode,
+        "legacy_converged": legacy_converged,
+        "gci": gci,
+        "gci_converged": gci_summary.get("gci_converged"),
+        "gci_grade": gci_summary.get("grade"),
+        "observed_order_p": gci_summary.get("observed_order_p"),
+        "gci_fine_pct": gci_summary.get("gci_fine_pct"),
+        "gci_mid_pct": gci_summary.get("gci_mid_pct"),
+        "asymptotic_ratio": gci_summary.get("asymptotic_ratio"),
+        "monotonic": gci_summary.get("monotonic"),
+        "extrapolated_value": gci_summary.get("extrapolated_value"),
+        "level_mesh_settings": {
+            "base_element_size_mm": element_size_mm,
+            "refinements_rule": "scheme_A: local refinement sizes scale by size_mm / base_element_size_mm",
+            "inherited_keys": [
+                run["mesh_settings"]["inherited_keys"] for run in runs if isinstance(run.get("mesh_settings"), Mapping)
+            ],
+        },
         "note": _NOTE,
         "error": error,
         "result_path": str(result_path),

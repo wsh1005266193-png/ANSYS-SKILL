@@ -73,7 +73,13 @@ MECH_SECTION_KEYS = {
     "auto_size",
     "growth_rate",
     "curvature_normal_angle_deg",
+    "capture_curvature",
     "element_order",
+    "use_adaptive_sizing",
+    "mesh_method",
+    "quality_plots",
+    "size_strategy",
+    "gate_mode",
     "refinement_factor",
     "levels",
     "node_budget",
@@ -2559,7 +2565,7 @@ def test_backend_constants() -> None:
     [
         RefinementPlan(kind="body", size_mm=0.5, body_indices=(0,)),
         RefinementPlan(kind="body", size_mm=2, behavior="hard", body_indices=(0, 3, 1)),
-        RefinementPlan(kind="face", size_mm=1.5, behavior="soft", face_ids=(0,)),
+        RefinementPlan(kind="face", size_mm=1.5, behavior="soft", face_ids=(1,)),
         RefinementPlan(kind="face", size_mm=1e-9, behavior="hard", face_ids=(5, 9)),
     ],
 )
@@ -2633,9 +2639,9 @@ def test_refinement_plan_body_indices_must_be_nonnegative_ints(bad_indices: Any)
 
 @pytest.mark.parametrize(
     "bad_ids",
-    [(True,), (False,), (-1,), (1.0,), ("10",), (None,), (5, -1), (5, True), (5, 10.5)],
+    [(True,), (False,), (0,), (-1,), (1.0,), ("10",), (None,), (5, -1), (5, 0), (5, True), (5, 10.5)],
 )
-def test_refinement_plan_face_ids_must_be_nonnegative_ints(bad_ids: Any) -> None:
+def test_refinement_plan_face_ids_must_be_positive_ints(bad_ids: Any) -> None:
     with pytest.raises(ValueError) as exc_info:
         RefinementPlan(kind="face", size_mm=0.5, face_ids=bad_ids).validate()
     assert "face_ids" in str(exc_info.value)

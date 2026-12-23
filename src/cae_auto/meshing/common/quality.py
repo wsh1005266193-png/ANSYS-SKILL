@@ -22,6 +22,7 @@ GATE_KEYS = (
     "require_mesh_nonempty",
 )
 QUALITY_METRICS = ("ElementQuality", "Skewness", "AspectRatio", "JacobianRatio")
+NATIVE_GATE_METRICS = ("ElementQuality", "Skewness", "AspectRatio")
 
 
 def _require_number(value: Any, label: str) -> float:
@@ -170,17 +171,129 @@ def _mesh_count(value: Any) -> int | None:
     return None
 
 
+def evaluate_native_quality(
+    native_stats: Any,
+    *,
+    max_warning_percent: float = 1.0,
+    check_warnings: bool = False,
+) -> dict[str, Any]:
+    """L1/L3 checks over Mechanical native GetVolumeMeshQuality* readbacks.
+
+    ``warning_percentage_failed`` is returned as a percent (0-100) by v252
+    (live probe: AR warning 3/2882 -> 0.1041).  JacobianRatio native queries
+    throw on this physics preference in v252, so only ElementQuality /
+    Skewness / AspectRatio are required here.
+    """
+    errors: list[str] = []
+    actual: dict[str, Any] = {}
+    if not isinstance(native_stats, Mapping):
+        return {
+            "error_count_ok": False,
+            "warning_ok": None,
+            "errors": ["缺少 ansys_quality_stats"],
+            "actual": {},
+        }
+    for name in NATIVE_GATE_METRICS:
+        rec = native_stats.get(name)
+        if not isinstance(rec, Mapping):
+            errors.append(f"{name}: 缺少原生质量统计记录")
+            actual[name] = None
+            continue
+        if rec.get("error"):
+            errors.append(f"{name}: {rec.get('error')}")
+        count = parse_metric_value(rec.get("count_failed"))
+        if count is None:
+            detail = rec.get("count_failed_error") or "count_failed 缺失或无法解析"
+            errors.append(f"{name}: {detail}")
+        elif count != 0:
+            errors.append(f"{name}: count_failed={count}")
+        warn_pct = parse_metric_value(rec.get("warning_percentage_failed"))
+        warn_count = parse_metric_value(rec.get("warning_count"))
+        if check_warnings and warn_pct is None:
+            detail = rec.get("warning_percentage_failed_error") or "warning_percentage_failed 缺失或无法解析"
+            errors.append(f"{name}: {detail}")
+        actual[name] = {
+            "count_failed": count,
+            "warning_count": warn_count,
+            "warning_percentage_pct": warn_pct,
+        }
+    error_count_ok = not errors
+    warning_ok: bool | None = None
+    if check_warnings:
+        over: list[str] = []
+        missing_warning = False
+        for name in NATIVE_GATE_METRICS:
+            entry = actual.get(name)
+            if not isinstance(entry, Mapping) or entry.get("warning_percentage_pct") is None:
+                missing_warning = True
+                continue
+            pct = float(entry["warning_percentage_pct"])
+            if pct > float(max_warning_percent) + 1e-12:
+                over.append(f"{name}={pct:.6g}%")
+        warning_ok = bool(not missing_warning and not over)
+        if over:
+            errors.append("原生 warning 占比超限: " + ", ".join(over))
+    return {
+        "error_count_ok": error_count_ok,
+        "warning_ok": warning_ok,
+        "errors": errors,
+        "actual": actual,
+    }
+
+
+def evaluate_custom_exceedance(
+    custom_exceedance: Any,
+    *,
+    max_fraction: float = 0.01,
+) -> dict[str, Any]:
+    """L3 custom-threshold exceedance from temporary WarningLimit rewrite."""
+    errors: list[str] = []
+    actual: dict[str, Any] = {}
+    if not isinstance(custom_exceedance, Mapping):
+        return {"ok": False, "errors": ["缺少 custom_exceedance"], "actual": {}}
+    for name in NATIVE_GATE_METRICS:
+        rec = custom_exceedance.get(name)
+        if not isinstance(rec, Mapping):
+            errors.append(f"{name}: 缺少 custom_exceedance 记录")
+            actual[name] = None
+            continue
+        if rec.get("error"):
+            errors.append(f"{name}: {rec.get('error')}")
+        pct = parse_metric_value(rec.get("warning_percentage"))
+        if pct is None:
+            errors.append(f"{name}: warning_percentage 缺失或无法解析")
+        elif pct / 100.0 > float(max_fraction) + 1e-12:
+            errors.append(f"{name}: 超限占比 {pct / 100.0:.6g} > {max_fraction}")
+        actual[name] = {
+            "threshold": rec.get("threshold"),
+            "warning_percentage_pct": pct,
+            "fraction": None if pct is None else pct / 100.0,
+        }
+    return {"ok": not errors, "errors": errors, "actual": actual}
+
+
 def evaluate_quality_gates(
     gates: Mapping[str, Any],
     metrics: Mapping[str, Mapping[str, Any]],
     mesh_stats: Mapping[str, Any],
+    *,
+    native_stats: Any = None,
+    custom_exceedance: Any = None,
+    gate_mode: str = "strict",
+    max_warning_percent: float = 1.0,
+    max_custom_exceedance_fraction: float = 0.01,
 ) -> dict[str, Any]:
     """Evaluate gates against normalized metrics and mesh counts.
 
-    Returns a JSON-serializable dict: passed, failed_count, checks. Missing or
-    unparsable metric values fail the associated check (never silently pass).
+    ``strict`` (default) keeps the legacy 6 worst-element checks; if native
+    stats are supplied, L1 native error=0 is also enforced.  ``balanced``
+    replaces the worst-element checks with native error=0 + native warning
+    percentage <= max_warning_percent + custom-threshold exceedance fraction
+    <= max_custom_exceedance_fraction. Missing/unparsable values fail closed.
     """
     validated = validate_quality_gates(gates)
+    if gate_mode not in ("strict", "balanced"):
+        raise ValueError(f"gate_mode 必须是 strict 或 balanced，实际 {gate_mode!r}")
     checks: list[dict[str, Any]] = []
 
     def add(name: str, actual: Any, comparator: str, threshold: Any, passed: bool, detail: str = "") -> None:
@@ -210,45 +323,91 @@ def evaluate_quality_gates(
     aspect = _valid_number((metrics.get("AspectRatio") or {}).get("maximum"))
     jac = _valid_number((metrics.get("JacobianRatio") or {}).get("maximum"))
 
-    add(
-        "element_quality_min",
-        eq_min,
-        ">=",
-        validated["min_element_quality"],
-        eq_min is not None and eq_min >= validated["min_element_quality"],
-        "" if eq_min is not None else "ElementQuality 指标缺失或无法解析",
-    )
-    add(
-        "element_quality_average",
-        eq_avg,
-        ">=",
-        validated["min_average_element_quality"],
-        eq_avg is not None and eq_avg >= validated["min_average_element_quality"],
-        "" if eq_avg is not None else "ElementQuality 指标缺失或无法解析",
-    )
-    add(
-        "skewness_max",
-        skew,
-        "<=",
-        validated["max_skewness"],
-        skew is not None and skew <= validated["max_skewness"],
-        "" if skew is not None else "Skewness 指标缺失或无法解析",
-    )
-    add(
-        "aspect_ratio_max",
-        aspect,
-        "<=",
-        validated["max_aspect_ratio"],
-        aspect is not None and aspect <= validated["max_aspect_ratio"],
-        "" if aspect is not None else "AspectRatio 指标缺失或无法解析",
-    )
-    add(
-        "jacobian_ratio_max",
-        jac,
-        "<=",
-        validated["max_jacobian_ratio"],
-        jac is not None and jac <= validated["max_jacobian_ratio"],
-        "" if jac is not None else "JacobianRatio 指标缺失或无法解析",
-    )
+    if gate_mode == "strict":
+        add(
+            "element_quality_min",
+            eq_min,
+            ">=",
+            validated["min_element_quality"],
+            eq_min is not None and eq_min >= validated["min_element_quality"],
+            "" if eq_min is not None else "ElementQuality 指标缺失或无法解析",
+        )
+        add(
+            "element_quality_average",
+            eq_avg,
+            ">=",
+            validated["min_average_element_quality"],
+            eq_avg is not None and eq_avg >= validated["min_average_element_quality"],
+            "" if eq_avg is not None else "ElementQuality 指标缺失或无法解析",
+        )
+        add(
+            "skewness_max",
+            skew,
+            "<=",
+            validated["max_skewness"],
+            skew is not None and skew <= validated["max_skewness"],
+            "" if skew is not None else "Skewness 指标缺失或无法解析",
+        )
+        add(
+            "aspect_ratio_max",
+            aspect,
+            "<=",
+            validated["max_aspect_ratio"],
+            aspect is not None and aspect <= validated["max_aspect_ratio"],
+            "" if aspect is not None else "AspectRatio 指标缺失或无法解析",
+        )
+        add(
+            "jacobian_ratio_max",
+            jac,
+            "<=",
+            validated["max_jacobian_ratio"],
+            jac is not None and jac <= validated["max_jacobian_ratio"],
+            "" if jac is not None else "JacobianRatio 指标缺失或无法解析",
+        )
+
+    if isinstance(native_stats, Mapping) and native_stats:
+        native_result = evaluate_native_quality(
+            native_stats,
+            max_warning_percent=max_warning_percent,
+            check_warnings=(gate_mode == "balanced"),
+        )
+        add(
+            "native_error_count",
+            native_result.get("actual"),
+            "==",
+            0,
+            bool(native_result.get("error_count_ok")),
+            "; ".join(native_result.get("errors") or []) if not native_result.get("error_count_ok") else "",
+        )
+        if gate_mode == "balanced":
+            add(
+                "native_warning_fraction",
+                native_result.get("actual"),
+                "<=",
+                float(max_warning_percent),
+                bool(native_result.get("warning_ok")),
+                "; ".join(native_result.get("errors") or []) if not native_result.get("warning_ok") else "",
+            )
+            custom_result = evaluate_custom_exceedance(
+                custom_exceedance, max_fraction=max_custom_exceedance_fraction
+            )
+            add(
+                "custom_exceedance_fraction",
+                custom_result.get("actual"),
+                "<=",
+                float(max_custom_exceedance_fraction),
+                bool(custom_result.get("ok")),
+                "; ".join(custom_result.get("errors") or []) if not custom_result.get("ok") else "",
+            )
+    elif gate_mode == "balanced":
+        add(
+            "native_error_count",
+            None,
+            "==",
+            0,
+            False,
+            "balanced 模式缺少 ansys_quality_stats，无法验证原生 error=0",
+        )
+
     failed = sum(1 for c in checks if not c["passed"])
-    return {"passed": failed == 0, "failed_count": failed, "checks": checks}
+    return {"passed": failed == 0, "failed_count": failed, "checks": checks, "gate_mode": gate_mode}

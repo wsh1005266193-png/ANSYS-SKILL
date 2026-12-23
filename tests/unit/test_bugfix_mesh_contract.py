@@ -306,12 +306,38 @@ def test_run_case_accepts_persisted_mech_setup_with_marker(
     }
     after = {"readback_status": "OK"}
     extra = {
+        "mesh_controls": {
+            "expected": {
+                "global_size_mm": 2.0,
+                "element_order": None,
+                "capture_curvature": None,
+                "curvature_normal_angle_deg": None,
+                "growth_rate": None,
+                "refinements": [],
+                "methods": [],
+                "use_adaptive_sizing": False,
+                "mesh_optimization": False,
+                "target_quality": None,
+            },
+            "readback": {
+                "global_size": "2 [mm]",
+                "element_order": "ProgramControlled",
+                "use_adaptive_sizing": "False",
+                "capture_curvature": "True",
+                "curvature_normal_angle": "30 [deg]",
+                "growth_rate": "1.3",
+                "mesh_optimization": "False",
+                "target_quality": "0",
+                "methods": [],
+                "sizings": [],
+            },
+        },
         "mesh_stats": {"nodes": 100, "elements": 200},
         "quality": {
-            "ElementQuality": {"metric": "ElementQuality", "minimum": "0.5", "average": "0.85"},
-            "Skewness": {"metric": "Skewness", "maximum": "0.2"},
-            "AspectRatio": {"metric": "AspectRatio", "maximum": "2.0"},
-            "JacobianRatio": {"metric": "JacobianRatio", "maximum": "1.5"},
+            "ElementQuality": {"metric": "ElementQuality", "minimum": "0.5", "maximum": "0.99", "average": "0.85"},
+            "Skewness": {"metric": "Skewness", "minimum": "0.01", "maximum": "0.2"},
+            "AspectRatio": {"metric": "AspectRatio", "minimum": "1.0", "maximum": "2.0"},
+            "JacobianRatio": {"metric": "JacobianRatio", "minimum": "1.0", "maximum": "1.5"},
         },
     }
 
