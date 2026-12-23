@@ -55,11 +55,19 @@ thermal:
 
 solver:
   serialized_license_access: true
+  # Legacy fallback values only; runtime defaults are resolved by cae_auto/paths.py:
+  #   CAE_AUTO_RUN_ROOT / CAE_AUTO_STUDY_ROOT / CAE_AUTO_MESH_RUN_ROOT / CAE_AUTO_LOCK_FILE
   run_root: "G:/AI/01_projects/simulation-automation/ansys_work"
-  # Actual code defaults (hard-coded, not read from this file):
+  env_overrides:
+    run_root: "CAE_AUTO_RUN_ROOT"
+    study_root: "CAE_AUTO_STUDY_ROOT"
+    mesh_run_root: "CAE_AUTO_MESH_RUN_ROOT"
+    lock_file: "CAE_AUTO_LOCK_FILE"
   license_lock_file: "G:/AI/01_projects/simulation-automation/ansys_work/.cae_auto_solver.lock"
   run_case_default_run_root: "G:/AI/01_projects/simulation-automation/ansys_work/cae_auto/cases"
   mesh_default_run_root: "G:/AI/01_projects/simulation-automation/ansys_work/cae_auto/mesh"
+  study_default_root: "G:/AI/01_projects/simulation-automation/ansys_work/cae_auto/studies"
   note: >-
-    verification-mode / missing-result guards are enforced by route runners /
-    pipeline, not configurable here
+    These are legacy fallback references, not loaded by runtime code; paths.py reads
+    the CAE_AUTO_* environment variables at call time. verification-mode /
+    missing-result guards are enforced by route runners / pipeline, not configurable here

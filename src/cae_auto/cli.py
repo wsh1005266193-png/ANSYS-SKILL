@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from .pipeline import (
@@ -38,8 +39,19 @@ def main(argv: list[str] | None = None) -> int:
     p_inv = sub.add_parser("inventory", help="real Workbench geometry inventory for a case")
     p_inv.add_argument("case_yaml")
     p_inv.add_argument("--run-id", required=True)
-    p_inv.add_argument("--run-root", default=str(DEFAULT_RUN_ROOT))
+    p_inv.add_argument("--run-root", default=None, help="默认 CAE_AUTO_RUN_ROOT 或旧 G: 路径")
     p_inv.add_argument("--output", default=None)
+
+    p_doctor = sub.add_parser(
+        "doctor",
+        help="offline environment/path/ANSYS checklist (never launches ANSYS)",
+    )
+    p_doctor.add_argument(
+        "--format",
+        choices=("json", "markdown"),
+        default="json",
+        help="output format (json default; markdown report)",
+    )
 
     p_plan = sub.add_parser("plan", help="offline intake preview (no solver launch)")
     p_plan.add_argument("case_yaml")
@@ -51,12 +63,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="accept an inventory without model_sha256 (recorded as unverified)",
     )
+    p_plan.add_argument(
+        "--allow-model-default-material",
+        action="store_true",
+        help="acknowledge routes that fall back to the imported model default material",
+    )
 
     p_run = sub.add_parser("run-case", help="dispatch one supported case and write RunManifest")
     p_run.add_argument("case_yaml")
     p_run.add_argument("--run-id", required=True)
     p_run.add_argument("--inventory", default=None)
-    p_run.add_argument("--run-root", default=str(DEFAULT_RUN_ROOT))
+    p_run.add_argument("--run-root", default=None, help="默认 CAE_AUTO_RUN_ROOT 或旧 G: 路径")
     p_run.add_argument("--element-size-mm", type=float, default=2.0)
     p_run.add_argument("--allow-model-default-material", action="store_true")
     p_run.add_argument(
@@ -66,6 +83,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_run.add_argument("--timeout-s", type=int, default=1800)
     p_run.add_argument("--setup-timeout-s", type=int, default=600)
+    p_run.add_argument(
+        "--readback-rel-tol",
+        type=float,
+        default=1e-4,
+        help="relative tolerance for initial vs post-update readback metric comparison (default 1e-4)",
+    )
+    p_run.add_argument(
+        "--allow-readback-mismatch",
+        action="store_true",
+        help="explicitly allow readback mismatches as a warning instead of failing transport",
+    )
     p_run.add_argument(
         "--study",
         default=None,
@@ -111,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_start.add_argument("--mode", default=None, choices=("structural", "thermal-steady", "thermal-transient", "icepak"))
     p_start.add_argument("--config", default=None, help="SIM-GEOM-OPT YAML config (fine-grained choice C)")
-    p_start.add_argument("--study-root", default=None, help="default: study.DEFAULT_STUDY_ROOT")
+    p_start.add_argument("--study-root", default=None, help="默认 CAE_AUTO_STUDY_ROOT 或旧 G: 路径")
     p_start.add_argument("--timeout-s", type=int, default=300)
 
     p_study = sub.add_parser(
@@ -119,6 +147,54 @@ def main(argv: list[str] | None = None) -> int:
         help="recompute study artifact hashes and report stale steps",
     )
     p_study.add_argument("study_dir")
+    p_confirm_case = sub.add_parser(
+        "study-confirm-case",
+        help="confirm the current 03_case/case.yaml hash as the study baseline",
+    )
+    p_confirm_case.add_argument("study_dir")
+    p_confirm_case.add_argument("--operator", default=None)
+
+    p_review = sub.add_parser(
+        "review-run",
+        help="write the four-column offline review_summary.json/.md for a run directory",
+    )
+    p_review.add_argument("run_dir")
+    p_review.add_argument(
+        "--convergence-result",
+        default=None,
+        help="optional convergence_result.json path to link into numerical_checks",
+    )
+
+    p_adopt = sub.add_parser(
+        "record-adoption",
+        help="validate and record adoption.json (accepted_with_limitations etc.) for a run",
+    )
+    p_adopt.add_argument("run_dir")
+    p_adopt.add_argument("--run-id", default=None)
+    p_adopt.add_argument(
+        "--decision",
+        required=True,
+        choices=(
+            "accepted_for_engineering",
+            "accepted_with_limitations",
+            "rejected",
+        ),
+    )
+    p_adopt.add_argument("--reason", required=True)
+    p_adopt.add_argument("--scope", default=None)
+    p_adopt.add_argument("--operator", default=None)
+    p_adopt.add_argument("--reviewer", default=None)
+    p_adopt.add_argument("--linked-convergence", default=None)
+
+    p_peak = sub.add_parser(
+        "locate-stress-peak",
+        help="offline RST stress-peak location + suggested local mesh refinements",
+    )
+    p_peak.add_argument("run_dir")
+    p_peak.add_argument("--kind", choices=("element", "nodal"), default="nodal")
+    p_peak.add_argument("--top-n", type=int, default=5)
+    p_peak.add_argument("--set-index", type=int, default=0)
+    p_peak.add_argument("--face-tol-mm", type=float, default=1e-3)
 
     p_cand = sub.add_parser(
         "bolt-candidates",
@@ -134,10 +210,16 @@ def main(argv: list[str] | None = None) -> int:
     p_conv = sub.add_parser(
         "mesh-convergence",
         help="gate 2 option D: solve the case at 2-5 global mesh sizes and compare metrics",
+        description=(
+            "gate 2 option D: solve the case at 2-5 global mesh sizes and compare metrics; "
+            "decision_mode defaults to legacy (finest-sample-pair max relative change); "
+            "--criterion gci enables GCI and records separate gci_converged/gci_grade while "
+            "legacy_converged is always kept distinct"
+        ),
     )
     p_conv.add_argument("case_yaml")
     p_conv.add_argument("--run-id", required=True)
-    p_conv.add_argument("--run-root", default=str(DEFAULT_RUN_ROOT))
+    p_conv.add_argument("--run-root", default=None, help="默认 CAE_AUTO_RUN_ROOT 或旧 G: 路径")
     p_conv.add_argument("--inventory", default=None)
     p_conv.add_argument("--sizes", default=None, help="comma-separated mm sizes, coarse -> fine")
     p_conv.add_argument("--levels", type=int, default=3)
@@ -153,6 +235,22 @@ def main(argv: list[str] | None = None) -> int:
     p_conv.add_argument("--element-size-mm", type=float, default=2.0)
     p_conv.add_argument("--timeout-s", type=int, default=1800)
     p_conv.add_argument("--setup-timeout-s", type=int, default=600)
+    p_conv.add_argument(
+        "--study",
+        default=None,
+        help="study directory: run under <study>/runs and register the convergence study + levels",
+    )
+    p_conv.add_argument(
+        "--reuse-from",
+        default=None,
+        help="previous convergence run/result or study directory to reuse matching level results from",
+    )
+    p_conv.add_argument(
+        "--allow-reuse",
+        action="store_true",
+        help="explicitly allow --reuse-from reuse after fingerprint/manifest/delivery checks",
+    )
+    p_conv.add_argument("--operator", default=None)
 
     p_ml = sub.add_parser(
         "material-library",
@@ -349,6 +447,24 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
+    if args.command == "study-confirm-case":
+        from .study import confirm_case
+
+        try:
+            payload = confirm_case(args.study_dir, operator=args.operator)
+        except (ValueError, FileNotFoundError, FileExistsError) as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        except (RuntimeError, OSError) as exc:
+            print(
+                json.dumps(
+                    {"status": "failed", "command": args.command, "error": str(exc)},
+                    ensure_ascii=False,
+                )
+            )
+            return 1
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
     if args.command == "study-status":
         from .study import study_status
 
@@ -385,11 +501,17 @@ def main(argv: list[str] | None = None) -> int:
             if not sizes:
                 print(json.dumps({"status": "rejected", "error": "--sizes 为空"}, ensure_ascii=False))
                 return 2
+        conv_study_dir = (
+            Path(args.study).expanduser().resolve() if args.study is not None else None
+        )
+        conv_run_root = (
+            (conv_study_dir / "runs") if conv_study_dir is not None else args.run_root
+        )
         try:
             payload = run_mesh_convergence(
                 args.case_yaml,
                 run_id=args.run_id,
-                run_root=args.run_root,
+                run_root=conv_run_root,
                 inventory_path=args.inventory,
                 sizes=sizes,
                 levels=args.levels,
@@ -400,6 +522,10 @@ def main(argv: list[str] | None = None) -> int:
                 setup_timeout_s=args.setup_timeout_s,
                 decision_mode=getattr(args, "criterion", "legacy"),
                 p_theory=getattr(args, "p_theory", None),
+                study_dir=conv_study_dir,
+                reuse_from=getattr(args, "reuse_from", None),
+                allow_reuse=bool(getattr(args, "allow_reuse", False)),
+                operator=getattr(args, "operator", None),
             )
         except (ValueError, FileNotFoundError, FileExistsError) as exc:
             print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
@@ -414,6 +540,103 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0 if payload.get("status") == "succeeded" else 1
+    if args.command == "review-run":
+        from .review import write_review_summary
+
+        convergence_result = None
+        if args.convergence_result is not None:
+            try:
+                convergence_result = json.loads(
+                    Path(args.convergence_result).expanduser().read_text(encoding="utf-8")
+                )
+            except (OSError, json.JSONDecodeError) as exc:
+                print(
+                    json.dumps(
+                        {"status": "rejected", "error": f"convergence_result 无法读取: {exc}"},
+                        ensure_ascii=False,
+                    )
+                )
+                return 2
+            if not isinstance(convergence_result, dict):
+                print(
+                    json.dumps(
+                        {"status": "rejected", "error": "convergence_result 不是 JSON 对象"},
+                        ensure_ascii=False,
+                    )
+                )
+                return 2
+        try:
+            json_path, md_path = write_review_summary(
+                args.run_dir, convergence_result=convergence_result
+            )
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        summary = json.loads(json_path.read_text(encoding="utf-8"))
+        print(
+            json.dumps(
+                {
+                    "status": "written",
+                    "review_summary_json": str(json_path),
+                    "review_summary_md": str(md_path),
+                    "summary": summary,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+    if args.command == "record-adoption":
+        from .review import record_adoption
+
+        try:
+            payload = record_adoption(
+                args.run_dir,
+                decision=args.decision,
+                reason=args.reason,
+                scope=args.scope,
+                operator=args.operator,
+                run_id=args.run_id,
+                linked_convergence=args.linked_convergence,
+                reviewer=args.reviewer,
+            )
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "doctor":
+        from .paths import check_environment, doctor_summary, render_doctor_markdown
+
+        checks = check_environment()
+        summary = doctor_summary(checks)
+        if args.format == "markdown":
+            print(render_doctor_markdown(checks), end="")
+        else:
+            print(
+                json.dumps(
+                    {"status": summary["status"], "summary": summary, "checks": checks},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        return 0
+    if args.command == "locate-stress-peak":
+        from .post.peak import locate_stress_peak
+
+        try:
+            payload = locate_stress_peak(
+                args.run_dir,
+                kind=args.kind,
+                top_n=args.top_n,
+                set_index=args.set_index,
+                face_tol_mm=args.face_tol_mm,
+            )
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
     try:
         if args.command == "inventory":
             output = run_inventory_for_case(
@@ -439,10 +662,14 @@ def main(argv: list[str] | None = None) -> int:
                     str(plan_inventory) if plan_inventory is not None else None
                 ),
                 allow_unverified_inventory=args.allow_unverified_inventory,
+                allow_model_default_material=args.allow_model_default_material,
                 element_size_mm=args.element_size_mm,
             )
             print(json.dumps(payload, ensure_ascii=False, indent=2))
-            if payload.get("mesh_gate", {}).get("pending"):
+            next_action = payload.get("next_action")
+            if next_action == "fix_input":
+                return 2
+            if next_action == "confirm_required":
                 return 3
             return 0
         study_dir = None
@@ -468,37 +695,40 @@ def main(argv: list[str] | None = None) -> int:
             allow_unverified_inventory=args.allow_unverified_inventory,
             timeout_s=args.timeout_s,
             setup_timeout_s=args.setup_timeout_s,
+            readback_rel_tol=args.readback_rel_tol,
+            allow_readback_mismatch=args.allow_readback_mismatch,
         )
         if study_dir is not None:
             from . import study as study_module
-            from .contract.loader import load_case_file
 
             try:
-                bundle = load_case_file(args.case_yaml)
                 study_module.record_run(
                     study_dir,
                     run_id=args.run_id,
                     kind="run-case",
                     run_dir=outcome.run_dir,
                     status=outcome.status,
-                    case_sha256=study_module.sha256_file(bundle.source_path),
-                    model_sha256=study_module.sha256_file(bundle.model_path),
+                    case_sha256=(getattr(outcome, "input_hashes", None) or {}).get("case_sha256"),
+                    model_sha256=(getattr(outcome, "input_hashes", None) or {}).get("model_sha256"),
+                    inventory_sha256=(getattr(outcome, "input_hashes", None) or {}).get("inventory_sha256"),
                     metrics=outcome.metrics if outcome.status == "succeeded" else {},
                     error=outcome.error,
                 )
-                mesh_decision = (
-                    bundle.case.mesh.decision
-                    if bundle.case.mesh is not None
-                    else "default"
+                study_module.set_mesh_gate(
+                    study_dir, getattr(outcome, "mesh_decision", None) or "default"
                 )
-                study_module.set_mesh_gate(study_dir, mesh_decision)
             except Exception as exc:  # 运行已完成；登记失败只警告，不改动 outcome 判定
-                print(
-                    json.dumps(
-                        {"status": "warning", "study_record_error": f"{type(exc).__name__}: {exc}"},
-                        ensure_ascii=False,
+                warning = f"study_record_error: {type(exc).__name__}: {exc}"
+                if hasattr(outcome, "warnings"):
+                    outcome = replace(
+                        outcome,
+                        warnings=tuple(outcome.warnings) + (warning,),
                     )
-                )
+                else:
+                    try:
+                        setattr(outcome, "warnings", (warning,))
+                    except Exception:
+                        pass
         print(json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2))
         return 0 if outcome.status == "succeeded" else 1
     except (UnsupportedPipelineCase, ValueError, FileNotFoundError, FileExistsError) as exc:

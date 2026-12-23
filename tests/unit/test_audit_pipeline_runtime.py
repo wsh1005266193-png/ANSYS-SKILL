@@ -67,9 +67,9 @@ def _valid_chain_raw() -> dict:
 def _fake_runner_factory(raw: dict, after: dict, on_run=None):
     def fake_runner(run_dir, **kwargs):
         run_dir = Path(run_dir)
-        run_dir.mkdir(parents=True)
+        run_dir.mkdir(parents=True, exist_ok=True)
         input_dir = run_dir / "input"
-        input_dir.mkdir()
+        input_dir.mkdir(exist_ok=True)
         shutil.copy2(kwargs["geometry_file"], input_dir / "model.stp")
         if on_run is not None:
             on_run()
@@ -78,6 +78,13 @@ def _fake_runner_factory(raw: dict, after: dict, on_run=None):
             json.dumps(after), encoding="utf-8"
         )
         (run_dir / "DONE").write_text("ok", encoding="utf-8")
+        (run_dir / "journal.wbjn").write_text("# fake journal", encoding="utf-8")
+        (run_dir / "unit_sync.py").write_text("# fake unit sync", encoding="utf-8")
+        (run_dir / "unit_system.txt").write_text(
+            "requested=StandardNMM" + chr(10) + "before=StandardNMM" + chr(10) + "after=StandardNMM" + chr(10),
+            encoding="utf-8",
+        )
+        (run_dir / "mech_setup.py").write_text("# fake setup", encoding="utf-8")
         (run_dir / "mech_status.txt").write_text("OK", encoding="utf-8")
         return WorkbenchBatchResult(
             returncode=0,
@@ -128,7 +135,7 @@ def _inventory_fixture(tmp_path: Path) -> tuple[Path, Path]:
     model = tmp_path / "model.stp"
     shutil.copy2(CHAIN_DIR / "input" / "Cantilever.stp", model)
     prepared = case.model_copy(
-        update={"model": case.model.copy(update={"file": str(model)})}
+        update={"model": case.model.model_copy(update={"file": str(model)})}
     )
     case_path = _write_case(tmp_path, prepared, "inventory_case.yaml")
     return case_path, model
@@ -238,7 +245,7 @@ def test_case_changed_during_prepare_is_rejected_before_solver(
     case = _chain_case()
     prepared = case.model_copy(
         update={
-            "model": case.model.copy(
+            "model": case.model.model_copy(
                 update={"file": str(CHAIN_DIR / "input" / "Cantilever.stp")}
             )
         }

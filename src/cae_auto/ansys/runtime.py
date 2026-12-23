@@ -11,6 +11,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from cae_auto.paths import get_lock_path
+
 
 class SolverBusyError(RuntimeError):
     """Raised when another CAE-AUTO solver run owns the local ANSYS lease."""
@@ -59,7 +61,7 @@ class SolverLease:
         self,
         holder: str,
         *,
-        lock_path: str | Path = r"G:\AI\01_projects\simulation-automation\ansys_work\.cae_auto_solver.lock",
+        lock_path: str | Path | None = None,
         timeout_s: float = 600.0,
         poll_s: float = 1.0,
         corrupt_stale_s: float = 600.0,
@@ -72,7 +74,7 @@ class SolverLease:
         ):
             raise ValueError(f"corrupt_stale_s 必须是非负有限数，实际 {corrupt_stale_s!r}")
         self.holder = holder
-        self.lock_path = Path(lock_path)
+        self.lock_path = Path(get_lock_path() if lock_path is None else lock_path)
         self.timeout_s = timeout_s
         self.poll_s = poll_s
         self.corrupt_stale_s = float(corrupt_stale_s)

@@ -195,6 +195,20 @@ def clean(v):
         return str(v)
 
 
+def limit_number(value):
+    try:
+        return float(value)
+    except Exception:
+        pass
+    try:
+        text = clean(value)
+        if not text:
+            return None
+        return float(text.split()[0])
+    except Exception:
+        return None
+
+
 def write_text(path, text):
     fh = open(path, "wb")
     try:
@@ -472,10 +486,25 @@ def main(out):
                 c_old = mesh.GetVolumeMeshQualityWarningLimit(c_enum)
                 try:
                     mesh.SetVolumeMeshQualityWarningLimit(c_enum, float(custom_limit))
+                    c_applied_raw = mesh.GetVolumeMeshQualityWarningLimit(c_enum)
+                    crec["applied_limit"] = clean(c_applied_raw)
+                    c_applied = limit_number(c_applied_raw)
+                    if c_applied is None or abs(c_applied - float(custom_limit)) > max(1e-12, 1e-9 * max(1.0, abs(float(custom_limit)))):
+                        raise RuntimeError("mesh quality warning limit not applied: " + str(custom_metric_name) + " requested=" + repr(float(custom_limit)) + " applied=" + repr(c_applied_raw))
                     crec["warning_count"] = clean(mesh.GetVolumeMeshQualityWarningCountFailed(c_enum))
                     crec["warning_percentage"] = clean(mesh.GetVolumeMeshQualityWarningPercentageFailed(c_enum))
                 finally:
                     mesh.SetVolumeMeshQualityWarningLimit(c_enum, c_old)
+                    try:
+                        c_restored = mesh.GetVolumeMeshQualityWarningLimit(c_enum)
+                        c_old_num = limit_number(c_old)
+                        c_restored_num = limit_number(c_restored)
+                        if c_old_num is None or c_restored_num is None:
+                            crec["restore_error"] = "mesh quality warning limit restore unreadable: old=" + repr(c_old) + " restored=" + repr(c_restored)
+                        elif abs(c_restored_num - c_old_num) > max(1e-12, 1e-9 * max(1.0, abs(c_old_num))):
+                            crec["restore_error"] = "mesh quality warning limit restore mismatch: old=" + repr(c_old) + " restored=" + repr(c_restored)
+                    except Exception as exc:
+                        crec["restore_error"] = repr(exc)
             except Exception as exc:
                 crec["error"] = repr(exc)
             custom_exceedance[custom_metric_name] = crec
@@ -597,6 +626,20 @@ def clean(v):
         return unicode(v).replace(u"\x00", u"").strip()
     except Exception:
         return str(v)
+
+
+def limit_number(value):
+    try:
+        return float(value)
+    except Exception:
+        pass
+    try:
+        text = clean(value)
+        if not text:
+            return None
+        return float(text.split()[0])
+    except Exception:
+        return None
 
 
 def write_text(path, text):
@@ -893,10 +936,25 @@ try:
                     c_old = mesh.GetVolumeMeshQualityWarningLimit(c_enum)
                     try:
                         mesh.SetVolumeMeshQualityWarningLimit(c_enum, float(custom_limit))
+                        c_applied_raw = mesh.GetVolumeMeshQualityWarningLimit(c_enum)
+                        crec["applied_limit"] = clean(c_applied_raw)
+                        c_applied = limit_number(c_applied_raw)
+                        if c_applied is None or abs(c_applied - float(custom_limit)) > max(1e-12, 1e-9 * max(1.0, abs(float(custom_limit)))):
+                            raise RuntimeError("mesh quality warning limit not applied: " + str(custom_metric_name) + " requested=" + repr(float(custom_limit)) + " applied=" + repr(c_applied_raw))
                         crec["warning_count"] = clean(mesh.GetVolumeMeshQualityWarningCountFailed(c_enum))
                         crec["warning_percentage"] = clean(mesh.GetVolumeMeshQualityWarningPercentageFailed(c_enum))
                     finally:
                         mesh.SetVolumeMeshQualityWarningLimit(c_enum, c_old)
+                        try:
+                            c_restored = mesh.GetVolumeMeshQualityWarningLimit(c_enum)
+                            c_old_num = limit_number(c_old)
+                            c_restored_num = limit_number(c_restored)
+                            if c_old_num is None or c_restored_num is None:
+                                crec["restore_error"] = "mesh quality warning limit restore unreadable: old=" + repr(c_old) + " restored=" + repr(c_restored)
+                            elif abs(c_restored_num - c_old_num) > max(1e-12, 1e-9 * max(1.0, abs(c_old_num))):
+                                crec["restore_error"] = "mesh quality warning limit restore mismatch: old=" + repr(c_old) + " restored=" + repr(c_restored)
+                        except Exception as exc:
+                            crec["restore_error"] = repr(exc)
                 except Exception as exc:
                     crec["error"] = repr(exc)
                 custom_exceedance[custom_metric_name] = crec

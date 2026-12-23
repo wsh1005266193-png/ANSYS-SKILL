@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, replace
 import re
 from typing import Any
 
+from cae_auto.planning.modal_plan import resolve_rv_modal_plan
 from cae_auto.ansys.modal_random import (
     OUTPUT_DIRECTIONAL_DEFORMATION,
     OUTPUT_EQUIVALENT_STRESS,
@@ -333,6 +334,7 @@ def _build_multi_rv_setup(
                 level_g2_per_hz=float(point.psd_g2_Hz),
             )
         )
+    modal_plan = resolve_rv_modal_plan(rv, legacy_default=6)
     return ModalRandomSetup(
         active_body_indices=tuple(int(i) for i in active_body_indices),
         fixed_face_ids=tuple(int(i) for i in fixed_face_ids),
@@ -340,7 +342,7 @@ def _build_multi_rv_setup(
         direction=rv.direction,
         element_size_mm=float(element_size_mm),
         outputs=(OUTPUT_DIRECTIONAL_DEFORMATION, OUTPUT_EQUIVALENT_STRESS),
-        maximum_modes=6,
+        maximum_modes=modal_plan.maximum_modes,
         linearity_scale_factor=4.0,
         result_prefix=_default_rv_prefix(case.case_id),
         material=None,

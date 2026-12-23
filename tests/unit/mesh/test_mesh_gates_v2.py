@@ -45,9 +45,9 @@ def _native(eq_err: int = 0, skew_err: int = 0, ar_err: int = 0, warn_pct: float
 
 def _custom(pct: float = 0.1) -> dict:
     return {
-        "ElementQuality": {"threshold": 0.3, "warning_count": 1, "warning_percentage": pct},
-        "Skewness": {"threshold": 0.85, "warning_count": 1, "warning_percentage": pct},
-        "AspectRatio": {"threshold": 5.0, "warning_count": 1, "warning_percentage": pct},
+        "ElementQuality": {"threshold": 0.3, "applied_limit": 0.3, "warning_count": 1, "warning_percentage": pct},
+        "Skewness": {"threshold": 0.85, "applied_limit": 0.85, "warning_count": 1, "warning_percentage": pct},
+        "AspectRatio": {"threshold": 5.0, "applied_limit": 5.0, "warning_count": 1, "warning_percentage": pct},
     }
 
 
@@ -75,6 +75,24 @@ def test_custom_exceedance_percent_units() -> None:
     err = _custom()
     err["Skewness"] = {"error": "setter boom"}
     assert evaluate_custom_exceedance(err)["ok"] is False
+
+
+def test_custom_exceedance_rejects_unapplied_or_missing_threshold() -> None:
+    unapplied = _custom(pct=0.1)
+    unapplied["AspectRatio"]["applied_limit"] = 10.0
+    result = evaluate_custom_exceedance(unapplied, max_fraction=0.01)
+    assert result["ok"] is False
+    assert any("applied_limit" in item and "AspectRatio" in item for item in result["errors"])
+
+    missing_applied = _custom(pct=0.1)
+    del missing_applied["Skewness"]["applied_limit"]
+    missing_result = evaluate_custom_exceedance(missing_applied, max_fraction=0.01)
+    assert missing_result["ok"] is False
+    assert any("applied_limit" in item and "Skewness" in item for item in missing_result["errors"])
+
+    unrestored = _custom(pct=0.1)
+    unrestored["ElementQuality"]["restore_error"] = "old=0.3 restored=5.0"
+    assert evaluate_custom_exceedance(unrestored)["ok"] is False
 
 
 def test_strict_mode_keeps_six_checks_and_adds_native_l1_when_provided() -> None:

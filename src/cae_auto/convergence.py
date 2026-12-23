@@ -11,7 +11,10 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import math
+import os
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -20,10 +23,16 @@ from typing import Any
 import yaml
 
 from cae_auto import pipeline
+from cae_auto.ansys.run_staging import REQUIRED_DELIVERY_FILES
 from cae_auto.contract import load_case_file
 from cae_auto.gci import evaluate_metric_gci, metric_role, summarize_gci
-from cae_auto.pipeline import DEFAULT_RUN_ROOT
-from cae_auto.run_manifest import atomic_write_json
+from cae_auto.paths import get_run_root
+from cae_auto.run_manifest import (
+    atomic_write_json,
+    load_manifest,
+    sha256_file,
+    verify_evidence_hashes,
+)
 
 DEFAULT_TOLERANCE = 0.05
 DEFAULT_FACTOR = 1.4
@@ -144,6 +153,272 @@ def _check_suffixed_run_ids(run_id: str, level_count: int) -> None:
             f"run_id 拼接档位后缀后超过 {_MAX_RUN_ID_LENGTH} 字符"
             f"（{longest!r} 长度 {len(longest)}），请缩短 run_id"
         )
+
+
+LEVEL_FINGERPRINT_FILE = "level_fingerprint.json"
+
+
+def _canonical_hash(payload: Any) -> str:
+    text = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _solver_tool_identity() -> dict[str, Any]:
+    import cae_auto
+
+    return {
+        "tool": "cae-auto",
+        "tool_version": getattr(cae_auto, "__version__", ""),
+        "solver_family": "ANSYS Workbench Mechanical",
+        "ansys_awp_root252": os.environ.get("AWP_ROOT252", ""),
+    }
+
+
+def _route_identity(case: Any, raw_case_data: Mapping[str, Any]) -> dict[str, Any]:
+    route: str | None = None
+    try:
+        route = pipeline.classify_case(case)
+    except Exception:
+        route = None
+    workflow = raw_case_data.get("workflow")
+    return {"route": route, "workflow": workflow}
+
+
+def _level_fingerprint(
+    *,
+    level_data: Mapping[str, Any],
+    level_mesh: Mapping[str, Any],
+    level_mesh_info: Mapping[str, Any],
+    base_mesh: Any,
+    route_identity: Mapping[str, Any],
+    model_sha256: str,
+    inventory_sha256: str,
+) -> str:
+    base_mesh_map = base_mesh if isinstance(base_mesh, Mapping) else {}
+    mesh_settings = {
+        "level_mesh": dict(level_mesh),
+        "level_mesh_info": dict(level_mesh_info),
+        "base_quality_gates": base_mesh_map.get("quality_gates"),
+        "base_gate_mode": base_mesh_map.get("gate_mode"),
+        "base_decision": base_mesh_map.get("decision"),
+        "base_quality_profile": base_mesh_map.get("quality_profile"),
+        "base_refinements": base_mesh_map.get("refinements"),
+    }
+    return _canonical_hash(
+        {
+            "case_normalized": level_data,
+            "model_sha256": model_sha256,
+            "inventory_sha256": inventory_sha256,
+            "route": route_identity.get("route"),
+            "workflow": route_identity.get("workflow"),
+            "solver_tool": _solver_tool_identity(),
+            "mesh_settings": mesh_settings,
+        }
+    )
+
+
+def _write_level_fingerprint_marker(
+    level_run_dir: str | Path,
+    *,
+    fingerprint: str,
+    run_id: str,
+    level: int,
+    size_mm: float,
+    case_id: str,
+) -> None:
+    directory = Path(level_run_dir)
+    if not directory.is_dir():
+        return
+    try:
+        atomic_write_json(
+            directory / LEVEL_FINGERPRINT_FILE,
+            {
+                "schema_version": "1.0",
+                "fingerprint": fingerprint,
+                "run_id": run_id,
+                "level": level,
+                "size_mm": float(size_mm),
+                "case_id": case_id,
+            },
+        )
+    except OSError:
+        # Marker is an optimization for reuse; the run result remains authoritative.
+        pass
+
+
+def _read_json_mapping(path: Path) -> Mapping[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return loaded if isinstance(loaded, Mapping) else None
+
+
+def _dirs_from_convergence_result(
+    result_path: Path, result: Mapping[str, Any]
+) -> list[Path]:
+    base = result_path.parent
+    dirs: list[Path] = []
+    runs = result.get("runs")
+    if isinstance(runs, list):
+        for run in runs:
+            if not isinstance(run, Mapping):
+                continue
+            raw_dir = run.get("run_dir")
+            if isinstance(raw_dir, str) and raw_dir.strip():
+                candidate = Path(raw_dir).expanduser()
+                if not candidate.is_absolute():
+                    candidate = base / candidate
+                dirs.append(candidate.resolve())
+            raw_id = run.get("run_id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                dirs.append((base.parent / raw_id).resolve())
+            reused = run.get("reused_from")
+            if isinstance(reused, str) and reused.strip():
+                dirs.append(Path(reused).expanduser().resolve())
+    return dirs
+
+
+def _candidate_level_dirs(reuse_from: Path) -> list[Path]:
+    dirs: list[Path] = []
+    if reuse_from.is_file():
+        data = _read_json_mapping(reuse_from)
+        if data is not None:
+            dirs.extend(_dirs_from_convergence_result(reuse_from, data))
+    elif reuse_from.is_dir():
+        if (reuse_from / LEVEL_FINGERPRINT_FILE).is_file():
+            dirs.append(reuse_from.resolve())
+        local_result = reuse_from / "convergence_result.json"
+        local_data = _read_json_mapping(local_result)
+        if local_data is not None:
+            dirs.extend(_dirs_from_convergence_result(local_result, local_data))
+        study_file = reuse_from / "study.json"
+        study_data = _read_json_mapping(study_file)
+        if study_data is not None:
+            studies = study_data.get("convergence_studies")
+            if isinstance(studies, list):
+                for entry in reversed(studies):
+                    if not isinstance(entry, Mapping):
+                        continue
+                    result_path_raw = entry.get("result_path")
+                    if not isinstance(result_path_raw, str) or not result_path_raw.strip():
+                        continue
+                    result_path = Path(result_path_raw).expanduser()
+                    if not result_path.is_absolute():
+                        result_path = reuse_from / result_path
+                    result_data = _read_json_mapping(result_path)
+                    if result_data is not None:
+                        dirs.extend(_dirs_from_convergence_result(result_path, result_data))
+            runs = study_data.get("runs")
+            if isinstance(runs, list):
+                for entry in reversed(runs):
+                    if not isinstance(entry, Mapping):
+                        continue
+                    if entry.get("kind") != "mesh-convergence-level":
+                        continue
+                    raw_dir = entry.get("run_dir")
+                    if isinstance(raw_dir, str) and raw_dir.strip():
+                        candidate = Path(raw_dir).expanduser()
+                        if not candidate.is_absolute():
+                            candidate = reuse_from / candidate
+                        dirs.append(candidate.resolve())
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for item in dirs:
+        key = str(item).lower() if os.name == "nt" else str(item)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(item)
+    return deduped
+
+
+def _validate_reuse_candidate(
+    candidate: Path, fingerprint: str
+) -> tuple[dict[str, Any] | None, str]:
+    if not candidate.is_dir():
+        return None, "candidate_dir_missing"
+    marker = _read_json_mapping(candidate / LEVEL_FINGERPRINT_FILE)
+    if marker is None:
+        return None, "fingerprint_missing"
+    if marker.get("fingerprint") != fingerprint:
+        return None, "fingerprint_mismatch"
+    outcome = _read_json_mapping(candidate / "pipeline_result.json")
+    if outcome is None:
+        return None, "pipeline_result_missing"
+    if outcome.get("status") != "succeeded":
+        return None, f"candidate_not_succeeded:{outcome.get('status')!r}"
+    metrics = outcome.get("metrics")
+    if not isinstance(metrics, Mapping) or not metrics:
+        return None, "metrics_missing"
+    if (candidate / "FAILED").exists():
+        return None, "failed_marker_present"
+    missing = [name for name in REQUIRED_DELIVERY_FILES if not (candidate / name).is_file()]
+    if missing:
+        return None, "missing_delivery_files:" + ",".join(missing)
+    try:
+        manifest = load_manifest(candidate)
+    except Exception as exc:
+        return None, f"manifest_invalid:{type(exc).__name__}"
+    final_status = getattr(manifest.final_status, "value", manifest.final_status)
+    if final_status != "succeeded":
+        return None, f"manifest_final_status:{final_status}"
+    try:
+        verification = verify_evidence_hashes(manifest, candidate)
+    except Exception as exc:
+        return None, f"manifest_verification_error:{type(exc).__name__}"
+    if not verification.ok:
+        issues = sorted({check.issue or check.kind for check in verification.failures})
+        return None, "manifest_verification_failed:" + ",".join(issues[:4])
+    return (
+        {
+            "metrics": dict(metrics),
+            "source_run_id": outcome.get("run_id") or marker.get("run_id") or candidate.name,
+            "run_dir": str(candidate),
+            "manifest_verified": True,
+        },
+        "reused_matching_fingerprint",
+    )
+
+
+def _find_reusable_level(
+    reuse_from: Path, fingerprint: str
+) -> tuple[dict[str, Any] | None, str]:
+    candidates = _candidate_level_dirs(reuse_from)
+    if not candidates:
+        return None, "no_candidate_levels_found"
+    matching_errors: list[str] = []
+    other_reasons: list[str] = []
+    for candidate in candidates:
+        marker = _read_json_mapping(candidate / LEVEL_FINGERPRINT_FILE) if candidate.is_dir() else None
+        if marker is None:
+            other_reasons.append("fingerprint_missing")
+            continue
+        if marker.get("fingerprint") != fingerprint:
+            other_reasons.append("fingerprint_mismatch")
+            continue
+        payload, reason = _validate_reuse_candidate(candidate, fingerprint)
+        if payload is not None:
+            return payload, reason
+        matching_errors.append(reason)
+    if matching_errors:
+        return None, matching_errors[0]
+    if other_reasons and all(reason == "fingerprint_mismatch" for reason in other_reasons):
+        return None, "no_matching_fingerprint"
+    if other_reasons:
+        # Prefer a concrete failure over a pure mismatch summary.
+        for reason in other_reasons:
+            if reason != "fingerprint_mismatch":
+                return None, reason
+        return None, other_reasons[0]
+    return None, "no_candidate_levels_found"
 
 
 def _is_finite_number(value: Any) -> bool:
@@ -317,6 +592,157 @@ def _format_number(value: Any) -> str:
     return str(value)
 
 
+def _read_unit_system_after(run_dir: Path) -> str | None:
+    path = run_dir / "unit_system.txt"
+    if not path.is_file():
+        return None
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    values: dict[str, str] = {}
+    for line in lines:
+        if "=" in line:
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    return values.get("after")
+
+
+def _find_level_static_rst(run_dir: Path, results: Mapping[str, Any] | None) -> Path | None:
+    if isinstance(results, Mapping):
+        for key in (
+            "static_solver_files_directory",
+            "structural_solver_files_directory",
+            "solver_files_directory",
+        ):
+            raw = results.get(key)
+            if isinstance(raw, str) and raw.strip():
+                candidate = Path(raw) / "file.rst"
+                if candidate.is_file():
+                    return candidate
+    try:
+        candidates = sorted(run_dir.glob("proj/proj_files/dp0/*/MECH/file.rst"))
+    except OSError:
+        return None
+    candidates = [path for path in candidates if path.is_file()]
+    if len(candidates) == 1:
+        return candidates[0]
+    if candidates:
+        for path in candidates:
+            if "SYS-1" in path.parts:
+                return path
+        return candidates[0]
+    return None
+
+
+def _peak_for_run(
+    run: Mapping[str, Any], *, level: int, size_mm: float
+) -> dict[str, Any]:
+    run_dir = Path(str(run.get("run_dir") or ""))
+    metrics = run.get("metrics") if isinstance(run.get("metrics"), Mapping) else {}
+    unit_after = _read_unit_system_after(run_dir) if str(run.get("run_dir") or "") else None
+    if unit_after == "StandardNMM":
+        value_unit = "N/mm^2 (MPa)"
+        value_from_pa_factor = 1e-6
+        coord_unit = "mm"
+    else:
+        value_unit = "RST units (Pa for SI files)" if unit_after else "Pa"
+        value_from_pa_factor = 1.0
+        coord_unit = "RST consistent units"
+    result: dict[str, Any] = {
+        "level": level,
+        "size_mm": float(size_mm),
+        "value": None,
+        "value_unit": value_unit,
+        "node_id": None,
+        "element_id": None,
+        "coord": None,
+        "coord_unit": coord_unit,
+        "source": "unavailable",
+        "rst_path": None,
+        "reason": None,
+        "distance_to_previous": None,
+        "distance_to_previous_level": None,
+        "distance_unit": coord_unit,
+    }
+    if run.get("status") != "succeeded":
+        result["reason"] = f"level_status={run.get('status')!r}"
+        return result
+    results_json = _read_json_mapping(run_dir / "results.json") if run_dir.is_dir() else None
+    rst_path = _find_level_static_rst(run_dir, results_json) if run_dir.is_dir() else None
+    if rst_path is not None:
+        try:
+            from cae_auto.post.rst_reader import locate_top_peak_nodes
+
+            peak_result = locate_top_peak_nodes(rst_path, kind="nodal", top_n=1)
+        except Exception as exc:
+            result["reason"] = f"rst_unavailable: {type(exc).__name__}: {exc}"
+            result["rst_path"] = str(rst_path)
+        else:
+            peaks = peak_result.get("peaks") or []
+            if peaks:
+                top = peaks[0]
+                raw_value = top.get("value_si")
+                result.update(
+                    {
+                        "value": raw_value,
+                        "node_id": top.get("node_id"),
+                        "element_id": top.get("element_id"),
+                        "coord": top.get("coord"),
+                        "source": "rst_nodal",
+                        "rst_path": str(rst_path),
+                    }
+                )
+                return result
+            result["reason"] = "rst_no_peaks"
+            result["rst_path"] = str(rst_path)
+    # Fallback: read the reported stress maximum from pipeline metrics.
+    for key in (
+        "static_equivalent_stress_max_Pa",
+        "max_equivalent_stress_Pa",
+        "structural_equivalent_stress_max_Pa",
+        "static_equivalent_stress_max_Pa",
+    ):
+        value = metrics.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            result.update(
+                {
+                    "value": float(value) * value_from_pa_factor,
+                    "source": f"pipeline_metrics:{key}",
+                }
+            )
+            if result["reason"] is None:
+                result["reason"] = "rst_not_available_used_results_metric"
+            return result
+    if result["reason"] is None:
+        result["reason"] = "rst_not_available_and_no_stress_metric"
+    return result
+
+
+def _attach_peak_distances(peaks: list[dict[str, Any]]) -> None:
+    previous: dict[str, Any] | None = None
+    for peak in peaks:
+        coord = peak.get("coord")
+        current_coord = (
+            [float(v) for v in coord[:3]]
+            if isinstance(coord, (list, tuple)) and len(coord) >= 3
+            else None
+        )
+        if previous is not None and current_coord is not None:
+            prev_coord = previous.get("coord")
+            if isinstance(prev_coord, (list, tuple)) and len(prev_coord) >= 3:
+                distance = math.sqrt(
+                    sum(
+                        (current_coord[i] - float(prev_coord[i])) ** 2
+                        for i in range(3)
+                    )
+                )
+                peak["distance_to_previous"] = distance
+                peak["distance_to_previous_level"] = previous.get("level")
+        if current_coord is not None:
+            previous = peak
+
+
 def _render_report(result: dict[str, Any]) -> str:
     metric_names = result["metric_names"]
     lines = [
@@ -325,6 +751,7 @@ def _render_report(result: dict[str, Any]) -> str:
         f"- case_id: `{result['case_id']}`",
         f"- run_id: `{result['run_id']}`",
         f"- status: `{result['status']}`",
+        f"- completion: `{result.get('completion', 'complete')}`",
         "- sizes_mm (coarse -> fine): "
         + ", ".join(_format_number(size) for size in result["sizes_mm"]),
         f"- tolerance: {_format_number(result['tolerance'])}",
@@ -360,6 +787,60 @@ def _render_report(result: dict[str, Any]) -> str:
         )
         row.append(error_text)
         lines.append("| " + " | ".join(row) + " |")
+
+    peaks = result.get("peaks") if isinstance(result.get("peaks"), list) else []
+    lines.extend(["", "## Peak locations (static equivalent stress, nodal)", ""])
+    if peaks:
+        lines.append(
+            "| Level | Size (mm) | Value | Unit | Node | Element | Coord | Distance to previous | Source |"
+        )
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        for peak in peaks:
+            coord = peak.get("coord")
+            coord_text = (
+                "[" + ", ".join(_format_number(v) for v in coord) + "]"
+                if isinstance(coord, (list, tuple)) and coord
+                else "-"
+            )
+            distance = peak.get("distance_to_previous")
+            if distance is not None:
+                distance_text = (
+                    f"{_format_number(distance)} {peak.get('distance_unit') or ''}".strip()
+                    + (
+                        f" (from L{peak.get('distance_to_previous_level')})"
+                        if peak.get("distance_to_previous_level") is not None
+                        else ""
+                    )
+                )
+            else:
+                distance_text = "-"
+            node_text = (
+                str(peak.get("node_id")) if peak.get("node_id") is not None else "-"
+            )
+            element_text = (
+                str(peak.get("element_id"))
+                if peak.get("element_id") is not None
+                else "-"
+            )
+            lines.append(
+                "| "
+                + " | ".join(
+                    (
+                        f"L{peak.get('level')}",
+                        _format_number(peak.get("size_mm")),
+                        _format_number(peak.get("value")),
+                        str(peak.get("value_unit") or "-"),
+                        node_text,
+                        element_text,
+                        coord_text,
+                        distance_text,
+                        str(peak.get("source") or "unavailable"),
+                    )
+                )
+                + " |"
+            )
+    else:
+        lines.append("- unavailable: no peak-location data for any level")
 
     lines.extend(["", "## Comparisons", ""])
     if result["comparisons"]:
@@ -422,6 +903,12 @@ def _render_report(result: dict[str, Any]) -> str:
                 + " |"
             )
     lines.extend(["", "## Conclusion", ""])
+    if result.get("completion") == "partial":
+        lines.append(
+            "- 注意：收敛研究未完成（仅完成档位 "
+            + ", ".join(f"L{level}" for level in result.get("completed_levels", []))
+            + "）；以下仅为局部比较，不作收敛判定。"
+        )
     finest_pair = result["finest_pair"]
     finest_relative = result["finest_pair_max_relative_change"]
     tolerance = result["tolerance"]
@@ -459,7 +946,7 @@ def run_mesh_convergence(
     case_path: str | Path,
     *,
     run_id: str,
-    run_root: str | Path = DEFAULT_RUN_ROOT,
+    run_root: str | Path | None = None,
     inventory_path: str | Path | None = None,
     sizes: list[float] | None = None,
     levels: int = DEFAULT_LEVELS,
@@ -471,9 +958,15 @@ def run_mesh_convergence(
     decision_mode: str = "legacy",
     p_theory: float | None = None,
     qoi_metrics: Sequence[str] | None = None,
+    study_dir: str | Path | None = None,
+    reuse_from: str | Path | None = None,
+    allow_reuse: bool = False,
+    operator: str | None = None,
 ) -> dict[str, Any]:
     """对 ``mesh.decision == "convergence"`` 的 case 执行多档网格收敛研究。"""
 
+    if run_root is None:
+        run_root = get_run_root()
     run_id = _validate_run_id(run_id)
     levels = _validate_levels(levels)
     factor = _validate_factor(factor)
@@ -481,6 +974,23 @@ def run_mesh_convergence(
     element_size_mm = _validate_finite_positive(element_size_mm, "element_size_mm")
     if decision_mode not in ("legacy", "gci"):
         raise ValueError(f"decision_mode 必须是 'legacy' 或 'gci'，收到 {decision_mode!r}")
+    if allow_reuse and reuse_from is None:
+        raise ValueError("--allow-reuse 需要同时指定 --reuse-from（不自动启用复用）")
+    if reuse_from is not None and not allow_reuse:
+        raise ValueError(
+            "指定 --reuse-from 时必须同时显式传入 --allow-reuse；默认不自动复用旧档位结果"
+        )
+    reuse_from_path: Path | None = None
+    if reuse_from is not None:
+        reuse_from_path = Path(reuse_from).expanduser().resolve()
+        if not reuse_from_path.exists():
+            raise FileNotFoundError(f"--reuse-from 路径不存在: {reuse_from_path}")
+    study_path: Path | None = None
+    if study_dir is not None:
+        from cae_auto.study import load_study
+
+        study_path = Path(study_dir).expanduser().resolve()
+        load_study(study_path)
     resolved_sizes = _resolve_sizes(
         sizes,
         levels=levels,
@@ -510,8 +1020,20 @@ def run_mesh_convergence(
     run_dir = (Path(run_root).expanduser() / case.case_id / run_id).resolve()
     if not str(run_dir).isascii():
         raise ValueError(f"run dir 必须为 ASCII: {run_dir}")
+    if run_dir.exists():
+        raise FileExistsError(
+            f"收敛研究目录已存在，拒绝覆盖旧证据: {run_dir}；请更换 run_id"
+        )
+    for level_index in range(1, len(resolved_sizes) + 1):
+        existing_level_dir = (Path(run_root).expanduser() / case.case_id / f"{run_id}_L{level_index}").resolve()
+        if existing_level_dir.exists():
+            raise FileExistsError(
+                f"收敛档位目录已存在，拒绝覆盖旧证据: {existing_level_dir}；请更换 run_id"
+            )
+    run_dir.parent.mkdir(parents=True, exist_ok=True)
+    run_dir.mkdir(parents=False, exist_ok=False)
     level_cases_dir = run_dir / "level_cases"
-    level_cases_dir.mkdir(parents=True, exist_ok=True)
+    level_cases_dir.mkdir(parents=False, exist_ok=False)
 
     raw_case_data = yaml.safe_load(
         bundle.source_path.read_text(encoding="utf-8-sig")
@@ -519,12 +1041,20 @@ def run_mesh_convergence(
     if not isinstance(raw_case_data, dict):
         raise ValueError(f"case YAML 顶层必须是 mapping: {bundle.source_path}")
 
+    case_sha256 = sha256_file(bundle.source_path)
+    model_sha256 = sha256_file(bundle.model_path)
+    inventory_sha256 = sha256_file(inv_path)
+    route_identity = _route_identity(case, raw_case_data)
+
     runs: list[dict[str, Any]] = []
     error: str | None = None
     status = "succeeded"
 
     for level, size in enumerate(resolved_sizes, start=1):
         level_run_id = f"{run_id}_L{level}"
+        expected_level_dir = (
+            Path(run_root).expanduser() / case.case_id / level_run_id
+        ).resolve()
         level_data = copy.deepcopy(raw_case_data)
         level_mesh, level_mesh_info = _normalize_inherited_mesh(
             raw_case_data.get("mesh"),
@@ -540,10 +1070,54 @@ def run_mesh_convergence(
                 # 改写为解析后的绝对路径，确保仍指向原 case 的模型文件。
                 model_section["file"] = str(bundle.model_path)
         level_case_path = level_cases_dir / f"level_{level}.yaml"
-        level_case_path.write_text(
+        level_case_tmp = level_case_path.with_suffix(".yaml.tmp")
+        level_case_tmp.write_text(
             yaml.safe_dump(level_data, allow_unicode=True, sort_keys=False),
             encoding="utf-8",
         )
+        level_case_tmp.replace(level_case_path)
+        fingerprint = _level_fingerprint(
+            level_data=level_data,
+            level_mesh=level_mesh,
+            level_mesh_info=level_mesh_info,
+            base_mesh=raw_case_data.get("mesh"),
+            route_identity=route_identity,
+            model_sha256=model_sha256,
+            inventory_sha256=inventory_sha256,
+        )
+        reuse_attempt: dict[str, Any] | None = None
+        if reuse_from_path is not None:
+            reusable, reuse_reason = _find_reusable_level(
+                reuse_from_path, fingerprint
+            )
+            if reusable is not None:
+                runs.append(
+                    {
+                        "level": level,
+                        "size_mm": size,
+                        "run_id": level_run_id,
+                        "status": "succeeded",
+                        "metrics": dict(reusable["metrics"]),
+                        "error": None,
+                        "mesh_settings": level_mesh_info,
+                        "fingerprint": fingerprint,
+                        "run_dir": reusable["run_dir"],
+                        "reused": True,
+                        "reused_from": reusable["run_dir"],
+                        "source_run_id": reusable["source_run_id"],
+                        "reuse": {
+                            "requested": True,
+                            "reused": True,
+                            "reason": reuse_reason,
+                        },
+                    }
+                )
+                continue
+            reuse_attempt = {
+                "requested": True,
+                "reused": False,
+                "reason": reuse_reason,
+            }
         try:
             outcome = pipeline.run_case(
                 level_case_path,
@@ -555,44 +1129,77 @@ def run_mesh_convergence(
             )
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"
-            runs.append(
-                {
-                    "level": level,
-                    "size_mm": size,
-                    "run_id": level_run_id,
-                    "status": "failed",
-                    "metrics": {},
-                    "error": detail,
-                    "mesh_settings": level_mesh_info,
-                }
-            )
-            status = "failed"
-            error = f"档位 L{level} 运行异常: {detail}"
-            break
-        runs.append(
-            {
+            failed_entry: dict[str, Any] = {
                 "level": level,
                 "size_mm": size,
                 "run_id": level_run_id,
-                "status": outcome.status,
-                "metrics": dict(outcome.metrics),
-                "error": outcome.error,
+                "status": "failed",
+                "metrics": {},
+                "error": detail,
                 "mesh_settings": level_mesh_info,
+                "fingerprint": fingerprint,
+                "run_dir": str(expected_level_dir),
+                "reused": False,
             }
+            if reuse_attempt is not None:
+                failed_entry["reuse"] = reuse_attempt
+            runs.append(failed_entry)
+            status = "failed"
+            error = f"档位 L{level} 运行异常: {detail}"
+            break
+        outcome_run_dir = getattr(outcome, "run_dir", None)
+        level_dir_value = (
+            str(Path(outcome_run_dir).resolve())
+            if outcome_run_dir
+            else str(expected_level_dir)
         )
+        entry: dict[str, Any] = {
+            "level": level,
+            "size_mm": size,
+            "run_id": level_run_id,
+            "status": outcome.status,
+            "metrics": dict(outcome.metrics),
+            "error": outcome.error,
+            "mesh_settings": level_mesh_info,
+            "fingerprint": fingerprint,
+            "run_dir": level_dir_value,
+            "reused": False,
+        }
+        if reuse_attempt is not None:
+            entry["reuse"] = reuse_attempt
+        runs.append(entry)
         if outcome.status != "succeeded":
             status = "failed"
             error = f"档位 L{level} 运行失败: status={outcome.status!r}"
             if outcome.error:
                 error = f"{error}; {outcome.error}"
             break
+        _write_level_fingerprint_marker(
+            outcome_run_dir or expected_level_dir,
+            fingerprint=fingerprint,
+            run_id=level_run_id,
+            level=level,
+            size_mm=size,
+            case_id=case.case_id,
+        )
 
+    expected_level_count = len(resolved_sizes)
+    complete = len(runs) == expected_level_count and all(
+        run["status"] == "succeeded" for run in runs
+    )
+    completed_levels = [
+        run["level"] for run in runs if run.get("status") == "succeeded"
+    ]
     successful_runs = [run for run in runs if run["status"] == "succeeded"]
     metric_names = _common_numeric_metric_names(successful_runs)
     comparisons = _build_comparisons(successful_runs, metric_names)
-    finest_pair, finest_relative = _finest_pair_summary(successful_runs, comparisons)
+    partial_pair, partial_relative = _finest_pair_summary(successful_runs, comparisons)
+    if complete:
+        finest_pair, finest_relative = partial_pair, partial_relative
+    else:
+        finest_pair, finest_relative = None, None
     legacy_converged: bool | None
-    if finest_relative is None:
+    if not complete or finest_relative is None:
         legacy_converged = None
     else:
         legacy_converged = bool(finest_relative <= tolerance)
@@ -604,7 +1211,14 @@ def run_mesh_convergence(
     )
     gci["config"]["p_theory_source"] = p_theory_source
     gci_summary = gci["summary"]
-    if decision_mode == "gci":
+    if not complete:
+        status = "failed"
+        converged = None
+        error = error or (
+            f"收敛研究未完成：仅完成档位 {completed_levels} / 共 {expected_level_count} 档；"
+            "以下仅为局部比较，不作收敛判定"
+        )
+    elif decision_mode == "gci":
         if gci_summary.get("grade") == "unknown":
             converged = None
         else:
@@ -617,9 +1231,16 @@ def run_mesh_convergence(
 
     result_path = run_dir / "convergence_result.json"
     report_path = run_dir / "convergence_report.md"
+    peaks = [
+        _peak_for_run(run, level=int(run.get("level", index)), size_mm=float(run.get("size_mm", 0.0)))
+        for index, run in enumerate(runs, start=1)
+    ]
+    _attach_peak_distances(peaks)
     result: dict[str, Any] = {
         "schema_version": "1.0",
         "status": status,
+        "completion": "complete" if complete else "partial",
+        "completed_levels": completed_levels,
         "case_id": case.case_id,
         "run_id": run_id,
         "run_dir": str(run_dir),
@@ -628,16 +1249,20 @@ def run_mesh_convergence(
         "factor": factor,
         "levels_requested": levels_requested,
         "runs": runs,
+        "peaks": peaks,
         "metric_names": metric_names,
-        "comparisons": comparisons,
+        "comparisons": comparisons if complete else [],
+        "partial_comparisons": [] if complete else comparisons,
+        "partial_finest_pair": None if complete else partial_pair,
+        "partial_finest_pair_max_relative_change": None if complete else partial_relative,
         "finest_pair": finest_pair,
         "finest_pair_max_relative_change": finest_relative,
         "converged": converged,
         "decision_mode": decision_mode,
         "legacy_converged": legacy_converged,
         "gci": gci,
-        "gci_converged": gci_summary.get("gci_converged"),
-        "gci_grade": gci_summary.get("grade"),
+        "gci_converged": gci_summary.get("gci_converged") if complete else None,
+        "gci_grade": gci_summary.get("grade") if complete else "incomplete",
         "observed_order_p": gci_summary.get("observed_order_p"),
         "gci_fine_pct": gci_summary.get("gci_fine_pct"),
         "gci_mid_pct": gci_summary.get("gci_mid_pct"),
@@ -655,9 +1280,50 @@ def run_mesh_convergence(
         "error": error,
         "result_path": str(result_path),
         "report_path": str(report_path),
+        "fingerprints": {
+            run["run_id"]: run["fingerprint"]
+            for run in runs
+            if isinstance(run.get("fingerprint"), str)
+        },
     }
-    report_path.write_text(_render_report(result), encoding="utf-8")
+    if reuse_from_path is not None:
+        result["reuse"] = {
+            "reuse_from": str(reuse_from_path),
+            "allow_reuse": bool(allow_reuse),
+            "levels": [
+                {
+                    "level": run.get("level"),
+                    "run_id": run.get("run_id"),
+                    "reused": bool(run.get("reused", False)),
+                    "reused_from": run.get("reused_from"),
+                    "reason": (run.get("reuse") or {}).get("reason"),
+                }
+                for run in runs
+            ],
+        }
+    report_tmp = report_path.with_suffix(".md.tmp")
+    report_tmp.write_text(_render_report(result), encoding="utf-8")
+    report_tmp.replace(report_path)
     atomic_write_json(result_path, result)
+    if study_path is not None:
+        from cae_auto.study import register_convergence
+
+        resolved_operator = (
+            operator
+            or os.environ.get("USERNAME")
+            or os.environ.get("USER")
+            or "operator"
+        )
+        registration = register_convergence(
+            study_path,
+            result,
+            case_sha256=case_sha256,
+            model_sha256=model_sha256,
+            inventory_sha256=inventory_sha256,
+            operator=resolved_operator,
+        )
+        result["study_registration"] = registration
+        atomic_write_json(result_path, result)
     return result
 
 

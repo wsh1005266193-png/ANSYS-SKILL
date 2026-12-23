@@ -290,6 +290,11 @@ def test_manual_face_override_works_without_geometry_inventory() -> None:
     bolt = base["bolts"][0]
     bolt["reference_face_ids"] = [101]
     bolt["mobile_face_ids"] = [201]
+    with pytest.raises(BoltHoleMatchError, match="allow_non_cylindrical_faces"):
+        build_bolt_connection_from_case(
+            _case(bolts=base["bolts"]), _inventory(include_geometry=False)
+        )
+    bolt["allow_non_cylindrical_faces"] = True
     resolved = build_bolt_connection_from_case(
         _case(bolts=base["bolts"]), _inventory(include_geometry=False)
     )
@@ -424,3 +429,38 @@ def test_preview_case_validates_bolt_holes(tmp_path: Path) -> None:
     bad_preview = pipeline.preview_case(bad_case)
     assert bad_preview["one_shot_supported"] is False
     assert any("bolts:" in item for item in bad_preview["blockers"])
+
+
+def test_manual_plane_face_rejected_by_default_and_explicit_override_allowed() -> None:
+    base = _case_payload()
+    bolt = base["bolts"][0]
+    bolt["reference_face_ids"] = [21]
+    bolt["mobile_face_ids"] = [11]
+    with pytest.raises(BoltHoleMatchError, match="不是圆柱面"):
+        build_bolt_connection_from_case(_case(bolts=base["bolts"]), _inventory())
+    bolt["allow_non_cylindrical_faces"] = True
+    resolved = build_bolt_connection_from_case(_case(bolts=base["bolts"]), _inventory())
+    assert resolved.bolts[0].reference_face_ids == (21,)
+    assert resolved.bolts[0].mobile_face_ids == (11,)
+    assert any("非圆柱面" in item and "allow_non_cylindrical_faces=true" in item for item in resolved.assumptions)
+
+
+def test_manual_cylinder_faces_backfill_radius_and_axis_and_warn_on_ratio() -> None:
+    base = _case_payload()
+    bolt = base["bolts"][0]
+    bolt["reference_face_ids"] = [101]
+    bolt["mobile_face_ids"] = [201]
+    resolved = build_bolt_connection_from_case(_case(bolts=base["bolts"]), _inventory())
+    hole = resolved.holes[0]
+    assert hole.reference_radius_raw == pytest.approx(1.65)
+    assert hole.mobile_radius_raw == pytest.approx(2.25)
+    assert hole.reference_axis_point_raw == pytest.approx((15.0, 15.0, 5.0))
+    assert hole.mobile_axis_point_raw == pytest.approx((15.0, 15.0, 12.0))
+    # huge diameter: manual cylinder radius ratio is outside the auto-match band -> warning note
+    big = _case_payload()
+    big_bolt = big["bolts"][0]
+    big_bolt["diameter_mm"] = 8.0
+    big_bolt["reference_face_ids"] = [101]
+    big_bolt["mobile_face_ids"] = [201]
+    warned = build_bolt_connection_from_case(_case(bolts=big["bolts"]), _inventory())
+    assert any("超出" in item and "复核" in item for item in warned.assumptions)

@@ -12,6 +12,8 @@ import json
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+from cae_auto.paths import get_mesh_run_root
 from typing import Any, Mapping, Sequence
 
 from cae_auto.run_manifest import ManifestValidationError
@@ -128,7 +130,7 @@ def run_mechanical_study(
     plans: Sequence[tuple[str, MechanicalMeshPlan]],
     plan_audits: Sequence[Mapping[str, Any]],
     run_id: str,
-    run_root: str | Path = DEFAULT_RUN_ROOT,
+    run_root: str | Path | None = None,
     timeout_s: int = 900,
     setup_timeout_s: int = 600,
     domain: str,
@@ -137,6 +139,8 @@ def run_mechanical_study(
     assumptions: Sequence[str],
     case_mesh_block: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if run_root is None:
+        run_root = get_mesh_run_root()
     validate_run_id(run_id)
     items = list(plans)
     if not items:

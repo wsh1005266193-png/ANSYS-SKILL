@@ -17,9 +17,10 @@ from typing import Any
 
 STUDY_SCHEMA_VERSION = "1.0"
 STUDY_FILENAME = "study.json"
-DEFAULT_STUDY_ROOT = Path(
-    r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\studies"
-)
+# Legacy import-time alias; callers use get_study_root() at call time.
+from cae_auto.paths import get_study_root as _get_study_root
+
+DEFAULT_STUDY_ROOT = _get_study_root()
 STUDY_SUBDIRS = ("01_geometry", "02_inventory", "03_case", "runs")
 MESH_GATE_DECISIONS = ("ask", "default", "explicit", "convergence")
 
@@ -167,6 +168,7 @@ def record_run(
     status: str,
     case_sha256: str | None = None,
     model_sha256: str | None = None,
+    inventory_sha256: str | None = None,
     metrics: dict[str, Any] | None = None,
     error: str | None = None,
 ) -> dict[str, Any]:
@@ -177,6 +179,7 @@ def record_run(
     for name, value in (
         ("case_sha256", case_sha256),
         ("model_sha256", model_sha256),
+        ("inventory_sha256", inventory_sha256),
         ("error", error),
     ):
         if value is not None and not isinstance(value, str):
@@ -201,11 +204,32 @@ def record_run(
         "status": status,
         "case_sha256": case_sha256,
         "model_sha256": model_sha256,
+        "inventory_sha256": inventory_sha256,
         "metrics": {} if metrics is None else dict(metrics),
         "error": error,
         "recorded_at": now,
         "updated_at": now,
     }
+    if status == "succeeded":
+        case_info = data.get("case")
+        if isinstance(case_info, dict) and isinstance(case_sha256, str) and case_sha256:
+            case_info.setdefault("initial_sha256", case_info.get("sha256"))
+            case_info["confirmed_sha256"] = case_sha256
+            case_info["sha256"] = case_sha256
+            case_info["confirmed_at"] = now
+            case_info["confirmed_by"] = "run-case"
+            data["case"] = case_info
+        confirmed = data.get("confirmed_artifacts")
+        if not isinstance(confirmed, dict):
+            confirmed = {}
+            data["confirmed_artifacts"] = confirmed
+        for key, value in (
+            ("case_sha256", case_sha256),
+            ("model_sha256", model_sha256),
+            ("inventory_sha256", inventory_sha256),
+        ):
+            if isinstance(value, str) and value:
+                confirmed[key] = value
     for index, existing in enumerate(runs):
         if isinstance(existing, dict) and existing.get("run_id") == run_id:
             record["recorded_at"] = existing.get("recorded_at", now)
@@ -229,6 +253,136 @@ def set_mesh_gate(study_dir: str | Path, decision: str) -> dict[str, Any]:
     data["mesh_gate"] = {"decision": decision}
     save_study(directory, data)
     return data
+
+
+def register_convergence(
+    study_dir: str | Path,
+    result: dict[str, Any],
+    *,
+    case_sha256: str,
+    model_sha256: str,
+    inventory_sha256: str,
+    operator: str | None = None,
+) -> dict[str, Any]:
+    """把一次 mesh-convergence 结果及其各档 level run 登记到 study.json。
+
+    ``convergence_studies`` 保存研究级索引；每个 level 以
+    ``kind="mesh-convergence-level"`` 写入 ``runs[]``，路径相对 study 目录。
+    """
+    if not isinstance(result, dict):
+        raise ValueError("result 必须是 dict")
+    run_id = result.get("run_id")
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise ValueError("result.run_id 必须为非空字符串")
+    status = result.get("status")
+    if not isinstance(status, str) or not status.strip():
+        raise ValueError("result.status 必须为非空字符串")
+    for name, value in (
+        ("case_sha256", case_sha256),
+        ("model_sha256", model_sha256),
+        ("inventory_sha256", inventory_sha256),
+    ):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{name} 必须为非空字符串")
+    runs = result.get("runs")
+    if not isinstance(runs, list):
+        raise ValueError("result.runs 必须是列表")
+    directory = Path(study_dir).expanduser().resolve()
+    data = load_study(directory)
+    now = utc_now()
+
+    result_path_raw = result.get("result_path")
+    if isinstance(result_path_raw, str) and result_path_raw.strip():
+        result_ref = _relative_artifact_path(directory, result_path_raw)
+    else:
+        result_ref = None
+    result_dir = Path(result.get("run_dir") or directory).expanduser()
+    study_entry: dict[str, Any] = {
+        "run_id": run_id,
+        "kind": "mesh-convergence",
+        "case_id": result.get("case_id"),
+        "status": status,
+        "completion": result.get("completion"),
+        "converged": result.get("converged"),
+        "decision_mode": result.get("decision_mode"),
+        "sizes_mm": list(result.get("sizes_mm") or []),
+        "tolerance": result.get("tolerance"),
+        "finest_pair": result.get("finest_pair"),
+        "finest_pair_max_relative_change": result.get(
+            "finest_pair_max_relative_change"
+        ),
+        "result_path": result_ref,
+        "case_sha256": case_sha256,
+        "model_sha256": model_sha256,
+        "inventory_sha256": inventory_sha256,
+        "operator": operator or "operator",
+        "recorded_at": now,
+    }
+    existing_studies = data.get("convergence_studies")
+    if not isinstance(existing_studies, list):
+        existing_studies = []
+    existing_studies = [
+        item
+        for item in existing_studies
+        if not (isinstance(item, dict) and item.get("run_id") == run_id)
+    ]
+    existing_studies.append(study_entry)
+    data["convergence_studies"] = existing_studies
+
+    existing_runs = data.get("runs")
+    if not isinstance(existing_runs, list):
+        existing_runs = []
+    level_ids: list[str] = []
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        level_run_id = run.get("run_id")
+        if not isinstance(level_run_id, str) or not level_run_id.strip():
+            continue
+        level_ids.append(level_run_id)
+        raw_run_dir = run.get("run_dir")
+        if isinstance(raw_run_dir, str) and raw_run_dir.strip():
+            level_dir: str | Path = raw_run_dir
+        else:
+            base = result_dir if result_dir.is_absolute() else directory / result_dir
+            level_dir = base.parent / level_run_id
+        record: dict[str, Any] = {
+            "run_id": level_run_id,
+            "kind": "mesh-convergence-level",
+            "convergence_run_id": run_id,
+            "level": run.get("level"),
+            "size_mm": run.get("size_mm"),
+            "run_dir": _relative_artifact_path(directory, level_dir),
+            "status": run.get("status"),
+            "case_sha256": case_sha256,
+            "model_sha256": model_sha256,
+            "inventory_sha256": inventory_sha256,
+            "metrics": dict(run.get("metrics") or {}),
+            "error": run.get("error"),
+            "fingerprint": run.get("fingerprint"),
+            "reused": bool(run.get("reused", False)),
+            "reused_from": run.get("reused_from"),
+            "recorded_at": now,
+            "updated_at": now,
+        }
+        replaced = False
+        for index, existing in enumerate(existing_runs):
+            if isinstance(existing, dict) and existing.get("run_id") == level_run_id:
+                record["recorded_at"] = existing.get("recorded_at", now)
+                existing_runs[index] = record
+                replaced = True
+                break
+        if not replaced:
+            existing_runs.append(record)
+    data["runs"] = existing_runs
+    save_study(directory, data)
+    return {
+        "status": "registered",
+        "study_id": data.get("study_id"),
+        "run_id": run_id,
+        "convergence_studies_count": len(existing_studies),
+        "levels": level_ids,
+    }
 
 
 def _sha_equal(first: Any, second: Any) -> bool:
@@ -262,6 +416,53 @@ def _resolve_artifact(study_dir: Path, raw: Any) -> Path | None:
     if not candidate.is_absolute():
         candidate = study_dir / candidate
     return candidate
+
+
+def confirm_case(
+    study_dir: str | Path,
+    *,
+    operator: str | None = None,
+) -> dict[str, Any]:
+    """将当前 03_case/case.yaml 的 SHA-256 确认为 study 的基线。"""
+    directory = Path(study_dir).expanduser().resolve()
+    data = load_study(directory)
+    case_info = _dict_field(data, "case")
+    case_rel = case_info.get("path") if isinstance(case_info.get("path"), str) else None
+    case_path = _resolve_artifact(directory, case_rel)
+    case_actual = _safe_sha(case_path)
+    if case_actual is None:
+        raise FileNotFoundError(f"case 文件不存在: {case_path}")
+    if "initial_sha256" not in case_info:
+        case_info["initial_sha256"] = case_info.get("sha256")
+    now = utc_now()
+    case_info["confirmed_sha256"] = case_actual
+    case_info["sha256"] = case_actual
+    case_info["confirmed_at"] = now
+    case_info["confirmed_by"] = operator or "operator"
+    data["case"] = case_info
+    confirmed = data.get("confirmed_artifacts")
+    if not isinstance(confirmed, dict):
+        confirmed = {}
+        data["confirmed_artifacts"] = confirmed
+    confirmed["case_sha256"] = case_actual
+    inventory_info = _dict_field(data, "inventory")
+    inventory_rel = inventory_info.get("path") if isinstance(inventory_info.get("path"), str) else None
+    inventory_actual = _safe_sha(_resolve_artifact(directory, inventory_rel))
+    if inventory_actual is not None:
+        confirmed["inventory_sha256"] = inventory_actual
+    final_info = _dict_field(_dict_field(data, "model"), "final")
+    final_rel = final_info.get("path") if isinstance(final_info.get("path"), str) else None
+    final_actual = _safe_sha(_resolve_artifact(directory, final_rel))
+    if final_actual is not None:
+        confirmed["model_sha256"] = final_actual
+    save_study(directory, data)
+    return {
+        "status": "confirmed",
+        "study_id": data.get("study_id"),
+        "case_sha256": case_actual,
+        "confirmed_at": now,
+        "confirmed_by": case_info["confirmed_by"],
+    }
 
 
 def study_status(study_dir: str | Path) -> dict[str, Any]:
@@ -306,8 +507,35 @@ def study_status(study_dir: str | Path) -> dict[str, Any]:
     case_rel = case_info.get("path") if isinstance(case_info.get("path"), str) else None
     case_path = _resolve_artifact(directory, case_rel)
     case_recorded = case_info.get("sha256")
+    confirmed_case = case_info.get("confirmed_sha256")
     case_actual = _safe_sha(case_path)
-    case_changed = _sha_changed(case_recorded, case_actual)
+
+    raw_runs = data.get("runs")
+    runs_list = raw_runs if isinstance(raw_runs, list) else []
+
+    # 旧 study 没有 confirmed_sha256 时，若已有成功 run 的 case/model
+    # 与当前文件一致，则以其快照作为当前基线，避免骨架哈希误报最新结果过期。
+    baseline_case = (
+        confirmed_case
+        if isinstance(confirmed_case, str) and confirmed_case.strip()
+        else case_recorded
+    )
+    if not (isinstance(confirmed_case, str) and confirmed_case.strip()):
+        for item in runs_list:
+            if not isinstance(item, dict):
+                continue
+            if (
+                item.get("status") == "succeeded"
+                and isinstance(item.get("case_sha256"), str)
+                and item.get("case_sha256") == case_actual
+                and (
+                    final_actual is None
+                    or item.get("model_sha256") == final_actual
+                )
+            ):
+                baseline_case = case_actual
+                break
+    case_changed = _sha_changed(baseline_case, case_actual)
 
     stale_reasons: list[str] = []
     if final_changed:
@@ -318,29 +546,64 @@ def study_status(study_dir: str | Path) -> dict[str, Any]:
         stale_reasons.append("case_changed")
 
     runs_status: list[dict[str, Any]] = []
-    raw_runs = data.get("runs")
-    if isinstance(raw_runs, list):
-        for item in raw_runs:
-            if not isinstance(item, dict):
-                continue
-            run_case_sha = item.get("case_sha256")
-            run_model_sha = item.get("model_sha256")
-            stale = bool(
-                stale_reasons
-                or final_actual is None
-                or case_actual is None
-                or _sha_changed(run_case_sha, case_actual)
-                or _sha_changed(run_model_sha, final_actual)
+    for item in runs_list:
+        if not isinstance(item, dict):
+            continue
+        run_case_sha = item.get("case_sha256")
+        run_model_sha = item.get("model_sha256")
+        run_inventory_sha = item.get("inventory_sha256")
+        model_match = bool(
+            final_actual is not None
+            and isinstance(run_model_sha, str)
+            and run_model_sha == final_actual
+        )
+        if isinstance(run_inventory_sha, str):
+            inventory_match: bool | None = bool(
+                inventory_actual is not None and run_inventory_sha == inventory_actual
             )
-            runs_status.append(
-                {
-                    "run_id": item.get("run_id"),
-                    "kind": item.get("kind"),
-                    "status": item.get("status"),
-                    "stale": stale,
-                    "error": item.get("error"),
-                }
-            )
+        else:
+            inventory_match = None
+        case_match = bool(
+            isinstance(run_case_sha, str) and run_case_sha == case_actual
+        )
+        diff: list[str] = []
+        if not model_match:
+            diff.append("model_changed")
+        if inventory_match is False:
+            diff.append("inventory_changed")
+        if not case_match:
+            diff.append("case_changed")
+        stale = bool(
+            final_actual is None
+            or not model_match
+            or inventory_match is False
+        )
+        run_status: dict[str, Any] = {
+            "run_id": item.get("run_id"),
+            "kind": item.get("kind"),
+            "status": item.get("status"),
+            "stale": stale,
+            "error": item.get("error"),
+            "case_sha256": run_case_sha,
+            "model_sha256": run_model_sha,
+            "inventory_sha256": run_inventory_sha,
+            "model_match": model_match,
+            "inventory_match": inventory_match,
+            "case_match": case_match,
+            "diff_from_current": diff,
+        }
+        if item.get("kind") == "mesh-convergence-level":
+            for key in (
+                "convergence_run_id",
+                "level",
+                "size_mm",
+                "fingerprint",
+                "reused",
+                "reused_from",
+            ):
+                if key in item:
+                    run_status[key] = item.get(key)
+        runs_status.append(run_status)
 
     if stale_reasons:
         next_step = (
@@ -348,6 +611,11 @@ def study_status(study_dir: str | Path) -> dict[str, Any]:
             + ", ".join(stale_reasons)
             + "）：请按 final 模型 → inventory → case 顺序重新生成并更新 runs。"
         )
+        if "case_changed" in stale_reasons and not final_changed and not inventory_changed:
+            next_step += (
+                " 若仅修改了载荷/网格（几何未变）：可运行 study-confirm-case 更新确认基线，"
+                "盘点仍可复用，无需重新选面；换几何才要求重新盘点/选面。"
+            )
     elif any(run["stale"] for run in runs_status):
         next_step = "存在过期的 run 记录：请重新运行对应案例并更新 runs 记录。"
     elif runs_status:
@@ -360,6 +628,7 @@ def study_status(study_dir: str | Path) -> dict[str, Any]:
         "study_dir": str(directory),
         "status": "stale" if stale_reasons else "ok",
         "stale_reasons": stale_reasons,
+        "draft_state": "case_changed" if case_changed else "clean",
         "model": {
             "final_path": str(final_path) if final_path is not None else None,
             "relative_path": final_rel,
@@ -385,7 +654,20 @@ def study_status(study_dir: str | Path) -> dict[str, Any]:
             "sha256_recorded": (
                 case_recorded if isinstance(case_recorded, str) else None
             ),
+            "initial_sha256": (
+                case_info.get("initial_sha256")
+                if isinstance(case_info.get("initial_sha256"), str)
+                else None
+            ),
+            "confirmed_sha256": (
+                confirmed_case if isinstance(confirmed_case, str) else None
+            ),
         },
         "runs": runs_status,
+        "convergence_studies": (
+            list(data.get("convergence_studies") or [])
+            if isinstance(data.get("convergence_studies"), list)
+            else []
+        ),
         "next_step": next_step,
     }

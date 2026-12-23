@@ -236,6 +236,7 @@ class BoltSpec(StrictModel):
     scoping: Literal["direct", "remote_deformable"] = "direct"
     preload_N: NonNegativeFinite | None = None
     connection: Literal["bonded_equivalent", "beam", "rigid_spider"] = "bonded_equivalent"
+    allow_non_cylindrical_faces: bool = False
 
     @field_validator("axis")
     @classmethod
@@ -324,6 +325,9 @@ class RandomVibrationSpec(StrictModel):
     reference: Literal["base"] = "base"
     damping_ratio: float | None = Field(default=None, gt=0, lt=1, allow_inf_nan=False)
     psd: list[PsdPoint] = Field(min_length=2)
+    maximum_modes: int | None = Field(default=None, ge=1, le=500)
+    target_frequency_hz: PositiveFinite | None = None
+    coverage_factor: float = Field(default=1.5, gt=1.0, le=5.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def validate_psd_order(self) -> "RandomVibrationSpec":
@@ -678,6 +682,9 @@ class MeshSpec(StrictModel):
     use_adaptive_sizing: bool | None = None
     mesh_optimization: bool | None = None
     target_quality: float | None = Field(default=None, gt=0.0, le=1.0, allow_inf_nan=False)
+    # D-11: opt-in only.  The retry loop is deliberately not enabled by default;
+    # when true, run_case reports attempted=false honestly (not implemented yet).
+    auto_retry: bool = False
 
     @field_validator("quality_gates")
     @classmethod
@@ -744,10 +751,16 @@ class MeshSpec(StrictModel):
             or self.use_adaptive_sizing is not None
             or self.mesh_optimization is not None
             or self.target_quality is not None
+            or self.auto_retry
         )
         if self.decision == "explicit":
             return self
         if self.decision == "convergence":
+            if self.auto_retry:
+                raise ValueError(
+                    "mesh.decision=convergence 不支持 auto_retry（尚未接入逐档自动重试）；"
+                    "如确需重试请对单档 explicit case 显式声明"
+                )
             # convergence 允许携带“同一网格族”的模板设置（growth_rate /
             # capture_curvature / curvature_normal_angle_deg / element_order /
             # refinements），由 mesh-convergence 逐档继承并缩放；尺寸由档位

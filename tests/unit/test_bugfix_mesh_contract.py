@@ -169,12 +169,20 @@ def test_dedicated_runner_writes_mesh_controls_into_mech_setup(
 
 
 def _fake_linked_batch(run_dir: Path, kwargs: dict, *, setup_text: str, extra_files: dict | None = None) -> WorkbenchBatchResult:
-    run_dir.mkdir(parents=True)
+    run_dir.mkdir(parents=True, exist_ok=True)
     input_dir = run_dir / "input"
-    input_dir.mkdir()
+    input_dir.mkdir(exist_ok=True)
     shutil.copy2(kwargs["geometry_file"], input_dir / "model.stp")
     (run_dir / "mech_setup.py").write_text(setup_text, encoding="ascii")
-    for name, payload in (extra_files or {}).items():
+    defaults = {
+        "journal.wbjn": "# fake journal",
+        "unit_sync.py": "# fake unit sync",
+        "unit_system.txt": "requested=StandardNMM" + chr(10) + "after=StandardNMM",
+        "DONE": "ok",
+    }
+    merged = dict(defaults)
+    merged.update(extra_files or {})
+    for name, payload in merged.items():
         target = run_dir / name
         if isinstance(payload, str):
             target.write_text(payload, encoding="utf-8")

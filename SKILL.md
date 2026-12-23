@@ -5,7 +5,7 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 
 # ANSYS Automation（2026-12-22 更新）
 
-当前发布版本：`1.2.0`（网格子模块批次 2：方法控制 method/methods、自动加密建议/规则选面 auto_refine/face_selectors、balanced 门禁与 L4 单调性、MeshOptimization/UseAdaptiveSizing opt-in、重试决策纯函数；批次1：能力基线同 V1.0.0 定版：门 1 装配模式逐件优化/装配 + 统一材质牌号库与 Engineering Data + 多材料静态+重力/多力/压力+简化梁螺栓 + **预应力 RV 链多材料/多体/梁螺栓** + `StandardNMM` 单位制同步 + 门 2 网格决策与 `mesh-convergence` 收敛研究；单模型 `start-case` 与两个决策门保持兼容；定版真机验收见 `CHANGELOG.md` `[1.0.0]`；见 `VERSION` / `docs/GEOMETRY_OPTIMIZATION.md` / `docs/MESHING.md` / `docs/BOLT_CONNECTIONS.md` / `docs/AUDIT_REMEDIATION_2026-12-19.md`）。
+当前发布版本：`1.3.0`（v1.2.0 评审整改 Batch 1–3 + Batch 5 离线代码 + Batch 4 真机验证；Batch 4 真机已通过：热静力链、N1 探针、DZ097 T1/T2、release_check 9/9，见 `docs/VERIFIED_MATRIX.md`）（网格子模块批次 2：方法控制 method/methods、自动加密建议/规则选面 auto_refine/face_selectors、balanced 门禁与 L4 单调性、MeshOptimization/UseAdaptiveSizing opt-in、重试决策纯函数；批次1：能力基线同 V1.0.0 定版：门 1 装配模式逐件优化/装配 + 统一材质牌号库与 Engineering Data + 多材料静态+重力/多力/压力+简化梁螺栓 + **预应力 RV 链多材料/多体/梁螺栓** + `StandardNMM` 单位制同步 + 门 2 网格决策与 `mesh-convergence` 收敛研究；单模型 `start-case` 与两个决策门保持兼容；定版真机验收见 `CHANGELOG.md` `[1.0.0]`；见 `VERSION` / `docs/GEOMETRY_OPTIMIZATION.md` / `docs/MESHING.md` / `docs/BOLT_CONNECTIONS.md` / `docs/AUDIT_REMEDIATION_2026-12-19.md`）。
 
 ## 当前定位与真实边界
 
@@ -27,6 +27,11 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 | `optimize-geometry`（可选，v0.4.0 引入；v0.9.1 起由门 1 的 `start-case` 调用） | 经本仓库子技能 `subskills/sim-geom-opt` 对 STEP 做结构/稳态热/瞬态热/Icepak 几何前处理；删小圆角/倒角/碎面/小孔/凸台，不划网格、不求解；在子技能独立 venv 子进程运行，不改现有求解路径。v0.9.1 起由 `start-case --decision optimize` 在用户选择"优化"后调用（直接调优化器，无自动保护区）；`optimize-geometry` 单独命令保留，仍可手动使用 |
 | `start-case`（v0.10.0，门 1） | 单模型模式：`start-case <model.step> --decision skip\|optimize --study-id <id> [--mode ...] [--config YAML]`（v0.9.1 行为不变）。**装配模式（v0.10.0）**：`start-case --assembly assembly.yaml --decisions gate1_decisions.yaml --study-id <id>`——逐件提问四选一（skip/conservative/fine/custom）、逐件独立优化 `parts/<id>/optimized.step`、按清单顺序 compound 装配为 `final.step`（不融合）、盘点后用体积+面数+顶点数指纹映射 `body_roles`，骨架 `case.yaml` 预填 `body:<role>` selection_rules。两种模式都建 `<study-root>/<study-id>/`（`01_geometry`、`02_inventory/observed_inventory.json`、`03_case/case.yaml`、`study.json`）。详见下文"步骤 0"与 `docs/GEOMETRY_OPTIMIZATION.md` |
 | `mesh-convergence`（v1.1.0，门 2 选项 D） | 对 `mesh.decision: convergence` 的 case 按 2–5 档全局尺寸逐档 `run_case`、对比公共数值指标的相邻档相对变化（默认 `legacy`），并始终附加 GCI/Richardson 块（`--criterion gci` 时以 `grade=pass` 判定 `converged`），写出 `convergence_result.json` + `convergence_report.md`；level case 继承 convergence 的模板设置并按档缩放 refinements；只做网格变化下指标敏感性检查，不构成物理验收。详见下文"步骤 1"与 `docs/MESHING.md` |
+| `plan` 四态（v1.3.0） | 预检 `next_action` 固定优先级 `fix_input`(exit 2) > `confirm_required`(exit 3) > `run_convergence`(exit 0) > `run_once`(exit 0)；`one_shot_supported` 仅 `run_once` 为 true；`required_confirmations`/`recommended_command`/`issues`/`modal_plan` 输出；`run-case` 同源预检拒绝 `ask`/`convergence`/缺材料确认/非法 face |
+| `study-confirm-case`（v1.3.0） | 将当前 `03_case/case.yaml` 哈希确认为 study 基线（仅改载荷/网格时无需重盘点）；`study-status` 分产物 diff 与 `draft_state` |
+| `review-run` / `record-adoption`（v1.3.0） | `review-run <run_dir>` 写四栏 `review_summary.json/.md`（solver_execution/mesh_quality/numerical_checks/adoption；4× 值只在 linearity_4x）；`record-adoption <run_dir> --decision accepted_for_engineering|accepted_with_limitations|rejected --reason ... [--scope ... --operator ... --linked-convergence ...]` 校验未决 flags，写 `adoption.json`，不改旧证据 |
+| `locate-stress-peak <run_dir>`（v1.3.0） | 离线读静力 RST（`locate_top_peak_nodes` nodal/element）定位峰值 node/坐标/对应 inventory body+圆柱面，输出 JSON 与建议 `refinements` YAML（无 RST/reader 输出 `status=unavailable` + results fallback，不崩） |
+| `doctor`（v1.3.0） | 离线环境检查（python/依赖/AWP_ROOT252/RunWB2/run/study/mesh/lock 路径可写/sim-geom-opt/材质库+Engineering XML），JSON 或 `--format markdown`；无 ANSYS 标 `unverified/unavailable`，不启动求解 |
 | `study-status`（v0.9.1） | 重算 study 的 final 模型/inventory/case SHA-256，输出 `status`（`ok` 或 `stale`）、`stale_reasons`（`final_model_changed`/`inventory_changed`/`case_changed`）、runs 的 `stale` 标记与 `next_step` |
 | `mesh-structural`（v0.5.0；v0.9.1 起定位为网格预览/评估） | Mechanical mesh-only 预览/评估（不求解，独立 mesh spec、不消费 `case.yaml`）：auto/显式尺寸与三档倍率、二次单元、曲率捕获、body/face 局部 sizing、`UseAdaptiveSizing=False` 回读核对、结构专属质量门槛、ANSYS 原生 Warning/Error 统计、mesh_preview、RunManifest；`--all-levels` 单会话三档。基准梁三档 66 s 全过；Cantilever 支架如实 quality_failed。求解阶段的精细网格设置走 `case.mesh` |
 | `mesh-thermal`（v0.5.0，仅 `medium: solid`；v0.9.1 起定位为网格预览/评估） | Mechanical mesh-only 预览/评估（Steady-State Thermal 宿主模板，不求解，独立 mesh spec、不消费 `case.yaml`）：一次单元、热专属尺寸/门槛、face/body 局部加密、`UseAdaptiveSizing=False`；`--all-levels` 单会话三档基准全过；`medium: fluid`（Fluent CFD/共轭传热）显式拒绝为预留/当前范围外 |
@@ -194,6 +199,7 @@ mesh:
 ```powershell
 & $py -X utf8 -m cae_auto.cli mesh-convergence <case.yaml> --run-id c01 `
   [--run-root DIR] [--sizes 2.8,2.0,1.43] [--levels 3] [--factor 1.4] [--tolerance 0.05] `
+  [--criterion legacy|gci] [--p-theory P] [--study DIR] [--reuse-from PREV] [--allow-reuse] [--operator WHO] `
   [--element-size-mm 2.0] [--timeout-s 1800] [--setup-timeout-s 600]
 ```
 
@@ -201,7 +207,8 @@ mesh:
   - 行为：对每档尺寸写 `<run-root>/<case_id>/<run-id>/level_cases/level_<i>.yaml`（复制原 case，`mesh` 改成 `{decision: explicit, global_size_mm: <该档>}` 并继承 convergence 的 `growth_rate/capture_curvature/curvature_normal_angle_deg/element_order/refinements`（refinements 的 `size_mm` 按 `size_i / element_size_mm` 缩放，不继承 quality_gates），相对 `model.file` 改写为绝对路径），逐档调用 `run_case`（`run_id` 加 `_L<i>` 后缀，运行在 `<run-root>/<case_id>/<run-id>_L<i>/`）；比较各成功档共有的有限数值指标（排除 `mesh_` 前缀的网格统计/质量指标：它们随网格加密必然变化）并报告相邻档相对变化；**最细相邻两档**的最大相对变化 ≤ tolerance 才 `converged=true`（否则 false；成功档不足两档或缺少可比指标时无法判定为 null，且整体 `status: failed`）。任一档失败即停止后续档，结果 `status: failed`。GCI 结果始终写入 `gci` 块；`--criterion gci` 时 `converged=(grade=="pass")`（grade=unknown → converged=null → failed），默认 `--criterion legacy` 保持旧语义；`--p-theory` 可显式指定理论阶。
   - 产物：`<run-root>/<case_id>/<run-id>/convergence_result.json`（含 `sizes_mm`、`runs`、`comparisons`、`finest_pair`、`finest_pair_max_relative_change`、`converged`、`decision_mode`、`legacy_converged`、`gci`、`gci_grade`、`observed_order_p`、`gci_fine_pct`、`asymptotic_ratio`、`extrapolated_value`、`level_mesh_settings`、`note`、`error` 等）与 `convergence_report.md`（含 GCI/Richardson 表）。
   - 退出码：**0** 成功（`status: succeeded`）；**1** 失败（任一档失败/异常、或无法判定收敛 `converged: null`）；**2** 拒绝（decision 非 `convergence`、缺 inventory、参数非法、`--sizes` 非 2..5 档或未严格递减、run_id 超长、契约错误等）。
-  - 明确口径：收敛研究只对比网格变化下指标是否稳定，**不构成物理验收**；level case 继承 convergence 模板设置（growth_rate/capture_curvature/curvature_normal_angle_deg/element_order/refinements 同倍率缩放），`quality_gates` 不带入；stress 系默认诊断、无主指标时 `gci_grade=unknown`。
+  - 明确口径：收敛研究只对比网格变化下指标是否稳定，**不构成物理验收**；level case 继承 convergence 模板设置（growth_rate/capture_curvature/curvature_normal_angle_deg/element_order/refinements 同倍率缩放），`quality_gates` 不带入；stress 系默认诊断、无主指标时 `gci_grade=unknown`。双口径字段分开：`decision_mode` 默认 `legacy`，`legacy_converged` 与 `gci_converged`/`gci_grade` 不得混用。`--study DIR` 会登记 `study.json`（`convergence_studies` + `mesh-convergence-level` runs）；`--reuse-from PREV --allow-reuse` 需显式开启，按 fingerprint/manifest/必交文件校验后复用并记录 `reused_from`/`reuse.reason`，否则重算。报告含每档峰值位置表（RST 缺失时回退 metrics 并注明 `pipeline_metrics:*`）；单 run 可用 `locate-stress-peak <run_dir>` 离线定位峰值与建议 `refinements`。
+  - `mesh.auto_retry: true` 为显式 opt-in；当前版本尚未接入自动重试循环，`verification.auto_retry`/`warnings` 会如实记录 `attempted=false, result=not_attempted`，不会静默改方法/尺寸。
 
 ### 3. `run-case --study` 与 `study-status`
 
@@ -431,6 +438,15 @@ workflow:
 - 直接 PyMAPDL 求解受 node-lock 许可阻塞；`VERIFICATION RUN ONLY` 必须立即失败，扫描完整 `.out/.err`，没有输出也失败。
 - AEDT/Icepak 缺本体与许可，不可用。
 - 子技能：`subskills/sim-geom-opt/` 几何前处理；`subskills/ansys-fluent-visualization/` Fluent 可视化。
+
+## v1.3.0 评审整改要点（2026-12-23；离线 + Batch 4 真机验证完成）
+
+- **四态与确认**：`plan` 输出 `next_action`（fix_input/confirm_required/run_convergence/run_once）与退出码 2/3/0/0；热静力默认材料需 `--allow-model-default-material`；手工螺栓面默认拒绝平面/未知面，需 `bolt.allow_non_cylindrical_faces: true`；`run-case` 与 `plan` 共享同一预检。
+- **回读与数值**：`run-case --readback-rel-tol`（默认 1e-4）；初始/回读共有指标超差默认 fail-closed（`readback_consistency_mismatch`），仅在显式 `--allow-readback-mismatch` 时降级为 warning+assumption 并保留双原值；`verification.numerical_checks` 含 `readback_consistency`、`linearity_4x`（1×/4× 分开）、`modal_coverage`（`maximum_modes`/`target_frequency_hz`/`coverage_factor`；仅 target 默认 20 阶起步、不自动扩阶）。
+- **study 与收敛**：`run-case --study` 用 staging 快照哈希登记；`study-confirm-case` 更新基线；`mesh-convergence --study DIR` 登记 `convergence_studies` + `mesh-convergence-level` runs；`--reuse-from PREV --allow-reuse` 按指纹/manifest/必交文件显式复用并记 reason，默认不自动复用；报告增每档峰值位置表。双收敛口径：`decision_mode` 默认 `legacy`，`legacy_converged` 与 `gci_converged/gci_grade` 分开记录。
+- **只读/路径/门禁**：`locate-stress-peak` 与 `review-run` 离线不写原 RST/结果；`paths.py` 用 `CAE_AUTO_RUN_ROOT`/`CAE_AUTO_STUDY_ROOT`/`CAE_AUTO_MESH_RUN_ROOT`/`CAE_AUTO_LOCK_FILE`（旧 G: fallback，旧评审包 `portability.patch` 作废）；`doctor` 检查环境；`scripts/precheck_gate.py` 离线门禁；`scripts/release_check.py --workspace ...` 真机矩阵（无 ANSYS 退出 2）；`scripts/build_review_bundle.py` 全引用清单+SHA256SUMS；`RunManifest.source_revision` 记录来源版本。
+- **auto_retry**：`mesh.auto_retry: true` 为显式 opt-in；当前未接入重试循环，如实输出 `verification.auto_retry.attempted=false, result=not_attempted`。
+- **边界**：本版本真机已验证热静力链、N1 AspectRatio 探针、DZ097 T1/T2 与 release_check 9/9；真实结果与限制以 `docs/VERIFIED_MATRIX.md`/对应运行证据为准。T2 局部加密三档未收敛且未记录 adoption，传输/求解成功不等同于工程采用；不得用离线单测冒充真机通过。
 
 ## 操作纪律
 

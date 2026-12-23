@@ -454,6 +454,7 @@ def test_render_study_setup_escapes_non_ascii_domain_and_template() -> None:
 # ===========================================================================
 
 
+@pytest.mark.requires_ansys
 @pytest.mark.skipif(
     not IRONPYTHON_IPY.is_file(), reason="IronPython ipy.exe (ANSYS v252) not installed"
 )

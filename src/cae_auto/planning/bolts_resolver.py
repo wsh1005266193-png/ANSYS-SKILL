@@ -250,7 +250,7 @@ def _cylinder_candidates(
 
 def _validate_manual_face(
     inventory: dict[str, Any], body_index: int, face_id: int, label: str
-) -> None:
+) -> dict[str, Any]:
     bodies = inventory.get("bodies")
     if not isinstance(bodies, list):
         raise UnsupportedBoltsScope("inventory.bodies 缺失或不是列表")
@@ -262,16 +262,68 @@ def _validate_manual_face(
         raise SelectionResolutionError(
             f"inventory 中找不到 body index={body_index}；请重新运行 inventory"
         )
-    face_ids = {
-        face.get("id")
-        for face in (body.get("faces") or [])
-        if isinstance(face, dict)
-    }
+    faces = [face for face in (body.get("faces") or []) if isinstance(face, dict)]
+    face_ids = {face.get("id") for face in faces}
     if face_id not in face_ids:
         raise BoltHoleMatchError(
             f"{label} 手工指定 face_id={face_id} 不属于 body[{body_index}]；"
             f"该实体可用面 ID: {sorted(i for i in face_ids if isinstance(i, int))}"
         )
+    return next(face for face in faces if face.get("id") == face_id)
+
+
+def _manual_hole_from_face(
+    bolt: BoltSpec,
+    face: dict[str, Any],
+    label: str,
+    *,
+    nominal_radius_raw: float,
+    notes: list[str],
+) -> dict[str, Any]:
+    face_id = int(face["id"])
+    surface_type = str(face.get("surface_type") or "")
+    is_cylinder = "Cylinder" in surface_type
+    if not is_cylinder:
+        if not bolt.allow_non_cylindrical_faces:
+            raise BoltHoleMatchError(
+                f"{label} 手工指定 face_id={face_id} 的 surface_type={surface_type or '未知'}"
+                " 不是圆柱面；如确认该面可用，请显式设置 "
+                "allow_non_cylindrical_faces: true 并记录确认原因"
+            )
+        notes.append(
+            f"{label}: face_id={face_id} surface_type={surface_type or '未知'} "
+            "为非圆柱面，已显式允许（allow_non_cylindrical_faces=true）"
+        )
+    radius_raw = face.get("radius_raw")
+    axis_point_raw = face.get("axis_point_raw")
+    hole = {
+        "face_id": face_id,
+        "radius_raw": None,
+        "axis_point_raw": None,
+    }
+    if is_cylinder:
+        if _finite_positive(radius_raw):
+            hole["radius_raw"] = float(radius_raw)
+            ratio = float(radius_raw) / nominal_radius_raw
+            low, high = RADIUS_MATCH_RATIO
+            if ratio < low or ratio > high:
+                notes.append(
+                    f"{label}: face_id={face_id} 手工圆柱半径 raw={float(radius_raw):.6g} "
+                    f"与名义半径 raw={nominal_radius_raw:.6g} 比例 {ratio:.4g} 超出 "
+                    f"[{low}, {high}]，请复核"
+                )
+        else:
+            notes.append(
+                f"{label}: face_id={face_id} 缺少合法 radius_raw（旧盘点？），半径未回填"
+            )
+        if axis_point_raw is not None:
+            try:
+                hole["axis_point_raw"] = _triple(axis_point_raw, f"face {face_id} axis_point_raw")
+            except Exception:
+                notes.append(
+                    f"{label}: face_id={face_id} axis_point_raw 非法，未回填"
+                )
+    return hole
 
 
 def _match_hole(
@@ -491,22 +543,26 @@ def build_bolt_connection_from_case(
         if bolt.reference_face_ids is not None and bolt.mobile_face_ids is not None:
             ref_face_id = int(bolt.reference_face_ids[0])
             mob_face_id = int(bolt.mobile_face_ids[0])
-            _validate_manual_face(
+            ref_face = _validate_manual_face(
                 inventory, ref_body, ref_face_id, f"螺栓 {bolt.id!r} reference_face_ids"
             )
-            _validate_manual_face(
+            mob_face = _validate_manual_face(
                 inventory, mob_body, mob_face_id, f"螺栓 {bolt.id!r} mobile_face_ids"
             )
-            ref_hole = {
-                "face_id": ref_face_id,
-                "radius_raw": None,
-                "axis_point_raw": None,
-            }
-            mob_hole = {
-                "face_id": mob_face_id,
-                "radius_raw": None,
-                "axis_point_raw": None,
-            }
+            ref_hole = _manual_hole_from_face(
+                bolt,
+                ref_face,
+                f"螺栓 {bolt.id!r} reference_face_ids",
+                nominal_radius_raw=nominal_radius_raw,
+                notes=manual_override_notes,
+            )
+            mob_hole = _manual_hole_from_face(
+                bolt,
+                mob_face,
+                f"螺栓 {bolt.id!r} mobile_face_ids",
+                nominal_radius_raw=nominal_radius_raw,
+                notes=manual_override_notes,
+            )
             manual_override_notes.append(
                 f"螺栓 {bolt.id!r} 使用手工指定面: reference_face_id={ref_face_id}, "
                 f"mobile_face_id={mob_face_id}（跳过自动找孔）"

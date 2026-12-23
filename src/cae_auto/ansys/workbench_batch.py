@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .runtime import SolverLease, workbench_executable
+from .run_staging import write_runner_scripts
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,8 @@ class WorkbenchBatchResult:
     journal_log: str
     stdout_path: str
     stderr_path: str
+    lease_wait_s: float = 0.0
+    solver_exec_s: float = 0.0
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, indent=2)
@@ -275,40 +278,46 @@ def run_workbench_mechanical_batch(
     setup_timeout_s: int = 240,
     version: str = "252",
     finalize_update: bool = True,
+    input_prepared: bool = False,
 ) -> WorkbenchBatchResult:
     """Run one Workbench batch job under the single-host solver lease.
 
     ``round_dir`` must be a fresh ASCII directory. Scripts are written before
-    launch and remain there as run evidence.
+    launch and remain there as run evidence.  With ``input_prepared=True`` the
+    caller (pipeline staging) has already created ``round_dir/input`` and staged
+    the exact model file passed as ``geometry_file``; the runner will not
+    recreate or copy it.
     """
     run_dir = Path(round_dir).resolve()
     if not str(run_dir).isascii():
         raise ValueError(f"run_dir 必须为 ASCII 路径: {run_dir}")
-    if run_dir.exists():
-        raise FileExistsError(f"round_dir 已存在，拒绝覆盖旧证据: {run_dir}")
     geometry = Path(geometry_file).resolve()
     if not geometry.is_file():
         raise FileNotFoundError(f"geometry_file 不存在: {geometry}")
     if not finalize_update and mech_readback_script is not None:
         raise ValueError("finalize_update=False 时不能提供 mech_readback_script")
-    run_dir.mkdir(parents=True)
-    input_dir = run_dir / "input"
-    input_dir.mkdir()
-    staged_name = geometry.name if geometry.name.isascii() else f"model{geometry.suffix.lower()}"
-    staged_geometry = input_dir / staged_name
-    shutil.copy2(geometry, staged_geometry)
+    if input_prepared:
+        input_dir = run_dir / "input"
+        if not run_dir.is_dir() or not input_dir.is_dir():
+            raise FileNotFoundError(
+                f"input_prepared=True 需要预先存在的 run_dir/input: {run_dir}"
+            )
+        staged_geometry = geometry
+    else:
+        if run_dir.exists():
+            raise FileExistsError(f"round_dir 已存在，拒绝覆盖旧证据: {run_dir}")
+        run_dir.mkdir(parents=True)
+        input_dir = run_dir / "input"
+        input_dir.mkdir()
+        staged_name = geometry.name if geometry.name.isascii() else f"model{geometry.suffix.lower()}"
+        staged_geometry = input_dir / staged_name
+        shutil.copy2(geometry, staged_geometry)
     def _substitute_tokens(text: str) -> str:
         return (
             text.replace("@ROUND_DIR@", str(run_dir).replace("\\", "\\\\"))
             .replace("@GEOM_FILE@", str(staged_geometry).replace("\\", "\\\\"))
         )
 
-    (run_dir / "unit_sync.py").write_text(render_unit_sync_script(run_dir), encoding="ascii", newline="\n")
-    (run_dir / "mech_setup.py").write_text(_substitute_tokens(mech_setup_script), encoding="ascii", newline="\n")
-    if mech_readback_script is not None:
-        (run_dir / "mech_readback.py").write_text(
-            _substitute_tokens(mech_readback_script), encoding="ascii", newline="\n"
-        )
     journal = render_workbench_journal(
         run_dir,
         template=template,
@@ -317,8 +326,17 @@ def run_workbench_mechanical_batch(
         setup_timeout_s=setup_timeout_s,
         finalize_update=finalize_update,
     )
+    write_runner_scripts(
+        run_dir,
+        setup_text=_substitute_tokens(mech_setup_script),
+        readback_text=(
+            _substitute_tokens(mech_readback_script)
+            if mech_readback_script is not None
+            else None
+        ),
+        journal_text=journal,
+    )
     journal_path = run_dir / "journal.wbjn"
-    journal_path.write_text(journal, encoding="ascii", newline="\n")
     stdout_path = run_dir / "workbench_stdout.log"
     stderr_path = run_dir / "workbench_stderr.log"
     exe = workbench_executable(version)
@@ -326,7 +344,10 @@ def run_workbench_mechanical_batch(
     deadline = started + timeout_s
     timed_out = False
     lease_timeout_s = max(0.0, deadline - time.monotonic())
+    lease_started = time.monotonic()
     with SolverLease(f"cae_auto:{run_dir.name}", timeout_s=lease_timeout_s):
+        lease_acquired = time.monotonic()
+        lease_wait_s = round(lease_acquired - lease_started, 3)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(
@@ -381,6 +402,7 @@ def run_workbench_mechanical_batch(
                             pass
     log_path = run_dir / "journal_log.txt"
     journal_log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    solver_exec_s = round(time.monotonic() - lease_acquired, 3)
     return WorkbenchBatchResult(
         returncode=returncode,
         timed_out=timed_out,
@@ -391,4 +413,6 @@ def run_workbench_mechanical_batch(
         journal_log=journal_log,
         stdout_path=str(stdout_path),
         stderr_path=str(stderr_path),
+        lease_wait_s=lease_wait_s,
+        solver_exec_s=solver_exec_s,
     )

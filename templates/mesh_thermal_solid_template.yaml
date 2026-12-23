@@ -19,6 +19,7 @@ curvature_normal_angle_deg: 30.0
 # method: program_controlled        # automatic | sweep | hex_dominant | multi_zone | tetra_patch_conforming | tetra_patch_independent
 # methods: [{target: body, body_indices: [0], method: sweep}]
 # gate_mode: strict                 # strict (default) | balanced
+# auto_retry: false                  # explicit-only opt-in; retry loop not wired yet (honest not_attempted)
 # use_adaptive_sizing: false / mesh_optimization: false / target_quality: 0.30
 # auto_refine: false / face_selectors: [{rule: cylinder_radius_le, value: 2.0, size_mm: 1.0}]
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+
+from cae_auto.paths import get_mesh_run_root
 from typing import Any, Mapping
 
 from cae_auto.run_manifest import ManifestValidationError
@@ -79,11 +81,13 @@ def run_thermal_solid_mesh(
     spec_path: str | Path,
     *,
     run_id: str,
-    run_root: str | Path = DEFAULT_RUN_ROOT,
+    run_root: str | Path | None = None,
     level: str = "medium",
     timeout_s: int = 900,
     setup_timeout_s: int = 600,
 ) -> dict[str, Any]:
+    if run_root is None:
+        run_root = get_mesh_run_root()
     validate_run_id(run_id)
     validate_level(level)
     spec = load_thermal_spec(spec_path)
@@ -422,12 +426,14 @@ def run_thermal_solid_study(
     spec_path: str | Path,
     *,
     run_id: str,
-    run_root: str | Path = DEFAULT_RUN_ROOT,
+    run_root: str | Path | None = None,
     levels: tuple[str, ...] = LEVELS,
     timeout_s: int = 900,
     setup_timeout_s: int = 600,
 ) -> dict[str, Any]:
     """Run requested thermal-solid levels in ONE Workbench/Mechanical session."""
+    if run_root is None:
+        run_root = get_mesh_run_root()
     validate_run_id(run_id)
     raw_levels = tuple(levels)
     if not raw_levels:

@@ -22,6 +22,7 @@ curvature_normal_angle_deg: 30.0   # 1..179
 # methods:                          # optional per-body methods (do not overlap body_indices across entries)
 #   - {target: body, body_indices: [0], method: sweep}
 # gate_mode: strict                 # strict (default) | balanced
+# auto_retry: false                  # explicit-only opt-in; retry loop not wired yet (honest not_attempted)
 # use_adaptive_sizing: false        # opt-in experiment: v252 may ignore explicit ElementSize
 # mesh_optimization: false          # opt-in experiment; target_quality: 0.30
 # auto_refine: false                # true injects auto suggestions/face_selectors; default only audit/report

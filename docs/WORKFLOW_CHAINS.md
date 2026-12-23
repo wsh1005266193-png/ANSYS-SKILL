@@ -21,7 +21,7 @@ v0.7.0 已接入的 9 条线性链（`workflow` 中 `kind` 的排列必须与下
 | 4 | `modal → response_spectrum_srs` | `response_spectrum_srs` | 包装既有 SRS 单路由；SRS v0.7.0 起支持显式单材料 E/ν/ρ override |
 | 5 | `modal → harmonic_response` | `harmonic_response` | MSUP 谐响应（单谐波 force/pressure + 线性扫频 + 显式阻尼） |
 | 6 | `modal → transient_structural` | `transient_structural` | v1 仅 MSUP；`direct` 被 v252 只读 `SolutionMethod` 阻塞并拒绝 |
-| 7 | `steady_thermal → static_structural` | `thermal_static_chain` | 稳态热 → 静力；统一材料卡 E/ν/ρ/k/cp + Workbench Imported Body Temperature |
+| 7 | `steady_thermal → static_structural` | `thermal_static_chain` | 稳态热 → 静力；统一材料卡 E/ν/ρ/k/cp + Workbench Imported Body Temperature；单材料保持模型已有材料（CTE α 沿用导入默认并回读记录，不导入丢 α 的新命名材料）；StandardNMM 下热生成/膜系数按活动单位自动换算回读 |
 | 8 | `static_structural → fatigue` | `static_fatigue` | StressLife 疲劳；S-N 曲线由用户提供 |
 | 9 | `static_structural → topology_optimization` | `static_topology_optimization` | TopologyDensity/SIMP 拓扑优化 |
 

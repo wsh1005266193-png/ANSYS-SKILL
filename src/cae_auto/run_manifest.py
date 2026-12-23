@@ -13,6 +13,7 @@ import importlib.metadata
 import json
 import os
 import re
+import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -30,6 +31,74 @@ TOOL_NAME = "cae-auto"
 TOOL_VERSION = _PACKAGE_VERSION
 NOT_INSTALLED = "NOT_INSTALLED"
 HASH_CHUNK_SIZE = 1024 * 1024
+
+
+_SOURCE_REVISION_CACHE: dict[str, Any] | None = None
+
+
+def capture_source_revision(
+    *, evidence_origin_version: str | None = None
+) -> dict[str, Any]:
+    """Capture git/source provenance once per process for RunManifest.source_revision.
+
+    Missing git or a non-git checkout is recorded as ``status="git_unavailable"``
+    instead of failing the run; package/tool versions are always included.
+    """
+    global _SOURCE_REVISION_CACHE
+    if _SOURCE_REVISION_CACHE is None:
+        repo_root = Path(__file__).resolve().parents[2]
+        head: str | None = None
+        tag: str | None = None
+        dirty: bool | None = None
+        try:
+            head_proc = subprocess.run(
+                ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                check=False,
+            )
+            if head_proc.returncode == 0 and head_proc.stdout.strip():
+                head = head_proc.stdout.strip()
+            status_proc = subprocess.run(
+                ["git", "-C", str(repo_root), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                check=False,
+            )
+            if status_proc.returncode == 0:
+                dirty = bool(status_proc.stdout.strip())
+            tag_proc = subprocess.run(
+                ["git", "-C", str(repo_root), "describe", "--tags", "--exact-match", "HEAD"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                check=False,
+            )
+            if tag_proc.returncode == 0 and tag_proc.stdout.strip():
+                tag = tag_proc.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            head = None
+        _SOURCE_REVISION_CACHE = {
+            "git_head": head,
+            "git_tag": tag,
+            "git_dirty": dirty,
+            "package_version": _PACKAGE_VERSION,
+            "tool_name": TOOL_NAME,
+            "tool_version": TOOL_VERSION,
+            "status": "captured" if head else "git_unavailable",
+        }
+    result = dict(_SOURCE_REVISION_CACHE)
+    if evidence_origin_version is not None:
+        result["evidence_origin_version"] = str(evidence_origin_version)
+    return result
 
 INPUT_ROLE_CASE_YAML = "case_yaml"
 INPUT_ROLE_MODEL = "model"
@@ -796,6 +865,7 @@ class RunManifest:
     stages: tuple[StageRecord, ...]
     final_status: FinalStatus = FinalStatus.PENDING
     schema_version: int = SCHEMA_VERSION
+    source_revision: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -822,6 +892,21 @@ class RunManifest:
         stages = _canonical_stages(self.stages)
         final_status = _coerce_final_status(self.final_status)
         _validate_lifecycle(stages, final_status)
+        source_revision = self.source_revision
+        if source_revision is not None:
+            if not isinstance(source_revision, Mapping):
+                raise ManifestValidationError(
+                    "source_revision 必须是 JSON object/mapping 或 None，"
+                    f"实际为 {type(source_revision).__name__}"
+                )
+            try:
+                source_revision = json.loads(
+                    json.dumps(dict(source_revision), ensure_ascii=False, allow_nan=False)
+                )
+            except (TypeError, ValueError) as exc:
+                raise ManifestValidationError(
+                    f"source_revision 必须是可 JSON 序列化 mapping: {exc}"
+                ) from exc
 
         object.__setattr__(self, "case_id", case_id)
         object.__setattr__(self, "run_id", run_id)
@@ -833,9 +918,10 @@ class RunManifest:
         object.__setattr__(self, "inputs", inputs)
         object.__setattr__(self, "stages", stages)
         object.__setattr__(self, "final_status", final_status)
+        object.__setattr__(self, "source_revision", source_revision)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "schema_version": self.schema_version,
             "case_id": self.case_id,
             "run_id": self.run_id,
@@ -849,6 +935,9 @@ class RunManifest:
             "stages": [stage.to_dict() for stage in self.stages],
             "final_status": self.final_status.value,
         }
+        if self.source_revision is not None:
+            payload["source_revision"] = dict(self.source_revision)
+        return payload
 
     def to_json(self) -> str:
         """Return canonical deterministic JSON text with a trailing newline."""
@@ -877,6 +966,7 @@ class RunManifest:
                 "stages",
                 "final_status",
             },
+            optional={"source_revision"},
             context="manifest",
         )
         schema_version = data["schema_version"]
@@ -1009,6 +1099,7 @@ class RunManifest:
             stages=tuple(stages),
             final_status=data["final_status"],
             schema_version=schema_version,
+            source_revision=data.get("source_revision"),
         )
 
     @classmethod
@@ -1062,6 +1153,8 @@ def create_manifest(
     tool_name: str = TOOL_NAME,
     tool_version: str = TOOL_VERSION,
     now: datetime | str | None = None,
+    source_revision: Mapping[str, Any] | None = None,
+    evidence_origin_version: str | None = None,
 ) -> RunManifest:
     """Create a pending manifest with the stages listed in execution order."""
 
@@ -1086,6 +1179,19 @@ def create_manifest(
     stamp = _stamp(now, "created_at")
     stages = tuple(StageRecord(name=name, status=StageStatus.PENDING) for name in names)
     canonical_inputs = _canonical_inputs(inputs)
+    if source_revision is None:
+        captured_revision: Mapping[str, Any] = capture_source_revision(
+            evidence_origin_version=evidence_origin_version
+        )
+    else:
+        if not isinstance(source_revision, Mapping):
+            raise ManifestValidationError(
+                "source_revision 必须是 JSON object/mapping 或 None，"
+                f"实际为 {type(source_revision).__name__}"
+            )
+        captured_revision = dict(source_revision)
+        if evidence_origin_version is not None:
+            captured_revision["evidence_origin_version"] = str(evidence_origin_version)
     return RunManifest(
         case_id=case_id,
         run_id=run_id,
@@ -1099,6 +1205,7 @@ def create_manifest(
         stages=stages,
         final_status=FinalStatus.PENDING,
         schema_version=SCHEMA_VERSION,
+        source_revision=dict(captured_revision),
     )
 
 
@@ -1555,6 +1662,7 @@ __all__ = [
     "collect_evidence",
     "build_solver_environment",
     "capture_solver_environment",
+    "capture_source_revision",
     "create_manifest",
     "update_stage_status",
     "begin_stage",

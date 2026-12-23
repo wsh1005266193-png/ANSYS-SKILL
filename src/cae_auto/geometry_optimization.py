@@ -98,11 +98,60 @@ def resolve_optimizer_python(optimizer_root: Path) -> Path:
     )
     for candidate in candidates:
         if candidate.is_file():
-            return candidate.resolve()
+            # Preserve the path as constructed (including symlinked venvs) so a
+            # venv python is not resolved through its symlink target; sys.prefix
+            # and pyvenv.cfg belong to the link path, not the target binary.
+            return candidate.expanduser().absolute()
     raise GeometryOptimizationError(
         "未找到 SIM-GEOM-OPT 的隔离 Python 解释器。请设置 SIM_GEOM_OPT_PYTHON，"
         f"或在 {optimizer_root} 创建 .venv 并安装 requirements.txt"
     )
+
+
+def probe_optimizer_python(
+    python_executable: str | Path, *, timeout_s: float = 60.0
+) -> str:
+    """Light import self-check (yaml + OCP) before launching the subskill.
+
+    Returns ``sys.prefix`` reported by the interpreter; raises a clear
+    GeometryOptimizationError with the interpreter path and stderr/stdout on
+    failure.
+    """
+    python_path = Path(python_executable)
+    command = [
+        str(python_executable),
+        "-c",
+        "import sys, yaml, OCP; print(sys.prefix)",
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=float(timeout_s),
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GeometryOptimizationError(
+            f"SIM-GEOM-OPT 隔离 Python 自检超时（{timeout_s}s）: {python_executable}"
+        ) from exc
+    except OSError as exc:
+        raise GeometryOptimizationError(
+            f"无法启动 SIM-GEOM-OPT 隔离 Python {python_executable}: {exc}"
+        ) from exc
+    if completed.returncode != 0:
+        detail = (
+            completed.stderr.strip()
+            or completed.stdout.strip()
+            or f"exit code {completed.returncode}"
+        )
+        raise GeometryOptimizationError(
+            f"SIM-GEOM-OPT 隔离 Python 自检失败（{python_path}，缺少 PyYAML/OCP 或环境不可用）"
+            f": rc={completed.returncode}: {detail[-1000:]}"
+        )
+    return completed.stdout.strip()
 
 
 def build_optimize_command(
@@ -206,6 +255,7 @@ def optimize_geometry_file(
 
     optimizer_root = resolve_optimizer_root()
     python_executable = resolve_optimizer_python(optimizer_root)
+    probe_optimizer_python(python_executable, timeout_s=min(60, timeout_s))
     command = build_optimize_command(
         python_executable,
         source,
@@ -368,6 +418,7 @@ def inspect_geometry_file(
         raise GeometryOptimizationError(f"timeout_s 必须为正整数，收到 {timeout_s!r}")
     optimizer_root = resolve_optimizer_root()
     python_executable = resolve_optimizer_python(optimizer_root)
+    probe_optimizer_python(python_executable, timeout_s=min(60, timeout_s))
     payload = _run_sub_skill_json(
         build_inspect_command(python_executable, source),
         optimizer_root=optimizer_root,
@@ -512,6 +563,7 @@ def assemble_geometry_parts(
         raise GeometryOptimizationError(f"timeout_s 必须为正整数，收到 {timeout_s!r}")
     optimizer_root = resolve_optimizer_root()
     python_executable = resolve_optimizer_python(optimizer_root)
+    probe_optimizer_python(python_executable, timeout_s=min(60, timeout_s))
     resolved_parts = [(str(label), str(Path(path).resolve())) for label, path in parts]
     command = build_assemble_command(python_executable, resolved_parts, target)
     payload = _run_sub_skill_json(

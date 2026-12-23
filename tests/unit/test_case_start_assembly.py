@@ -594,3 +594,98 @@ def test_start_case_assembly_cli_validation(
     assert rc == 2
     payload = json.loads(capsys.readouterr().out)
     assert "--decision" in payload["error"]
+
+
+def test_assembly_provenance_roundtrip_and_manifest_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = _make_assembly_tree(tmp_path)
+    raw = yaml.safe_load(tree["assembly"].read_text(encoding="utf-8"))
+    raw["parts"][1]["provenance"] = {
+        "source_solid_count": 3,
+        "kept_solids": [0],
+        "dropped_solids": [
+            {"index": 1, "volume_raw": 73.63, "reason": "ignore small block 1"},
+            {"index": 2, "volume_raw": 73.63, "reason": "ignore small block 2"},
+        ],
+        "transform": {
+            "type": "rigid",
+            "rotation_deg_xyz": [90.0, 0.0, 0.0],
+            "translation_mm": [0.0, 0.0, 0.0],
+            "rationale": "align cover to cavity top recess",
+        },
+        "confirmed_by": "tester",
+    }
+    tree["assembly"].write_text(
+        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    loaded = load_assembly_file(tree["assembly"])
+    provenance = loaded.parts[1].provenance
+    assert provenance is not None
+    assert provenance.source_solid_count == 3
+    assert provenance.kept_solids == [0]
+    assert [item.index for item in provenance.dropped_solids] == [1, 2]
+    assert provenance.transform is not None
+    assert provenance.transform.rotation_deg_xyz == [90.0, 0.0, 0.0]
+    assert provenance.confirmed_by == "tester"
+
+    _install_fake_geometry(monkeypatch, tree)
+    result = start_case_assembly(
+        tree["assembly"],
+        decisions_path=tree["decisions"],
+        study_id="provenance_asm",
+        study_root=tree["study_root"],
+    )
+    assert result["status"] == "succeeded"
+    manifest = json.loads(
+        (Path(result["study_dir"]) / "01_geometry" / "assembly_manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    rec = manifest["parts"][1]["provenance"]
+    assert rec["kept_solids"] == [0]
+    assert rec["dropped_solids"][0]["reason"] == "ignore small block 1"
+    assert rec["transform"]["rotation_deg_xyz"] == [90.0, 0.0, 0.0]
+    assert rec["confirmed_by"] == "tester"
+    assert manifest["parts"][0]["provenance"] is None
+
+
+def test_assembly_provenance_rejects_invalid_selection_and_missing_confirmer(
+    tmp_path: Path,
+) -> None:
+    tree = _make_assembly_tree(tmp_path)
+    raw = yaml.safe_load(tree["assembly"].read_text(encoding="utf-8"))
+    bad = {
+        "source_solid_count": 2,
+        "kept_solids": [0, 1],
+        "dropped_solids": [{"index": 1, "reason": "overlap"}],
+        "confirmed_by": "tester",
+    }
+    raw["parts"][1]["provenance"] = bad
+    tree["assembly"].write_text(
+        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    with pytest.raises(AssemblyInputError, match="重叠"):
+        load_assembly_file(tree["assembly"])
+
+    bad2 = dict(bad)
+    bad2["kept_solids"] = [0]
+    bad2["dropped_solids"] = [{"index": 5, "reason": "out of range"}]
+    raw["parts"][1]["provenance"] = bad2
+    tree["assembly"].write_text(
+        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    with pytest.raises(AssemblyInputError, match="超出"):
+        load_assembly_file(tree["assembly"])
+
+    bad3 = {
+        "source_solid_count": 1,
+        "kept_solids": [0],
+        "dropped_solids": [],
+    }
+    raw["parts"][1]["provenance"] = bad3
+    tree["assembly"].write_text(
+        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    with pytest.raises(AssemblyInputError):
+        load_assembly_file(tree["assembly"])

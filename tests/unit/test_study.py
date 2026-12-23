@@ -784,15 +784,17 @@ def test_record_run_dedupes_and_status_tracks_case_staleness(
     status = study_status(study_dir)
     assert status["status"] == "ok"
     assert status["stale_reasons"] == []
-    assert status["runs"] == [
-        {
-            "run_id": "run_01",
-            "kind": "run-case",
-            "status": "succeeded",
-            "stale": False,
-            "error": None,
-        }
-    ]
+    assert len(status["runs"]) == 1
+    run_status = status["runs"][0]
+    assert run_status["run_id"] == "run_01"
+    assert run_status["kind"] == "run-case"
+    assert run_status["status"] == "succeeded"
+    assert run_status["stale"] is False
+    assert run_status["error"] is None
+    assert run_status["case_match"] is True
+    assert run_status["model_match"] is True
+    assert run_status["inventory_match"] is None
+    assert run_status["diff_from_current"] == []
     assert "run" in status["next_step"].lower()
 
     # 同 run_id 去重更新，保持单条记录
@@ -823,16 +825,18 @@ def test_record_run_dedupes_and_status_tracks_case_staleness(
     status = study_status(study_dir)
     assert status["status"] == "stale"
     assert status["stale_reasons"] == ["case_changed"]
-    assert status["runs"] == [
-        {
-            "run_id": "run_01",
-            "kind": "run-case",
-            "status": "failed",
-            "stale": True,
-            "error": "solver returned 1",
-        }
-    ]
+    assert len(status["runs"]) == 1
+    run_status = status["runs"][0]
+    assert run_status["run_id"] == "run_01"
+    assert run_status["status"] == "failed"
+    assert run_status["stale"] is False
+    assert run_status["error"] == "solver returned 1"
+    assert run_status["case_match"] is False
+    assert run_status["model_match"] is True
+    assert run_status["diff_from_current"] == ["case_changed"]
+    assert status["draft_state"] == "case_changed"
     assert "过期" in status["next_step"]
+    assert "study-confirm-case" in status["next_step"]
 
 
 def test_set_mesh_gate_updates_study_and_validates_decision(
@@ -923,3 +927,94 @@ def test_study_io_helpers_validate_and_write_atomically(tmp_path: Path) -> None:
             run_dir=study_dir / "runs" / "bad",
             status="succeeded",
         )
+
+
+def test_confirm_case_updates_baseline_without_touching_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cae_auto.study import confirm_case
+
+    study_dir, _model, result = make_skip_study(tmp_path, monkeypatch)
+    case_path = Path(result["case"])
+    original = case_path.read_bytes()
+    edited = original + b"# loads changed"
+    case_path.write_bytes(edited)
+    before = study_status(study_dir)
+    assert before["status"] == "stale"
+    assert before["stale_reasons"] == ["case_changed"]
+
+    confirmed = confirm_case(study_dir, operator="tester")
+    assert confirmed["status"] == "confirmed"
+    assert confirmed["case_sha256"] == _sha(edited)
+    assert confirmed["confirmed_by"] == "tester"
+
+    after = study_status(study_dir)
+    assert after["status"] == "ok"
+    assert after["stale_reasons"] == []
+    assert after["draft_state"] == "clean"
+    assert after["case"]["initial_sha256"] == _sha(original)
+    assert after["case"]["confirmed_sha256"] == _sha(edited)
+    assert after["case"]["sha256_recorded"] == _sha(edited)
+    assert after["inventory"]["sha256_actual"] == before["inventory"]["sha256_actual"]
+
+
+def test_record_run_success_auto_confirms_case_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    study_dir, _model, result = make_skip_study(tmp_path, monkeypatch)
+    case_path = Path(result["case"])
+    original_sha = _sha_file(case_path)
+    edited = case_path.read_bytes() + b"# loads changed"
+    case_path.write_bytes(edited)
+    edited_sha = _sha(edited)
+    record_run(
+        study_dir,
+        run_id="run_ok",
+        kind="run-case",
+        run_dir=study_dir / "runs" / "run_ok",
+        status="succeeded",
+        case_sha256=edited_sha,
+        model_sha256=result["final_model_sha256"],
+        inventory_sha256=_sha_file(Path(result["inventory"])),
+        metrics={},
+        error=None,
+    )
+    status = study_status(study_dir)
+    assert status["status"] == "ok"
+    assert status["case"]["initial_sha256"] == original_sha
+    assert status["case"]["confirmed_sha256"] == edited_sha
+    assert status["runs"][0]["case_match"] is True
+    assert status["runs"][0]["stale"] is False
+
+
+def test_legacy_study_skeleton_hash_does_not_mark_matching_run_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    study_dir, _model, result = make_skip_study(tmp_path, monkeypatch)
+    case_path = Path(result["case"])
+    old_sha = _sha_file(case_path)
+    edited = case_path.read_bytes() + b"# final case"
+    case_path.write_bytes(edited)
+    final_sha = _sha(edited)
+    data = load_study(study_dir)
+    data["case"]["sha256"] = old_sha
+    data["case"].pop("confirmed_sha256", None)
+    data["runs"] = [
+        {
+            "run_id": "r01",
+            "kind": "run-case",
+            "run_dir": "runs/r01",
+            "status": "succeeded",
+            "case_sha256": final_sha,
+            "model_sha256": result["final_model_sha256"],
+            "inventory_sha256": _sha_file(Path(result["inventory"])),
+            "metrics": {},
+            "error": None,
+        }
+    ]
+    save_study(study_dir, data)
+    status = study_status(study_dir)
+    assert status["status"] == "ok"
+    assert status["stale_reasons"] == []
+    assert status["runs"][0]["stale"] is False
+    assert status["runs"][0]["case_match"] is True

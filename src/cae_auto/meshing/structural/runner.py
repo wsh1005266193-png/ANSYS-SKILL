@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+
+from cae_auto.paths import get_mesh_run_root
 from typing import Any, Mapping
 
 from cae_auto.run_manifest import ManifestValidationError
@@ -78,12 +80,14 @@ def run_structural_mesh(
     spec_path: str | Path,
     *,
     run_id: str,
-    run_root: str | Path = DEFAULT_RUN_ROOT,
+    run_root: str | Path | None = None,
     level: str = "medium",
     timeout_s: int = 900,
     setup_timeout_s: int = 600,
 ) -> dict[str, Any]:
     """Generate one structural mesh level in a fresh ASCII run directory."""
+    if run_root is None:
+        run_root = get_mesh_run_root()
     validate_run_id(run_id)
     validate_level(level)
     spec = load_structural_spec(spec_path)
@@ -423,7 +427,7 @@ def run_structural_study(
     spec_path: str | Path,
     *,
     run_id: str,
-    run_root: str | Path = DEFAULT_RUN_ROOT,
+    run_root: str | Path | None = None,
     levels: tuple[str, ...] = LEVELS,
     timeout_s: int = 900,
     setup_timeout_s: int = 600,
@@ -434,6 +438,8 @@ def run_structural_study(
     -> fine order. The session clears the generated mesh between levels; all
     previews/results share one run directory and one RunManifest.
     """
+    if run_root is None:
+        run_root = get_mesh_run_root()
     validate_run_id(run_id)
     raw_levels = tuple(levels)
     if not raw_levels:

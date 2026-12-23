@@ -47,6 +47,7 @@ from pathlib import Path
 from .mesh_script import MeshOptions, render_mesh_block
 from .runtime import SolverLease, workbench_executable
 from .workbench_batch import WorkbenchBatchResult, render_unit_sync_script
+from .run_staging import write_runner_scripts
 
 
 def _is_finite_number(value: object) -> bool:
@@ -1496,6 +1497,7 @@ def run_thermal_structural_coupled(
     version: str = "252",
     finalize_update: bool = True,
     diagnostic_only: bool = False,
+    input_prepared: bool = False,
 ) -> WorkbenchBatchResult:
     """Run one real two-system Steady-State Thermal -> Static Structural job.
 
@@ -1509,29 +1511,35 @@ def run_thermal_structural_coupled(
     run_dir = Path(round_dir).resolve()
     if not str(run_dir).isascii():
         raise ValueError(f"run_dir 必须为 ASCII 路径: {run_dir}")
-    if run_dir.exists():
+    if not input_prepared and run_dir.exists():
         raise FileExistsError(f"round_dir 已存在，拒绝覆盖旧证据: {run_dir}")
     geometry = Path(geometry_file).resolve()
     if not geometry.is_file():
         raise FileNotFoundError(f"geometry_file 不存在: {geometry}")
+    if input_prepared:
+        input_dir = run_dir / "input"
+        if not run_dir.is_dir() or not input_dir.is_dir():
+            raise FileNotFoundError(
+                f"input_prepared=True 需要预先存在的 run_dir/input: {run_dir}"
+            )
+        staged_geometry = geometry
+    else:
+        pass
     setup_script = render_thermal_structural_setup(
         config, diagnostic_only=diagnostic_only, mesh_options=mesh_options
     )
     readback_script = render_thermal_structural_readback() if finalize_update else None
-    run_dir.mkdir(parents=True)
-    input_dir = run_dir / "input"
-    input_dir.mkdir()
-    staged_name = geometry.name if geometry.name.isascii() else f"model{geometry.suffix.lower()}"
-    staged_geometry = input_dir / staged_name
-    shutil.copy2(geometry, staged_geometry)
+    if not input_prepared:
+        run_dir.mkdir(parents=True)
+        input_dir = run_dir / "input"
+        input_dir.mkdir()
+        staged_name = geometry.name if geometry.name.isascii() else f"model{geometry.suffix.lower()}"
+        staged_geometry = input_dir / staged_name
+        shutil.copy2(geometry, staged_geometry)
 
     def _substitute(text: str) -> str:
         return text.replace("@ROUND_DIR@", str(run_dir).replace("\\", "\\\\"))
 
-    (run_dir / "unit_sync.py").write_text(render_unit_sync_script(run_dir), encoding="ascii", newline="\n")
-    (run_dir / "mech_setup.py").write_text(_substitute(setup_script), encoding="ascii", newline="\n")
-    if readback_script is not None:
-        (run_dir / "mech_readback.py").write_text(_substitute(readback_script), encoding="ascii", newline="\n")
     journal = render_thermal_structural_journal(
         run_dir,
         geometry_file=staged_geometry,
@@ -1539,7 +1547,12 @@ def run_thermal_structural_coupled(
         setup_timeout_s=setup_timeout_s,
         finalize_update=finalize_update,
     )
-    (run_dir / "journal.wbjn").write_text(journal, encoding="ascii", newline="\n")
+    write_runner_scripts(
+        run_dir,
+        setup_text=_substitute(setup_script),
+        readback_text=_substitute(readback_script) if readback_script is not None else None,
+        journal_text=journal,
+    )
     stdout_path = run_dir / "workbench_stdout.log"
     stderr_path = run_dir / "workbench_stderr.log"
     exe = workbench_executable(version)
@@ -1547,10 +1560,13 @@ def run_thermal_structural_coupled(
     timed_out = False
     deadline = started + float(timeout_s)
     lease_budget = float(timeout_s) if lease_timeout_s is None else float(lease_timeout_s)
+    lease_started = time.monotonic()
     with SolverLease(
         f"cae_auto:{run_dir.name}",
         timeout_s=max(0.0, min(lease_budget, deadline - time.monotonic())),
     ):
+        lease_acquired = time.monotonic()
+        lease_wait_s = round(lease_acquired - lease_started, 3)
         remaining = deadline - time.monotonic()
         if remaining <= 0.0:
             raise TimeoutError("timeout budget exhausted while waiting for solver lease")
@@ -1584,6 +1600,7 @@ def run_thermal_structural_coupled(
                         ) from exc
     log_path = run_dir / "journal_log.txt"
     journal_log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    solver_exec_s = round(time.monotonic() - lease_acquired, 3)
     return WorkbenchBatchResult(
         returncode=returncode,
         timed_out=timed_out,
@@ -1594,4 +1611,6 @@ def run_thermal_structural_coupled(
         journal_log=journal_log,
         stdout_path=str(stdout_path),
         stderr_path=str(stderr_path),
+        lease_wait_s=lease_wait_s,
+        solver_exec_s=solver_exec_s,
     )

@@ -252,7 +252,7 @@ def test_runner_shares_lock_wait_in_total_budget(tmp_path: Path, monkeypatch: py
     geom.write_text("dummy", encoding="ascii")
     leases = _install_fake_lease(monkeypatch)
     monkeypatch.setattr(workbench_batch, "workbench_executable", lambda version="252": tmp_path / "RunWB2.exe")
-    monkeypatch.setattr(workbench_batch, "time", types.SimpleNamespace(monotonic=_Clock([100.0, 100.0, 111.0])))
+    monkeypatch.setattr(workbench_batch, "time", types.SimpleNamespace(monotonic=_Clock([100.0, 100.0, 100.0, 111.0, 111.0])))
 
     popen_calls: list = []
 
@@ -285,7 +285,7 @@ def test_runner_process_wait_uses_remaining_budget_and_taskkill(
     leases = _install_fake_lease(monkeypatch)
     monkeypatch.setattr(workbench_batch, "workbench_executable", lambda version="252": tmp_path / "RunWB2.exe")
     monkeypatch.setattr(
-        workbench_batch, "time", types.SimpleNamespace(monotonic=_Clock([200.0, 200.0, 202.0, 202.5]))
+        workbench_batch, "time", types.SimpleNamespace(monotonic=_Clock([200.0, 200.0, 200.0, 200.0, 202.0, 202.5, 202.5]))
     )
 
     waits: list[float | None] = []
@@ -347,7 +347,7 @@ def test_runner_kills_process_when_taskkill_wait_times_out(
     _install_fake_lease(monkeypatch)
     monkeypatch.setattr(workbench_batch, "workbench_executable", lambda version="252": tmp_path / "RunWB2.exe")
     monkeypatch.setattr(
-        workbench_batch, "time", types.SimpleNamespace(monotonic=_Clock([300.0, 300.0, 301.0, 302.0]))
+        workbench_batch, "time", types.SimpleNamespace(monotonic=_Clock([300.0, 300.0, 300.0, 300.0, 301.0, 302.0, 302.0]))
     )
     waits: list[float | None] = []
 
@@ -392,7 +392,7 @@ def test_runner_raises_if_process_survives_kill(tmp_path: Path, monkeypatch: pyt
     geom.write_text("dummy", encoding="ascii")
     leases = _install_fake_lease(monkeypatch)
     monkeypatch.setattr(workbench_batch, "workbench_executable", lambda version="252": tmp_path / "RunWB2.exe")
-    monkeypatch.setattr(workbench_batch, "time", types.SimpleNamespace(monotonic=_Clock([400.0, 400.0, 401.0])))
+    monkeypatch.setattr(workbench_batch, "time", types.SimpleNamespace(monotonic=_Clock([400.0, 400.0, 400.0, 400.0, 401.0])))
     waits: list[float | None] = []
 
     class FakeProc:

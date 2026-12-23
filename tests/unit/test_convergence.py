@@ -726,3 +726,63 @@ def test_gci_decision_mode_pass_warn_and_unknown(
     assert result3["gci"]["summary"]["grade"] == "unknown"
     assert result3["converged"] is True
     assert result3["status"] == "succeeded"
+
+
+def test_convergence_rejects_existing_run_dir_without_overwriting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={1: {"v": 100.0}, 2: {"v": 100.0}},
+    )
+    run_root = tmp_path / "runs"
+    first = run_mesh_convergence(
+        case_path, run_id="convDup", run_root=run_root, sizes=[2.5, 2.0]
+    )
+    assert first["status"] == "succeeded"
+    artifacts = [
+        Path(first["result_path"]),
+        Path(first["report_path"]),
+        Path(first["run_dir"]) / "level_cases" / "level_1.yaml",
+    ]
+    before = {path: path.read_bytes() for path in artifacts}
+
+    calls = _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={1: {"v": 100.0}, 2: {"v": 100.0}},
+    )
+    with pytest.raises(FileExistsError, match="拒绝覆盖"):
+        run_mesh_convergence(
+            case_path, run_id="convDup", run_root=run_root, sizes=[5.0, 2.0]
+        )
+    assert calls == []
+    for path, expected in before.items():
+        assert path.read_bytes() == expected
+
+
+def test_partial_level_failure_never_reports_converged_true(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={1: {"v": 100.0}, 2: {"v": 100.0}},
+        failed_status={3},
+    )
+    result = run_mesh_convergence(
+        case_path,
+        run_id="convPart",
+        run_root=tmp_path / "runs",
+        sizes=[3.0, 2.0, 1.5],
+    )
+    assert result["status"] == "failed"
+    assert result["completion"] == "partial"
+    assert result["converged"] is None
+    assert result["finest_pair"] is None
+    assert result["finest_pair_max_relative_change"] is None
+    assert result["completed_levels"] == [1, 2]
+    assert any(item["between"] == "L1-L2" for item in result["partial_comparisons"])
+    report = Path(result["report_path"]).read_text(encoding="utf-8")
+    assert "未完成" in report
+    assert "converged: None" in report

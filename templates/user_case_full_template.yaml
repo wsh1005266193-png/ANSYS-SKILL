@@ -207,6 +207,7 @@ mesh:
   # method: sweep                    # optional: automatic | sweep | hex_dominant | multi_zone | tetra_patch_conforming | tetra_patch_independent
   # methods: [{target: body, body_indices: [0], method: multi_zone}]
   # gate_mode: strict                # strict (default) | balanced (native L1/L3 fractions)
+  # auto_retry: false               # explicit-only opt-in; current version reports attempted=false
   # use_adaptive_sizing: false       # opt-in experiment
   # mesh_optimization: false         # opt-in experiment (with target_quality: 0.30)
   # quality_gates:                   # evaluated/enforced ONLY when written (explicit only);

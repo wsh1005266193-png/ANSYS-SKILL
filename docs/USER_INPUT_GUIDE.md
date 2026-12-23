@@ -1,4 +1,4 @@
-# 用户输入与统一流水线交接说明（v1.0.1）
+# 用户输入与统一流水线交接说明（v1.3.0）
 
 ## 当前可以一键运行的范围
 
@@ -25,7 +25,7 @@
 **v0.6.1 输入/结果校验**：
 
 - `observed_inventory.json` 必须包含与当前模型文件一致的 `model_sha256`；缺失时 `plan`/`run-case` 默认拒绝，可显式加 `--allow-unverified-inventory`（计入 unverified 假设）；哈希不匹配始终拒绝并需重新 `inventory`。
-- `run-case` 只有在 `readback_status=="OK"`、所有阶段/指标为 `Solved`、数值指标有限且（按单位换算后）非空时才返回 `succeeded`；否则返回 `failed` 并在 `error` 中说明。指标解析支持 mm/m、Pa/kPa/MPa、N/kN、C/K 等单位换算。
+- `run-case` 只有在 `readback_status=="OK"`、所有阶段/指标为 `Solved`、数值指标有限且（按单位换算后）非空时才返回 `succeeded`；否则返回 `failed` 并在 `error` 中说明。指标解析支持 mm/m/cm/um/in、Pa/kPa/MPa/GPa、MN/mN/kN/uN/N（大小写敏感；歧义小写 `mn` 拒绝）、C/°C/degC/K、Hz/kHz、`[m m m]`(=m^3)/`mmmmmm`(=mm^3) 等精确换算；`[mm]` 等显式未知单位拒绝。
 - 所有求解模板在 `GenerateMesh` 后会回读实际 `ElementSize` 与 `UseAdaptiveSizing=False`；不匹配/读取失败会让 setup 失败。`results.json` 的 `mesh_element_size_mm` 是实际回读值（请求值见 `mesh_element_size_requested_mm`）。
 - `config/defaults.yaml` 是已实现默认值的参考表（不被 pipeline 加载）；实际默认值以结果 assumptions 为准。
 
@@ -33,6 +33,7 @@
 
 - 所有 Mechanical 批处理运行（`workbench_batch` 及 SRS/热-结构链 journal）在发送 setup 脚本前把 `ExtAPI.DataModel.Project.UnitSystem` 同步为 **StandardNMM（mm, kg, N, s, mV, mA）**；回读写入 `unit_system.txt`（`requested=StandardNMM` / `before=` / `after=StandardNMM`），失败 fail-closed。
 - 结果 JSON 中的原始字符串按当前单位制回读（如 `2 [mm]`、`32.1 [MPa]`、`1000 [N]`）；`pipeline_result.json` / `metrics` 仍按单位感知换算为 SI（m/Pa/N）。
+- v1.3.0 起结果读取与回读比对共用 `quantity.py` 精确大小写敏感单位表（`MN`=1e6 N、`mN`=1e-3 N，不接受大小写混用 `mn`）；初始 `results.json` 与 `results_after_update.json` 共有指标默认按相对容差 1e-4 比对，超差默认判失败，显式 `--allow-readback-mismatch` 才降级为警告并保留双原值。
 
 ## 材质牌号库（v0.11.0）
 
@@ -78,7 +79,7 @@ v0.9.1 把流程改成「**门 1（模型级，`start-case`）→ 边界条件�
 - `explicit` 不给 `global_size_mm` 时用 `--element-size-mm`（默认 2.0）；两处都给且不一致抛 `ValueError`。`quality_gates` 只有显式写出时才评估并强制（不写只记录指标）；默认阈值取 `config/mesh_defaults.yaml` 的 `structural` 段（0.30 / 0.70 / 0.85 / 5.0 / 10.0 / true）。门槛不过 `run-case` 判 `failed`（error 含「网格质量门槛未通过」）；门槛合并/评估异常由 `_apply_mesh_extras` 返回 error（「网格质量门槛校验/评估失败…」），同样判 `failed` 并写 manifest。三条链式路由（SRS / 热-结构 / 热-静力链）同样应用 explicit 网格并校验落盘脚本含网格控制标记。
 - `explicit` 成功时 `metrics` 含 `mesh_nodes`、`mesh_elements`、`mesh_min_element_quality`、`mesh_avg_element_quality`、`mesh_max_skewness`、`mesh_max_aspect_ratio`、`mesh_max_jacobian_ratio`；网格附加结果在运行目录 `mesh_extra.json`（进 manifest 证据清单）。15 个求解模板的网格段统一由 `ansys/mesh_script.py` 生成。
 - 用户选项：A 原生默认→`decision: default`；B 指定全局尺寸→`explicit` + `global_size_mm`；C 精细→`explicit` + `refinements` + `quality_gates`（可先 `mesh-structural` 预览，独立 spec、不消费 case.yaml）；D 收敛研究→`decision: convergence` 后运行 `mesh-convergence <case.yaml> --run-id <id> [--inventory PATH] [--sizes 2.8,2.0,1.43] [--levels 3] [--factor 1.4] [--tolerance 0.05] [--element-size-mm 2.0]`。
-- `mesh-convergence`：要求 case 的 `mesh.decision == convergence`；inventory 定位 `--inventory` 优先，缺省先查 case 同目录，若 case 位于 `<study>/03_case` 且 `<study>/study.json` 存在则自动用 `<study>/02_inventory/observed_inventory.json`，否则退出码 2；`--sizes` 必须 2..5 档且严格递减（否则退出码 2），`levels_requested` 记录实际档数；逐档写 `level_cases/level_<i>.yaml`（`mesh` 改为 `{decision: explicit, global_size_mm: <该档>}`、相对 model.file 改绝对路径）、逐档 `run_case`（run_id 加 `_L<i>` 后缀）；最细相邻两档最大相对变化 ≤ tolerance 才 `converged=true`，否则 false；无法判定（成功档不足两档或缺公共数值指标）为 null 且整体 `status: failed`；产物 `<run-root>/<case_id>/<run-id>/convergence_result.json` 与 `convergence_report.md`；退出码 0 成功 / 1 失败（含无法判定）/ 2 拒绝。**只对比网格变化下指标是否稳定，不构成物理验收。** 不接 `--study`，不写 `study.json`。
+- `mesh-convergence`：要求 case 的 `mesh.decision == convergence`；inventory 定位 `--inventory` 优先，缺省先查 case 同目录，若 case 位于 `<study>/03_case` 且 `<study>/study.json` 存在则自动用 `<study>/02_inventory/observed_inventory.json`，否则退出码 2；`--sizes` 必须 2..5 档且严格递减（否则退出码 2），`levels_requested` 记录实际档数；逐档写 `level_cases/level_<i>.yaml`（`mesh` 改为 `{decision: explicit, global_size_mm: <该档>}`、相对 model.file 改绝对路径）、逐档 `run_case`（run_id 加 `_L<i>` 后缀）；最细相邻两档最大相对变化 ≤ tolerance 才 `converged=true`，否则 false；无法判定（成功档不足两档或缺公共数值指标）为 null 且整体 `status: failed`；产物 `<run-root>/<case_id>/<run-id>/convergence_result.json` 与 `convergence_report.md`；退出码 0 成功 / 1 失败（含无法判定）/ 2 拒绝。**只对比网格变化下指标是否稳定，不构成物理验收。** v1.3.0 起可用 `--study DIR` 登记 `study.json`（`convergence_studies` + `mesh-convergence-level` runs），`--reuse-from PREV --allow-reuse` 显式安全复用；默认 `--criterion legacy`（`decision_mode=legacy`，`legacy_converged` 与 `gci_converged/gci_grade` 分开），`--p-theory` 可指定理论阶。`auto_retry: true` 仅 explicit 可声明，当前如实报告 `not_attempted`。
 
 **study 状态与运行登记**
 
@@ -156,3 +157,13 @@ $py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 READM
 | `templates/mesh_structural_template.yaml`、`templates/mesh_thermal_solid_template.yaml` | `mesh-structural` / `mesh-thermal` | 独立网格 spec（非 CaseSpec） |
 
 - 新增模板的 `selection_rules` 为占位别名（`REPLACE_WITH_REAL_BODY_NAME` / face ID 1、2），需先 `plan` 预检并 `inventory` 后替换为真实 body/face ID；模板只启用本路由/链允许的字段，其余互斥块保持注释。
+
+## v1.3.0 新增命令与口径（2026-12-23）
+
+- `plan`：四态 `next_action` + 退出码（fix_input 2 / confirm_required 3 / run_convergence 0 / run_once 0）；`--allow-model-default-material` 用于热静力默认材料确认；`study-confirm-case <study>` 仅改载荷/网格时确认 case 基线。
+- `run-case`：`--readback-rel-tol`、`--allow-readback-mismatch`；`verification` 记录 readback_consistency/linearity_4x/modal_coverage/auto_retry；`--study` 用快照哈希登记。
+- `review-run <run_dir>`、`record-adoption <run_dir> --decision ... --reason ... [--scope ... --operator ...]`：生成四栏 `review_summary.json/.md` 与 `adoption.json`，不改原结果/证据。
+- `locate-stress-peak <run_dir>`：离线定位静力峰值节点/坐标、匹配 inventory 圆柱面并给建议 `refinements` YAML（无 RST 标 unavailable + results fallback）。
+- `doctor`：离线环境/路径/ANSYS 自检（JSON 或 Markdown）；无 ANSYS 时只标 unverified，不失败。
+- `scripts/precheck_gate.py`（离线门）、`scripts/release_check.py --workspace ...`（真机门，无 ANSYS 退出 2）、`scripts/build_review_bundle.py`（全引用清单+SHA256SUMS+source_revision）。
+- 路径：`CAE_AUTO_RUN_ROOT` / `CAE_AUTO_STUDY_ROOT` / `CAE_AUTO_MESH_RUN_ROOT` / `CAE_AUTO_LOCK_FILE`（旧 G: fallback）；旧评审包 `portability.patch` 不适用于 v1.2.0+。

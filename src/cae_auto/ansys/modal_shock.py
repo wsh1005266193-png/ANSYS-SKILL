@@ -35,6 +35,7 @@ from .mechanical_static import SingleMaterialOverride
 from .mesh_script import MeshOptions, render_mesh_block
 from .runtime import SolverLease, workbench_executable
 from .workbench_batch import WorkbenchBatchResult, render_unit_sync_script
+from .run_staging import write_runner_scripts
 
 
 ALLOWED_OUTPUTS = (OUTPUT_DIRECTIONAL_DEFORMATION, OUTPUT_EQUIVALENT_STRESS)
@@ -1529,6 +1530,7 @@ def run_modal_shock_linked(
     setup_timeout_s: int = 1200,
     lease_timeout_s: float | None = None,
     version: str = "252",
+    input_prepared: bool = False,
 ) -> WorkbenchBatchResult:
     """Run linked Modal -> Response Spectrum under the shared ``SolverLease``.
 
@@ -1540,38 +1542,40 @@ def run_modal_shock_linked(
     run_dir = Path(round_dir).resolve()
     if not str(run_dir).isascii():
         raise ValueError(f"run_dir 必须为 ASCII 路径: {run_dir}")
-    if run_dir.exists():
+    if not input_prepared and run_dir.exists():
         raise FileExistsError(f"round_dir 已存在，拒绝覆盖旧证据: {run_dir}")
     geometry = Path(geometry_file).resolve()
     if not geometry.is_file():
         raise FileNotFoundError(f"geometry_file 不存在: {geometry}")
-    run_dir.mkdir(parents=True)
-    input_dir = run_dir / "input"
-    input_dir.mkdir()
-    staged_name = geometry.name if geometry.name.isascii() else f"model{geometry.suffix.lower()}"
-    staged_geometry = input_dir / staged_name
-    shutil.copy2(geometry, staged_geometry)
+    if input_prepared:
+        input_dir = run_dir / "input"
+        if not run_dir.is_dir() or not input_dir.is_dir():
+            raise FileNotFoundError(
+                f"input_prepared=True 需要预先存在的 run_dir/input: {run_dir}"
+            )
+        staged_geometry = geometry
+    else:
+        pass
+    if not input_prepared:
+        run_dir.mkdir(parents=True)
+        input_dir = run_dir / "input"
+        input_dir.mkdir()
+        staged_name = geometry.name if geometry.name.isascii() else f"model{geometry.suffix.lower()}"
+        staged_geometry = input_dir / staged_name
+        shutil.copy2(geometry, staged_geometry)
 
     def substitute(text: str) -> str:
         return text.replace("@ROUND_DIR@", str(run_dir).replace("\\", "\\\\"))
 
-    (run_dir / "unit_sync.py").write_text(render_unit_sync_script(run_dir), encoding="ascii", newline="\n")
-    (run_dir / "mech_setup.py").write_text(
-        substitute(render_modal_shock_setup(config, mesh_options=mesh_options)),
-        encoding="ascii",
-        newline="\n",
-    )
-    (run_dir / "mech_readback.py").write_text(
-        substitute(render_modal_shock_readback()), encoding="ascii", newline="\n"
-    )
-    (run_dir / "journal.wbjn").write_text(
-        render_modal_shock_journal(
+    write_runner_scripts(
+        run_dir,
+        setup_text=substitute(render_modal_shock_setup(config, mesh_options=mesh_options)),
+        readback_text=substitute(render_modal_shock_readback()),
+        journal_text=render_modal_shock_journal(
             run_dir,
             geometry_file=staged_geometry,
             setup_timeout_s=setup_timeout_s,
         ),
-        encoding="ascii",
-        newline="\n",
     )
     stdout_path = run_dir / "workbench_stdout.log"
     stderr_path = run_dir / "workbench_stderr.log"
@@ -1580,10 +1584,13 @@ def run_modal_shock_linked(
     timed_out = False
     deadline = started + float(timeout_s)
     lease_budget = float(timeout_s) if lease_timeout_s is None else float(lease_timeout_s)
+    lease_started = time.monotonic()
     with SolverLease(
         f"cae_auto:{run_dir.name}",
         timeout_s=max(0.0, min(lease_budget, deadline - time.monotonic())),
     ):
+        lease_acquired = time.monotonic()
+        lease_wait_s = round(lease_acquired - lease_started, 3)
         remaining = deadline - time.monotonic()
         if remaining <= 0.0:
             raise TimeoutError("timeout budget exhausted while waiting for solver lease")
@@ -1617,6 +1624,7 @@ def run_modal_shock_linked(
                         ) from exc
     log_path = run_dir / "journal_log.txt"
     journal_log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    solver_exec_s = round(time.monotonic() - lease_acquired, 3)
     return WorkbenchBatchResult(
         returncode=returncode,
         timed_out=timed_out,
@@ -1627,4 +1635,6 @@ def run_modal_shock_linked(
         journal_log=journal_log,
         stdout_path=str(stdout_path),
         stderr_path=str(stderr_path),
+        lease_wait_s=lease_wait_s,
+        solver_exec_s=solver_exec_s,
     )

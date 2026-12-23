@@ -7,6 +7,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +51,12 @@ from cae_auto.ansys import (
 )
 from cae_auto.contract import load_case_file
 from cae_auto.contract.models import CaseSpec
+from cae_auto.quantity import (
+    QUANTITY_RE as _QUANTITY_RE,
+    UNIT_FACTORS as _UNIT_FACTORS,
+    UNIT_FACTORS_SAFE_LOWER as _UNIT_FACTORS_SAFE_LOWER,
+    parse_quantity as _parse_quantity,
+)
 from cae_auto.planning import (
     ROUTE_PRESTRESSED_MODAL,
     ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION,
@@ -81,8 +88,13 @@ from cae_auto.run_manifest import (
     verify_evidence_hashes,
     write_manifest_atomic,
 )
+from cae_auto.paths import get_run_root
+from cae_auto.staging import StagingError, stage_run_inputs
+from cae_auto.verification import compare_initial_and_readback
 
-DEFAULT_RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases")
+# Legacy import-time alias for callers/tests; runtime defaults resolve
+# get_run_root() at call time so CAE_AUTO_RUN_ROOT can relocate runs.
+DEFAULT_RUN_ROOT = get_run_root()
 _RUN_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,47}\Z")
 
 
@@ -108,6 +120,15 @@ def _validate_element_size_mm(value: Any) -> float:
 
 
 _MESH_DECISION_OPTIONS = ("default", "explicit", "convergence")
+_REQUIRED_DELIVERY_FILES = (
+    "journal.wbjn",
+    "unit_sync.py",
+    "unit_system.txt",
+    "mech_setup.py",
+    "DONE",
+    "results.json",
+    "results_after_update.json",
+)
 
 
 def _mesh_settings_summary(spec: Any) -> dict[str, Any]:
@@ -234,6 +255,7 @@ def _resolve_mesh_options(case: CaseSpec, *, element_size_mm: float) -> tuple[An
             mesh_optimization=bool(getattr(spec, "mesh_optimization", None) or False),
             target_quality=getattr(spec, "target_quality", None),
             custom_warning_thresholds=thresholds,
+            auto_retry=bool(getattr(spec, "auto_retry", False)),
         ),
         effective_size,
     )
@@ -414,6 +436,7 @@ def preview_case(
     *,
     inventory_path: str | Path | None = None,
     allow_unverified_inventory: bool = False,
+    allow_model_default_material: bool = False,
     element_size_mm: float = 2.0,
 ) -> dict[str, Any]:
     """Offline intake plan: list requested analyses, selectors and current blockers."""
@@ -423,6 +446,7 @@ def preview_case(
     inv_path = Path(inventory_path) if inventory_path else bundle.source_path.parent / "observed_inventory.json"
     families: list[str] = []
     blockers: list[str] = []
+    required_confirmations: list[str] = []
     workflow_dict: dict[str, Any] | None = None
     workflow_error: str | None = None
     workflow_route: str | None = None
@@ -557,17 +581,101 @@ def preview_case(
         else:
             bolt_resolution_info = bolt_resolved.to_dict() if bolt_resolved is not None else None
     mesh_gate_info = mesh_gate(case)
+    ask_message = (
+        "mesh.decision=ask 待用户决策；请先询问用户网格方案（default / explicit / convergence）后修改 case.mesh"
+    )
     if mesh_gate_info["pending"]:
-        blockers.append(
-            "mesh.decision=ask 待用户决策；请先询问用户网格方案（default / explicit / convergence）后修改 case.mesh"
-        )
+        blockers.append(ask_message)
+        required_confirmations.append("mesh_decision")
+    mesh_decision = mesh_gate_info.get("decision", "default")
+    if mesh_decision not in ("ask", "convergence"):
+        try:
+            _resolve_mesh_options(case, element_size_mm=element_size_mm)
+        except ValueError as exc:
+            blockers.append(f"mesh: {exc}")
     if isinstance(inventory_data, dict):
         try:
             _validate_case_mesh_refinements(case, inventory_data)
         except ValueError as exc:
             blockers.append(str(exc))
-    one_shot = bool(
+    if (
         route_error is None
+        and workflow_error is None
+        and case.workflow is None
+        and bundle.model_path.is_file()
+        and inv_path.is_file()
+        and inventory_data is not None
+        and not missing_rules
+        and not blockers
+    ):
+        mesh_options_for_check = None
+        if mesh_decision in ("default", "explicit"):
+            try:
+                mesh_options_for_check, _ = _resolve_mesh_options(
+                    case, element_size_mm=element_size_mm
+                )
+            except ValueError as exc:
+                blockers.append(f"mesh: {exc}")
+        if not blockers:
+            try:
+                _prepare_route(
+                    case,
+                    inventory_data,
+                    element_size_mm=element_size_mm,
+                    allow_model_default_material=allow_model_default_material,
+                    mesh_options=mesh_options_for_check,
+                )
+            except Exception as exc:
+                detail = str(exc)
+                if "allow_model_default_material" in detail and not allow_model_default_material:
+                    try:
+                        _prepare_route(
+                            case,
+                            inventory_data,
+                            element_size_mm=element_size_mm,
+                            allow_model_default_material=True,
+                            mesh_options=mesh_options_for_check,
+                        )
+                    except Exception as exc2:
+                        blockers.append(f"resolver: {exc2}")
+                    else:
+                        required_confirmations.append("allow_model_default_material")
+                elif "allow_non_cylindrical_faces" in detail:
+                    required_confirmations.append("allow_non_cylindrical_faces")
+                else:
+                    blockers.append(f"resolver: {detail}")
+    hard_blockers = [item for item in blockers if item != ask_message]
+    if route_error is not None or missing_rules or hard_blockers:
+        next_action = "fix_input"
+    elif mesh_gate_info["pending"] or required_confirmations:
+        next_action = "confirm_required"
+    elif mesh_decision == "convergence":
+        next_action = "run_convergence"
+    else:
+        next_action = "run_once"
+    next_action_labels = {
+        "fix_input": "需修改输入",
+        "confirm_required": "待确认",
+        "run_convergence": "做收敛研究",
+        "run_once": "可单次运行",
+    }
+    if next_action == "run_convergence":
+        recommended_command = (
+            f"cae-auto mesh-convergence {case_path} --run-id <run_id>"
+        )
+    elif "allow_model_default_material" in required_confirmations:
+        recommended_command = (
+            f"cae-auto run-case {case_path} --run-id <run_id> --allow-model-default-material"
+        )
+    elif next_action == "confirm_required":
+        recommended_command = None
+    elif next_action == "run_once":
+        recommended_command = f"cae-auto run-case {case_path} --run-id <run_id>"
+    else:
+        recommended_command = None
+    one_shot = bool(
+        next_action == "run_once"
+        and route_error is None
         and single_route is not None
         and not case.requested_metrics
         and not missing_rules
@@ -575,6 +683,35 @@ def preview_case(
         and bundle.model_path.is_file()
         and inv_path.is_file()
     )
+    issues = [
+        {"code": "blocker", "severity": "blocker", "message": item}
+        for item in blockers
+    ] + [
+        {
+            "code": "confirmation",
+            "severity": "confirmation",
+            "message": f"需要用户确认: {item}",
+        }
+        for item in required_confirmations
+    ]
+    modal_plan_info: dict[str, Any] | None = None
+    if case.random_vibration is not None:
+        try:
+            from cae_auto.planning.modal_plan import resolve_rv_modal_plan
+
+            modal_plan = resolve_rv_modal_plan(case.random_vibration)
+            modal_plan_info = modal_plan.to_dict()
+            if modal_plan.source == "legacy_default":
+                issues.append(
+                    {
+                        "code": "modal_coverage_hint",
+                        "severity": "warning",
+                        "message": "random_vibration 未配置 maximum_modes/target_frequency_hz，"
+                        "将沿用 6 阶；若 PSD 上限较高，求解后需复核模态覆盖",
+                    }
+                )
+        except Exception as exc:
+            issues.append({"code": "modal_plan", "severity": "warning", "message": str(exc)})
     return {
         "case_id": case.case_id,
         "model_path": str(bundle.model_path),
@@ -587,11 +724,18 @@ def preview_case(
         "missing_selection_rules": missing_rules,
         "single_route": single_route,
         "one_shot_supported": one_shot,
+        "next_action": next_action,
+        "next_action_label_zh": next_action_labels[next_action],
+        "required_confirmations": required_confirmations,
+        "recommended_command": recommended_command,
+        "issues": issues,
+        "preflight_version": "1.0",
         "route_error": route_error,
         "blockers": blockers,
         "workflow_plan": workflow_dict,
         "bolt_resolution": bolt_resolution_info,
         "mesh_gate": mesh_gate_info,
+        "modal_plan": modal_plan_info,
     }
 
 
@@ -609,6 +753,11 @@ class PipelineOutcome:
     metrics: dict[str, Any] = field(default_factory=dict)
     assumptions: tuple[str, ...] = ()
     error: str | None = None
+    warnings: tuple[str, ...] = ()
+    input_hashes: dict[str, str | None] = field(default_factory=dict)
+    mesh_decision: str | None = None
+    timing: dict[str, Any] = field(default_factory=dict)
+    verification: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -810,96 +959,6 @@ def _resolve_static_route_for_case(
 
 # Mechanical Quantity strings look like "1.2E-02 [mm]" or "95.0 [Pa]"; bare
 # numbers are accepted as already being in the target SI unit family.
-_QUANTITY_RE = re.compile(
-    r"^\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?)\s*"
-    r"(?:\[\s*([^\]]+?)\s*\])?\s*$"
-)
-_UNIT_FACTORS: dict[str, dict[str, tuple[float, float]]] = {
-    "length_m": {
-        "m": (1.0, 0.0),
-        "mm": (1e-3, 0.0),
-        "cm": (1e-2, 0.0),
-        "um": (1e-6, 0.0),
-        "µm": (1e-6, 0.0),
-        "μm": (1e-6, 0.0),
-        "in": (0.0254, 0.0),
-    },
-    "stress_pa": {
-        "pa": (1.0, 0.0),
-        "kpa": (1e3, 0.0),
-        "mpa": (1e6, 0.0),
-        "gpa": (1e9, 0.0),
-        "n/m^2": (1.0, 0.0),
-        "n/mm^2": (1e6, 0.0),
-        "nmm^-2": (1e6, 0.0),
-    },
-    "force_n": {
-        "n": (1.0, 0.0),
-        "kn": (1e3, 0.0),
-        "mn": (1e-3, 0.0),
-    },
-    "temperature_c": {
-        "c": (1.0, 0.0),
-        "°c": (1.0, 0.0),
-        "degc": (1.0, 0.0),
-        "k": (1.0, -273.15),
-    },
-    "frequency_hz": {
-        "hz": (1.0, 0.0),
-        "khz": (1e3, 0.0),
-    },
-    "volume_m3": {
-        "mmm": (1.0, 0.0),
-        "m^3": (1.0, 0.0),
-        "mm^3": (1e-9, 0.0),
-        "mm3": (1e-9, 0.0),
-        "cm^3": (1e-6, 0.0),
-        "cm3": (1e-6, 0.0),
-    },
-    "mass_kg": {
-        "kg": (1.0, 0.0),
-        "g": (1e-3, 0.0),
-        "mg": (1e-6, 0.0),
-    },
-    "percent": {
-        "%": (1.0, 0.0),
-        "percent": (1.0, 0.0),
-    },
-}
-
-
-def _parse_quantity(value: Any, unit_family: str) -> float | None:
-    """Parse a Mechanical quantity string and convert it to the target SI unit.
-
-    Returns None for missing values, non-finite numbers, malformed text or an
-    unknown unit. Silent unit mismatches (e.g. treating [mm] as [m]) are
-    forbidden: unitless strings are kept as already being in the target unit,
-    but any explicit unit outside the known table is rejected.
-    """
-
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-        return number if math.isfinite(number) else None
-    match = _QUANTITY_RE.match(str(value))
-    if not match:
-        return None
-    number = float(match.group(1))
-    if not math.isfinite(number):
-        return None
-    unit = match.group(2)
-    if unit is None:
-        return number
-    unit_key = unit.strip().lower().replace(" ", "")
-    spec = _UNIT_FACTORS.get(unit_family, {}).get(unit_key)
-    if spec is None:
-        return None
-    factor, offset = spec
-    result = number * factor + offset
-    return result if math.isfinite(result) else None
-
-
 _INVENTORY_HASH_MISSING_MSG = (
     "inventory 缺少 model_sha256（旧版盘点）；无法核对盘点与当前模型是否同一文件，"
     "请对当前模型重新运行 inventory；如确需使用未验证盘点，"
@@ -1610,12 +1669,14 @@ def run_case(
     *,
     run_id: str,
     inventory_path: str | Path | None = None,
-    run_root: str | Path = DEFAULT_RUN_ROOT,
+    run_root: str | Path | None = None,
     element_size_mm: float = 2.0,
     allow_model_default_material: bool = False,
     allow_unverified_inventory: bool = False,
     timeout_s: int = 1800,
     setup_timeout_s: int = 600,
+    readback_rel_tol: float = 1e-4,
+    allow_readback_mismatch: bool = False,
 ) -> PipelineOutcome:
     """Run one supported case through the unified route and write a RunManifest.
 
@@ -1625,8 +1686,18 @@ def run_case(
     """
     if not _RUN_ID.match(run_id):
         raise ValueError("run_id 必须匹配 [A-Za-z0-9][A-Za-z0-9_.-]{0,47}")
+    if run_root is None:
+        run_root = get_run_root()
     timeout_s = _validate_positive_int(timeout_s, "timeout_s")
     setup_timeout_s = _validate_positive_int(setup_timeout_s, "setup_timeout_s")
+    if (
+        isinstance(readback_rel_tol, bool)
+        or not isinstance(readback_rel_tol, (int, float))
+        or not math.isfinite(float(readback_rel_tol))
+        or float(readback_rel_tol) <= 0.0
+    ):
+        raise ValueError(f"readback_rel_tol 必须为正的有限数: {readback_rel_tol!r}")
+    readback_rel_tol = float(readback_rel_tol)
     element_size_mm = _validate_element_size_mm(element_size_mm)
     source_path = Path(case_path).expanduser().resolve()
     if not source_path.is_file():
@@ -1694,49 +1765,144 @@ def run_case(
             "已显式允许（--allow-unverified-inventory）；盘点与模型一致性未验证",
         )
 
-    # Re-check immediately before launch; snapshots written after the run use
-    # the frozen bytes captured before parsing.
+    # Re-check immediately before launch; snapshots are written from frozen
+    # bytes BEFORE the solver starts, and all hashes are taken from the copies.
     _ensure_source_unchanged(bundle.source_path, case_bytes, "case")
     _ensure_source_unchanged(inv_path, inv_bytes, "inventory")
 
-    if route == "response_spectrum_srs":
-        batch = run_modal_shock_linked(
-            run_dir,
-            geometry_file=bundle.model_path,
-            config=resolved_obj.setup,
-            mesh_options=mesh_options,
-            timeout_s=timeout_s,
-            setup_timeout_s=setup_timeout_s,
+    run_dir.parent.mkdir(parents=True, exist_ok=True)
+    run_dir.mkdir(parents=False, exist_ok=False)
+    repo_root = Path(__file__).resolve().parents[2]
+    extra_files: dict[str, tuple[str, bytes]] = {}
+    material_library_path = repo_root / "config" / "material_library.yaml"
+    try:
+        import os as _os
+
+        if _os.environ.get("CAE_AUTO_MATERIAL_LIBRARY"):
+            material_library_path = Path(_os.environ["CAE_AUTO_MATERIAL_LIBRARY"]).expanduser()
+    except Exception:
+        pass
+    if material_library_path.is_file():
+        extra_files["materials_library"] = (
+            "materials_library_snapshot.yaml",
+            material_library_path.read_bytes(),
         )
-    elif route == "thermal_structural_one_way":
-        batch = run_thermal_structural_coupled(
-            run_dir,
-            geometry_file=bundle.model_path,
-            config=resolved_obj.setup,
-            mesh_options=mesh_options,
-            timeout_s=timeout_s,
-            setup_timeout_s=setup_timeout_s,
+    mesh_defaults_path = repo_root / "config" / "mesh_defaults.yaml"
+    if mesh_defaults_path.is_file():
+        extra_files["mesh_config"] = (
+            "mesh_config_snapshot.yaml",
+            mesh_defaults_path.read_bytes(),
         )
-    elif route == "thermal_static_chain":
-        batch = run_thermal_static_chain(
-            run_dir,
-            geometry_file=bundle.model_path,
-            config=resolved_obj.setup,
-            mesh_options=mesh_options,
-            timeout_s=timeout_s,
-            setup_timeout_s=setup_timeout_s,
+    try:
+        from cae_auto.engineering_data import engineering_data_xml_path
+
+        engineering_xml_path = Path(engineering_data_xml_path())
+        if engineering_xml_path.is_file():
+            extra_files["engineering_data"] = (
+                "engineering_data_snapshot.xml",
+                engineering_xml_path.read_bytes(),
+            )
+    except Exception:
+        pass
+    expected_model_sha = (
+        inventory.get("model_sha256") if binding_state == "verified" else None
+    )
+    if not isinstance(expected_model_sha, str):
+        expected_model_sha = None
+    staged = stage_run_inputs(
+        run_dir,
+        case_bytes=case_bytes,
+        inventory_bytes=inv_bytes,
+        geometry_file=bundle.model_path,
+        expected_model_sha256=expected_model_sha,
+        extra_files=extra_files,
+    )
+    if staged.geometry_source_changed:
+        assumptions = tuple(assumptions) + (
+            "geometry_source_changed_during_copy: 已按冻结输入副本继续（盘点哈希校验未启用）",
         )
-    else:
-        batch = run_workbench_mechanical_batch(
-            run_dir,
-            template=template,
-            geometry_file=bundle.model_path,
-            mech_setup_script=setup_script,
-            mech_readback_script=readback_script,
-            timeout_s=timeout_s,
-            setup_timeout_s=setup_timeout_s,
-            finalize_update=True,
+    staged_geometry = staged.geometry_snapshot
+    if staged_geometry is None:
+        raise StagingError("缺少待求解的几何快照")
+    input_refs = [make_input_ref(run_dir, "case", staged.case_snapshot)]
+    if staged.inventory_snapshot is not None:
+        input_refs.append(
+            make_input_ref(run_dir, "inventory", staged.inventory_snapshot)
         )
+    input_refs.append(make_input_ref(run_dir, "geometry", staged_geometry))
+    for role, (path, _sha) in staged.extra_files.items():
+        input_refs.append(make_input_ref(run_dir, role, path))
+    manifest = create_manifest(
+        case_id=case.case_id,
+        run_id=run_id,
+        operator="cae-auto pipeline",
+        inputs=input_refs,
+        solver_environment=capture_solver_environment(),
+        stage_names=(route,),
+        tool_name="cae-auto",
+        tool_version=__version__,
+    )
+    manifest = begin_stage(
+        manifest,
+        route,
+        command=("RunWB2.exe", "-B", "-R", str(run_dir / "journal.wbjn")),
+    )
+    write_manifest_atomic(run_dir, manifest)
+    stage_started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    try:
+        if route == "response_spectrum_srs":
+            batch = run_modal_shock_linked(
+                run_dir,
+                geometry_file=staged_geometry,
+                config=resolved_obj.setup,
+                mesh_options=mesh_options,
+                timeout_s=timeout_s,
+                setup_timeout_s=setup_timeout_s,
+                input_prepared=True,
+            )
+        elif route == "thermal_structural_one_way":
+            batch = run_thermal_structural_coupled(
+                run_dir,
+                geometry_file=staged_geometry,
+                config=resolved_obj.setup,
+                mesh_options=mesh_options,
+                timeout_s=timeout_s,
+                setup_timeout_s=setup_timeout_s,
+                input_prepared=True,
+            )
+        elif route == "thermal_static_chain":
+            batch = run_thermal_static_chain(
+                run_dir,
+                geometry_file=staged_geometry,
+                config=resolved_obj.setup,
+                mesh_options=mesh_options,
+                timeout_s=timeout_s,
+                setup_timeout_s=setup_timeout_s,
+                input_prepared=True,
+            )
+        else:
+            batch = run_workbench_mechanical_batch(
+                run_dir,
+                template=template,
+                geometry_file=staged_geometry,
+                mech_setup_script=setup_script,
+                mech_readback_script=readback_script,
+                timeout_s=timeout_s,
+                setup_timeout_s=setup_timeout_s,
+                finalize_update=True,
+                input_prepared=True,
+            )
+    except BaseException:
+        try:
+            failed_manifest = finish_stage(
+                manifest, route, status="failed", returncode=None, evidence=()
+            )
+            write_manifest_atomic(run_dir, failed_manifest)
+        except Exception:
+            pass
+        raise
+    stage_ended_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     transport_ok = bool(
         batch.done and batch.returncode == 0 and not batch.timed_out and not batch.failed_marker
     )
@@ -1744,6 +1910,8 @@ def run_case(
     after: dict[str, Any] = {}
     error: str | None = None
     metrics: dict[str, Any] = {}
+    outcome_warnings: list[str] = []
+    readback_comparison: dict[str, Any] | None = None
     if mesh_options is not None:
         from cae_auto.ansys.mesh_script import MESH_CONTROLS_MARKER
 
@@ -1760,6 +1928,14 @@ def run_case(
                 f"({MESH_CONTROLS_MARKER}){missing_note}: {mech_setup_path}"
             )
     if transport_ok:
+        missing_delivery = [
+            name for name in _REQUIRED_DELIVERY_FILES if not (run_dir / name).is_file()
+        ]
+        if missing_delivery:
+            transport_ok = False
+            missing_error = "missing required delivery files: " + ", ".join(missing_delivery)
+            error = f"{error}; {missing_error}" if error else missing_error
+    if transport_ok:
         raw_path, after_path = run_dir / "results.json", run_dir / "results_after_update.json"
         if raw_path.is_file() and after_path.is_file():
             try:
@@ -1774,11 +1950,38 @@ def run_case(
                 else:
                     validation_error = _validate_readback(after)
                     if validation_error is None:
+                        comparison = compare_initial_and_readback(
+                            raw, after, route=route, rel_tol=readback_rel_tol
+                        )
+                        readback_comparison = comparison.to_dict()
+                        if comparison.ok is False:
+                            mismatch_detail = "; ".join(
+                                f"{item['metric']}: initial={item['initial_raw']!r} "
+                                f"readback={item['readback_raw']!r}"
+                                for item in comparison.mismatches
+                            )
+                            if allow_readback_mismatch:
+                                readback_comparison["allowed_readback_mismatch"] = True
+                                outcome_warnings.append(
+                                    "readback_consistency_mismatch_allowed: " + mismatch_detail
+                                )
+                                assumptions = tuple(assumptions) + (
+                                    "readback_consistency_mismatch 已由显式 --allow-readback-mismatch "
+                                    "豁免（保留双值，不等同于数值一致）: " + mismatch_detail,
+                                )
+                            else:
+                                validation_error = (
+                                    "readback_consistency_mismatch: " + mismatch_detail
+                                )
+                    if validation_error is None:
                         metrics = _summarize_metrics(route, raw, after)
                         validation_error = _validate_metrics(metrics) or _validate_route_evidence(route, raw)
                 if validation_error is not None:
                     transport_ok = False
-                    error = f"结果验证失败: {validation_error}"
+                    if validation_error.startswith("readback_consistency_mismatch"):
+                        error = validation_error
+                    else:
+                        error = f"结果验证失败: {validation_error}"
                     metrics = {}
                 elif mesh_options is not None:
                     extra_metrics, mesh_error = _apply_mesh_extras(case, run_dir, metrics)
@@ -1845,33 +2048,7 @@ def run_case(
                 "结果 JSON 指标已按单位换算为 SI（m/Pa/N 等）",
             )
 
-    # Persist immutable pre-run snapshots and hash-linked manifest after the run.
-    input_dir = run_dir / "input"
-    input_dir.mkdir(parents=True, exist_ok=True)
-    case_snap = input_dir / "case_snapshot.yaml"
-    inv_snap = input_dir / "inventory_snapshot.json"
-    case_snap.write_bytes(case_bytes)
-    inv_snap.write_bytes(inv_bytes)
-    staged_geoms = [p for p in input_dir.iterdir() if p.is_file() and p not in (case_snap, inv_snap)]
-    inputs = [
-        make_input_ref(run_dir, "case", case_snap),
-        make_input_ref(run_dir, "inventory", inv_snap),
-    ] + [make_input_ref(run_dir, "geometry", p) for p in staged_geoms]
-    manifest = create_manifest(
-        case_id=case.case_id,
-        run_id=run_id,
-        operator="cae-auto pipeline",
-        inputs=inputs,
-        solver_environment=capture_solver_environment(),
-        stage_names=(route,),
-        tool_name="cae-auto",
-        tool_version=__version__,
-    )
-    manifest = begin_stage(
-        manifest,
-        route,
-        command=("RunWB2.exe", "-B", "-R", str(run_dir / "journal.wbjn")),
-    )
+    # Pre-run snapshots and the running manifest were written before solver launch.
     evidence_candidates = [
         "input/case_snapshot.yaml",
         "input/inventory_snapshot.json",
@@ -1917,12 +2094,12 @@ def run_case(
         evidence=evidence_refs,
     )
     manifest_path = write_manifest_atomic(run_dir, manifest)
-    verification = verify_evidence_hashes(manifest, run_dir)
+    manifest_verification = verify_evidence_hashes(manifest, run_dir)
     outcome_status = "succeeded" if transport_ok else "failed"
-    if not verification.ok:
+    if not manifest_verification.ok:
         failures = "; ".join(
             f"{check.kind}:{check.path}:{check.owner}:{check.issue or 'failed'}"
-            for check in verification.failures
+            for check in manifest_verification.failures
         )
         verify_error = f"manifest 校验失败: {failures or 'evidence 校验未通过'}"
         error = f"{error}; {verify_error}" if error else verify_error
@@ -1930,6 +2107,69 @@ def run_case(
         outcome_status = "failed"
 
     # Keep resolution and transport alongside the immutable manifest; not included as its own evidence.
+    try:
+        stage_duration_s = (
+            datetime.strptime(stage_ended_at, "%Y-%m-%dT%H:%M:%S.%fZ")
+            - datetime.strptime(stage_started_at, "%Y-%m-%dT%H:%M:%S.%fZ")
+        ).total_seconds()
+    except ValueError:
+        stage_duration_s = None
+    timing = {
+        "stage_started_at": stage_started_at,
+        "stage_ended_at": stage_ended_at,
+        "stage_duration_s": None if stage_duration_s is None else round(stage_duration_s, 3),
+        "lease_wait_s": getattr(batch, "lease_wait_s", 0.0),
+        "solver_exec_s": getattr(batch, "solver_exec_s", 0.0),
+        "total_duration_s": batch.duration_s,
+    }
+    verification: dict[str, Any] = {}
+    numerical_checks: dict[str, Any] = {}
+    if readback_comparison is not None:
+        numerical_checks["readback_consistency"] = readback_comparison
+        linearity_4x = readback_comparison.get("linearity_4x")
+        if isinstance(linearity_4x, dict):
+            numerical_checks["linearity_4x"] = linearity_4x
+    if case.random_vibration is not None:
+        from cae_auto.planning.modal_plan import (
+            evaluate_modal_coverage,
+            resolve_rv_modal_plan,
+        )
+
+        modal_plan = resolve_rv_modal_plan(case.random_vibration)
+        coverage = evaluate_modal_coverage(
+            metrics.get("modal_frequencies_hz"),
+            required_hz=modal_plan.required_frequency_hz,
+            maximum_modes=modal_plan.maximum_modes,
+            coverage_factor=modal_plan.coverage_factor,
+        )
+        verification["modal_plan"] = modal_plan.to_dict()
+        numerical_checks["modal_coverage"] = coverage
+        if modal_plan.source == "target_default_20":
+            assumptions = tuple(assumptions) + (
+                "modal_plan: 给出 target_frequency_hz 但未给 maximum_modes，"
+                "按默认起步 20 阶解析（仅为 assumption，不自动扩展）",
+            )
+        if coverage.get("severity") == "review":
+            assumptions = tuple(assumptions) + (
+                "modal_coverage: 最高提取频率 "
+                f"{coverage.get('highest_extracted_hz')} Hz 低于 required "
+                f"{modal_plan.required_frequency_hz} Hz；请同网格增加 maximum_modes 复算并记录限制",
+            )
+    if numerical_checks:
+        verification["numerical_checks"] = numerical_checks
+    if mesh_options is not None and bool(getattr(mesh_options, "auto_retry", False)):
+        auto_retry_note = (
+            "auto_retry 已显式启用，但本版本尚未接入自动重试循环；"
+            "未尝试任何重试（attempted=false）"
+        )
+        verification["auto_retry"] = {
+            "requested": True,
+            "attempted": False,
+            "retries": 0,
+            "result": "not_attempted",
+            "reason": auto_retry_note,
+        }
+        outcome_warnings.append("auto_retry_not_attempted: " + auto_retry_note)
     audit_extra = {
         "route": route,
         "resolution": resolution,
@@ -1938,6 +2178,9 @@ def run_case(
         "inventory_model_binding": inventory_binding,
         "input_source_changed_during_run": source_changed,
         "unit_system": unit_system_info,
+        "timing": timing,
+        "input_hashes": staged.input_hashes(),
+        "verification": verification,
     }
     atomic_write_json(run_dir / "pipeline_resolution.json", audit_extra)
     outcome = PipelineOutcome(
@@ -1947,12 +2190,17 @@ def run_case(
         status=outcome_status,
         run_dir=str(run_dir),
         manifest_path=str(manifest_path),
-        manifest_verified=bool(verification.ok),
+        manifest_verified=bool(manifest_verification.ok),
         transport_ok=transport_ok,
         duration_s=batch.duration_s,
         metrics=metrics,
         assumptions=assumptions,
         error=error,
+        warnings=tuple(outcome_warnings),
+        input_hashes=staged.input_hashes(),
+        mesh_decision=(case.mesh.decision if case.mesh is not None else "default"),
+        timing=timing,
+        verification=verification,
     )
     atomic_write_json(run_dir / "pipeline_result.json", outcome.to_dict())
     return outcome
@@ -1964,7 +2212,7 @@ def run_inventory_for_model(
     case_id: str,
     run_id: str,
     output_path: str | Path | None = None,
-    run_root: str | Path = DEFAULT_RUN_ROOT,
+    run_root: str | Path | None = None,
 ) -> Path:
     """Import a model in real Workbench and save a portable observed_inventory.json.
 
@@ -1973,6 +2221,8 @@ def run_inventory_for_model(
     """
     if not _RUN_ID.match(run_id):
         raise ValueError("run_id 格式非法")
+    if run_root is None:
+        run_root = get_run_root()
     source_path = Path(model_path).expanduser().resolve()
     if not source_path.is_file():
         raise FileNotFoundError(f"模型文件不存在: {source_path}")
@@ -2043,11 +2293,13 @@ def run_inventory_for_case(
     *,
     run_id: str,
     output_path: str | Path | None = None,
-    run_root: str | Path = DEFAULT_RUN_ROOT,
+    run_root: str | Path | None = None,
 ) -> Path:
     """Import model in real Workbench and save a portable observed_inventory.json."""
     if not _RUN_ID.match(run_id):
         raise ValueError("run_id 格式非法")
+    if run_root is None:
+        run_root = get_run_root()
     bundle = load_case_file(case_path)
     target = (
         Path(output_path).expanduser()

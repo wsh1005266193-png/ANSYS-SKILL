@@ -488,3 +488,19 @@ def test_thermal_structural_setup_keeps_eight_space_indent_with_mesh_options() -
     assert 'os.path.join(RD, "mesh_extra.json")' in script
     assert "\n        mesh.UseAdaptiveSizing = False\n" in script
     assert "\n    mesh.UseAdaptiveSizing = False\n" not in script
+
+
+def test_render_mesh_block_custom_thresholds_reads_back_applied_limit() -> None:
+    block = render_mesh_block(
+        MeshOptions(
+            element_order="linear",
+            custom_warning_thresholds=(("AspectRatio", 3.0),),
+        )
+    )
+    set_idx = block.index("SetVolumeMeshQualityWarningLimit(_mesh_cm_enum, float(_mesh_cm_limit))")
+    get_idx = block.index("_mesh_cm_applied_raw = mesh.GetVolumeMeshQualityWarningLimit", set_idx)
+    assert get_idx > set_idx
+    assert "applied_limit" in block
+    assert "mesh quality warning limit not applied" in block
+    assert "restore_error" in block
+    compile("def _render_check(mesh):" + chr(10) + block, "<mesh_block_n1>", "exec")

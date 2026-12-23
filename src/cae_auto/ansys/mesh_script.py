@@ -54,6 +54,7 @@ class MeshOptions:
     mesh_optimization: bool = False
     target_quality: float | None = None
     custom_warning_thresholds: tuple[tuple[str, float], ...] = ()
+    auto_retry: bool = False
 
 
 def _quality_lines(options: MeshOptions | None = None) -> list[str]:
@@ -103,6 +104,18 @@ def _quality_lines(options: MeshOptions | None = None) -> list[str]:
         "            return str(value)",
         "        except Exception:",
         '            return "<unprintable>"',
+        "def _mesh_limit_number(value):",
+        "    try:",
+        "        return float(value)",
+        "    except Exception:",
+        "        pass",
+        "    try:",
+        '        _ln_text = unicode(value).replace(u"\\x00", u"").strip()',
+        "        if not _ln_text:",
+        "            return None",
+        "        return float(_ln_text.split()[0])",
+        "    except Exception:",
+        "        return None",
         "def _mesh_text(value):",
         "    try:",
         '        return unicode(value).replace(u"\\x00", u"").strip()',
@@ -254,10 +267,25 @@ def _quality_lines(options: MeshOptions | None = None) -> list[str]:
         "                _mesh_cm_old = mesh.GetVolumeMeshQualityWarningLimit(_mesh_cm_enum)",
         "                try:",
         "                    mesh.SetVolumeMeshQualityWarningLimit(_mesh_cm_enum, float(_mesh_cm_limit))",
+        "                    _mesh_cm_applied_raw = mesh.GetVolumeMeshQualityWarningLimit(_mesh_cm_enum)",
+        '                    _mesh_cm_rec["applied_limit"] = _mesh_json_value(_mesh_cm_applied_raw)',
+        "                    _mesh_cm_applied = _mesh_limit_number(_mesh_cm_applied_raw)",
+        "                    if _mesh_cm_applied is None or abs(_mesh_cm_applied - float(_mesh_cm_limit)) > max(1e-12, 1e-9 * max(1.0, abs(float(_mesh_cm_limit)))):",
+        '                        raise RuntimeError("mesh quality warning limit not applied: " + str(_mesh_cm_name) + " requested=" + repr(float(_mesh_cm_limit)) + " applied=" + repr(_mesh_cm_applied_raw))',
         '                    _mesh_cm_rec["warning_count"] = _mesh_json_value(mesh.GetVolumeMeshQualityWarningCountFailed(_mesh_cm_enum))',
         '                    _mesh_cm_rec["warning_percentage"] = _mesh_json_value(mesh.GetVolumeMeshQualityWarningPercentageFailed(_mesh_cm_enum))',
         "                finally:",
         "                    mesh.SetVolumeMeshQualityWarningLimit(_mesh_cm_enum, _mesh_cm_old)",
+        "                    try:",
+        "                        _mesh_cm_restored = mesh.GetVolumeMeshQualityWarningLimit(_mesh_cm_enum)",
+        "                        _mesh_cm_old_num = _mesh_limit_number(_mesh_cm_old)",
+        "                        _mesh_cm_restored_num = _mesh_limit_number(_mesh_cm_restored)",
+        "                        if _mesh_cm_old_num is None or _mesh_cm_restored_num is None:",
+        '                            _mesh_cm_rec["restore_error"] = "mesh quality warning limit restore unreadable: old=" + repr(_mesh_cm_old) + " restored=" + repr(_mesh_cm_restored)',
+        "                        elif abs(_mesh_cm_restored_num - _mesh_cm_old_num) > max(1e-12, 1e-9 * max(1.0, abs(_mesh_cm_old_num))):",
+        '                            _mesh_cm_rec["restore_error"] = "mesh quality warning limit restore mismatch: old=" + repr(_mesh_cm_old) + " restored=" + repr(_mesh_cm_restored)',
+        "                    except Exception as exc:",
+        '                        _mesh_cm_rec["restore_error"] = repr(exc)',
         "            except Exception as exc:",
         '                _mesh_cm_rec["error"] = repr(exc)',
         "            _mesh_custom[_mesh_cm_name] = _mesh_cm_rec",

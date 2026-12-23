@@ -44,7 +44,7 @@ from cae_auto.run_manifest import (
 )
 
 T0 = datetime(2026, 12, 17, 8, 0, 0, tzinfo=timezone.utc)
-AWP_ROOT = r"G:\Program Files\ANSYS Inc\v252"
+AWP_ROOT = str((Path(__file__).resolve().parent / "fake_ansys_v252").absolute())
 SHA_ZERO = "0" * 64
 
 

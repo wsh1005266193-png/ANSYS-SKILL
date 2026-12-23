@@ -1,6 +1,6 @@
 # 网格划分能力（v1.2.0 文档；网格能力自 v0.5.0 引入）：结构网格、固体热网格与 case 级 `case.mesh`
 
-> 适用版本：`ANSYS-SKILL` 子仓库 v1.2.0（批次1证据链+GCI；批次2方法控制、auto_refine/规则选面建议、balanced 门禁、优化/自适应 opt-in、重试决策纯函数）；ANSYS 2025 R2（v252，第三方整合安装）。
+> 适用版本：`ANSYS-SKILL` 子仓库 v1.3.0（v1.2.0 评审整改 Batch 1–3+5：staging/manifest、预检四态、回读比对、review/adoption、收敛 study 登记复用、峰值表、paths/doctor/门禁、N1 阈值回读修复；v1.2.0 批次 1/2 网格能力保留）；ANSYS 2025 R2 v252 真机校核（N1 探针、热静力链）；其余真机矩阵见 `docs/VERIFIED_MATRIX.md`。
 > 本文件描述当前已实现并经过真实验证的网格能力、输入契约、质量门槛、提速逻辑与边界。
 
 ## 1. 范围与结论
@@ -237,10 +237,13 @@ $r='G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL'; $env:PYTHONUTF8='1'; $en
 | `quality_profile` | 可选 `structural`（默认，兼容旧行为）或 `thermal_solid`；仅在 `explicit` 下允许，决定 `quality_gates` 未覆盖键使用哪一段默认门槛（v1.1.0，P0-4） |
 | `method` / `methods` | 可选，同独立 spec；`methods: [{target: body, body_indices: [...], method: ...}]`；v1.2.0 支持并回读核对 |
 | `gate_mode` | 可选 `strict`（默认，兼容旧行为）或 `balanced`（v1.2.0，L1/L3 占比门禁） |
+
+> **v1.3.0 N1 真机探针（v252，2026-12-23）**：结构梁 `balanced` + 自定义阈值 `ElementQuality 0.05 / AspectRatio 5.0 / Skewness 0.9` 在 `mesh-structural` 中 `succeeded`、`quality_gates_passed=true`、`manifest_verified=true`；`custom_exceedance.applied_limit` 回读分别为 `'0.05'` / `'5'` / `'0.9'`，Set/Get 及恢复均通过（`Quantity` 对象按字符串解析，不能直接 `float()`）。注意 v252 会把 `Skewness` 请求 1.0 夹到 0.9（回读 0.9 != 1.0 时按 fail-closed 报错，请请求 ≤0.9）。
 | `use_adaptive_sizing` / `mesh_optimization` / `target_quality` | 可选显式 opt-in 开关，默认关闭；开启后回读核对 |
 
 - **质量门槛只在显式写出时评估并强制**：不写 `quality_gates` 时 `run-case` 只把网格统计/质量指标记入 `metrics`，不判门槛（但指标/mesh_controls/统计损坏仍 fail-closed 判 `failed`）；写了则与 `config/mesh_defaults.yaml` 的对应段（`quality_profile: structural` 默认取 structural；`thermal_solid` 取 thermal.solid）默认值合并后逐项判定（默认 `min_element_quality 0.30`、`min_average_element_quality 0.70`、`max_skewness 0.85`、`max_aspect_ratio 5.0`、`max_jacobian_ratio 10.0`、`require_mesh_nonempty true`）。门槛默认为工程初值，不是产品验收标准。
 - **convergence 的共用模板设置（v1.1.0，P0-6）**：`mesh.decision: convergence` 允许携带 `growth_rate` / `capture_curvature` / `curvature_normal_angle_deg` / `element_order` / `refinements` / `method` / `methods`（不能给 `global_size_mm` / `quality_gates` / `quality_profile` / `gate_mode` / `use_adaptive_sizing` / `mesh_optimization` / `target_quality`）；`mesh-convergence` 生成 level case 时继承这些设置，`global_size_mm` 按档位覆盖，`refinements` 的 `size_mm` 按 `size_i / element_size_mm` 同比例缩放（方案 A），`quality_gates` 不继承。
+- **auto_retry（v1.2.x D-11/E7）**：`case.mesh.auto_retry: bool=false` 为显式 opt-in，默认关闭；当前版本尚未接入自动重试循环，声明 true 时 `run_case` 会在 `verification.auto_retry` 与 `warnings` 中如实记录 `requested=true, attempted=false, retries=0, result=not_attempted`，不会静默改方法或缩放尺寸；`decision=convergence` 与 `ask/default` 不接受 `auto_retry: true`。
 - **运行结果（`explicit`）**：15 个求解模板的网格段统一由 `ansys/mesh_script.py` 生成（`MeshOptions`：element order / growth rate / 曲率捕获 / body·face 局部 sizing；全局 `ElementSize` 仍由既有 `UseAdaptiveSizing=False` + 回读逻辑保护）。`response_spectrum_srs`、`thermal_structural_one_way`、`thermal_static_chain` 三条专用 runner 路由同样把 `mesh_options` 透传进内部 `render_*_setup`，并在 `run_case` 拿到 batch 后校验实际落盘 `mech_setup.py` 含 `CAE_MESH_CONTROLS_APPLIED` 标记，缺失即 fail-closed（`failed` + 写 manifest）。运行目录写出 `mesh_extra.json`（节点/单元数与 `ElementQuality`/`Skewness`/`AspectRatio`/`JacobianRatio` 统计，进入 manifest 证据清单）；`run-case` 成功时 `metrics` 含 `mesh_nodes`、`mesh_elements`、`mesh_min_element_quality`、`mesh_avg_element_quality`、`mesh_max_skewness`、`mesh_max_aspect_ratio`、`mesh_max_jacobian_ratio`（`quality_gates` 非空时另有 `mesh_quality_gates_passed`）。门槛不过则 `run-case` 判 `failed`（`error` 含「网格质量门槛未通过」），`metrics` 清空；门槛合并/评估抛异常时由 `_apply_mesh_extras` 返回 error（`error` 含「网格质量门槛校验/评估失败」），同样判 `failed` 并写 manifest。
 - **定位区分**：`mesh-structural` / `mesh-thermal` 仍是独立的 mesh-only 预览/评估命令（用各自模板的 mesh spec，**不消费 `case.yaml`**，不求解）；要给求解过程设定精细网格、看质量门槛是否通过，用 `case.mesh`（`explicit`）交给 `run-case`。
 - 字段与门控细节以 `src/cae_auto/contract/models.py`、`src/cae_auto/pipeline.py::mesh_gate` 与 `SKILL.md` 步骤 1 为准。
@@ -250,7 +253,8 @@ $r='G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL'; $env:PYTHONUTF8='1'; $en
 ```powershell
 & $py -X utf8 -m cae_auto.cli mesh-convergence <case.yaml> --run-id c01 `
   [--run-root DIR] [--inventory PATH] [--sizes 2.8,2.0,1.43] [--levels 3] [--factor 1.4] [--tolerance 0.05] `
-  [--criterion legacy|gci] [--p-theory P] `
+  [--criterion legacy|gci] [--p-theory P] [--study DIR] `
+  [--reuse-from PREV] [--allow-reuse] [--operator WHO] `
   [--element-size-mm 2.0] [--timeout-s 1800] [--setup-timeout-s 600]
 ```
 
@@ -260,7 +264,10 @@ $r='G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL'; $env:PYTHONUTF8='1'; $en
 - **GCI 后处理（v1.1.0，P0-7）**：结果 JSON 始终新增 `decision_mode`（`legacy` 默认 / `gci`）、`legacy_converged`、`gci`（`config`/`levels_used`/`by_metric`/`summary`）、`gci_converged`、`gci_grade`、`observed_order_p`、`gci_fine_pct`、`gci_mid_pct`、`asymptotic_ratio`、`monotonic`、`extrapolated_value`、`level_mesh_settings`。GCI 采用 Celik(2008)：优先用 `mesh_elements` 计算 `r_eff=(N_fine/N_mid)^(1/3)`，否则回退名义 `r`；先按 `rho=eps32/eps21` 分类（单调收敛/发散、振荡收敛/发散、退化），均匀 `r` 用闭式、非均匀/振荡用不动点迭代求 `p`；`Fs=1.25`（三档及以上）/`3.0`（两档），两档假定 `p_theory` 且最高 `warn`；近零用 `scale` 归一化并 warn，跨零强制 warn；`mesh_` 前缀指标只用于取单元数；stress 系默认诊断角色，主指标按 displacement/deformation/frequency/temperature/reaction/strain_energy/heat_flow 规则识别（无主指标则 `grade=unknown`）。`decision_mode=gci` 时 `converged=(grade=="pass")`（`grade=unknown` → `converged=null` 走既有 failed 逻辑）；默认 `legacy` 仍按旧判据，旧字段与旧测试语义不变。`--criterion gci` 启用；`--p-theory` 可显式指定理论阶。
 - **产物**：`<run-root>/<case_id>/<run-id>/convergence_result.json`（含 `schema_version`、`status`、`case_id`、`run_id`、`run_dir`、`sizes_mm`、`tolerance`、`factor`、`levels_requested`、`runs`、`metric_names`、`comparisons`、`finest_pair`、`finest_pair_max_relative_change`、`converged`、上述 GCI 字段、`note`、`error`、`result_path`、`report_path`）与 `convergence_report.md`（档位汇总表、相邻档对比表、GCI/Richardson 表、结论与说明）。
 - **退出码**：`0` 成功（`status: succeeded`）；`1` 失败（任一档失败/异常、或无法判定收敛 `converged: null` → `status: failed`）；`2` 拒绝（`mesh.decision` 不是 `convergence`、缺 `observed_inventory.json`、参数非法含 `--sizes` 非 2..5 档/非严格递减、case 契约错误、`run_id` 拼接后超长等，stdout 为 `{"status": "rejected", "error": ...}`）。
-- **定位与口径**：收敛研究只对比网格变化下指标是否稳定（最细相邻两档指标相对变化是否不超过 tolerance），**不构成物理模型、边界条件或工程验收结论**；结果 JSON 的 `note` 字段同样声明这一点。`mesh-convergence` 不接 `--study`，不写入 `study.json`；它直接调用 `run_case`（不经过 CLI 的 study 登记）。
+- **双收敛口径（v1.2.x D-11/E7）**：结果始终同时写出 `decision_mode`（默认 `legacy`）、`legacy_converged`（最细相邻两档最大相对变化 ≤ tolerance）与 `gci`/`gci_converged`/`gci_grade`（GCI 独立判定）；默认 `--criterion legacy` 时 `converged` 取 legacy 口径，`--criterion gci` 时 `converged=(gci_grade=="pass")`（`grade=unknown` → `converged=null` → `failed`）。两套口径字段分开记录，不得互相替代或混写。
+- **study 登记与安全复用（v1.2.x C5）**：`--study DIR` 时 run_root 使用 `<study>/runs`，结果写回后调用 `study.register_convergence(...)`：`study.json["convergence_studies"]` 追加研究级索引（run_id/status/converged/sizes_mm/tolerance/decision_mode/result_path/时间），每个成功或失败 level 以 `kind="mesh-convergence-level"` 写入 `runs[]`（带 `convergence_run_id`/`level`/`size_mm`/`fingerprint`/`reused`/`reused_from`），`study_status` 对 level run 使用同一组基线哈希校验，不会因 level_case 路径不同误报 stale。`--reuse-from PREV --allow-reuse` 显式开启复用（默认关闭；只给 `--reuse-from` 不给 `--allow-reuse` 退出码 2）：按 canonical JSON SHA-256 指纹（规范化 level case + model/inventory 哈希 + route/workflow + tool/ANSYS 标识 + 网格设置含 method/quality 设置）匹配历史 level，并逐项校验 `pipeline_result.status=succeeded`、manifest 证据哈希校验通过、全部必交文件存在、无 `FAILED`；任何一项不满足则不重用并记录 `reuse.reason`，重新运行该档且结果写 `reused=false`。重用档位记录 `reused=true`、`reused_from`、`source_run_id`，不重复启动求解。
+- **峰值位置表（v1.2.x A2）**：报告增 `## Peak locations (static equivalent stress, nodal)`：优先从各 level 静力 RST（`results.json` 的 `static_solver_files_directory` 或 `proj/proj_files/dp0/*/MECH/file.rst`）用 `locate_top_peak_nodes`（只读、nodal 平均）读取每档峰值 value/node/coord；RST 缺失或解析失败时回退 `pipeline_result.metrics` 的静力应力最大值并标 `pipeline_metrics:*`；逐档给出 `distance_to_previous`（与上一档 coord 的欧氏距离，单位随 unit_system，StandardNMM 为 mm）与 `distance_to_previous_level`。单 run 可直接用 `cae-auto locate-stress-peak <run_dir>` 离线定位峰值、匹配 inventory 圆柱面并输出建议 `refinements`（例如 DZ097 R1.7 孔面 `[1197,1199,1200,1201,1206,1207,1208,1209]`，基准 `2πR/12≈0.89 mm`，三档建议 0.89/0.60/0.42 mm）。
+- **定位与口径**：收敛研究只对比网格变化下指标是否稳定，**不构成物理模型、边界条件或工程验收结论**；结果 JSON 的 `note` 字段同样声明这一点。
 
 ## 11. 版本与维护
 

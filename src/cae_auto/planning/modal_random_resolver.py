@@ -11,6 +11,7 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from cae_auto.planning.modal_plan import resolve_rv_modal_plan
 from cae_auto.ansys.mechanical_static import SingleMaterialOverride
 from cae_auto.ansys.modal_random import (
     ALLOWED_OUTPUTS,
@@ -133,7 +134,7 @@ def build_modal_random_setup_from_case(
     inventory: dict[str, Any],
     *,
     element_size_mm: float,
-    maximum_modes: int = DEFAULT_MAXIMUM_MODES,
+    maximum_modes: int | None = None,
     outputs: tuple[str, ...] = DEFAULT_OUTPUTS,
     linearity_scale_factor: float = DEFAULT_LINEARITY_SCALE_FACTOR,
     result_prefix: str | None = None,
@@ -149,6 +150,13 @@ def build_modal_random_setup_from_case(
     if rv is None:
         raise MissingRandomVibrationSpec(
             "case 未提供 random_vibration；本映射只处理基础随机振动输入"
+        )
+    if maximum_modes is None:
+        modal_plan = resolve_rv_modal_plan(rv, legacy_default=DEFAULT_MAXIMUM_MODES)
+        maximum_modes = modal_plan.maximum_modes
+    elif isinstance(maximum_modes, bool) or not isinstance(maximum_modes, int) or maximum_modes <= 0:
+        raise UnsupportedRandomVibrationScope(
+            f"maximum_modes 必须为正整数，收到 {maximum_modes!r}"
         )
 
     unsupported = _unsupported_fields(case)

@@ -313,3 +313,75 @@ def test_mesh_convergence_cli_forwards_inventory_option(
     )
     assert rc == 0
     assert captured["inventory_path"] is None
+
+
+def test_run_case_registration_failure_emits_single_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from cae_auto import study as study_module
+    from cae_auto.pipeline import PipelineOutcome
+
+    study, case_path = _write_study(tmp_path)
+    outcome = PipelineOutcome(
+        case_id="bugstudy",
+        run_id="r01",
+        analysis="static_loads",
+        status="succeeded",
+        run_dir=str(tmp_path / "runs" / "r01"),
+        manifest_path=None,
+        manifest_verified=True,
+        transport_ok=True,
+        duration_s=0.1,
+        metrics={},
+        assumptions=(),
+        error=None,
+    )
+    monkeypatch.setattr(cli, "run_case", lambda *a, **k: outcome)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("registration boom")
+
+    monkeypatch.setattr(study_module, "record_run", boom)
+    rc = cli.main(["run-case", str(case_path), "--run-id", "r01", "--study", str(study)])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert payload["status"] == "succeeded"
+    assert any("study_record_error" in item and "registration boom" in item for item in payload["warnings"])
+
+
+def test_run_case_study_records_snapshot_hashes_from_outcome(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from cae_auto.pipeline import PipelineOutcome
+
+    study, case_path = _write_study(tmp_path)
+    outcome = PipelineOutcome(
+        case_id="bugstudy",
+        run_id="r02",
+        analysis="static_loads",
+        status="succeeded",
+        run_dir=str(tmp_path / "runs" / "r02"),
+        manifest_path=None,
+        manifest_verified=True,
+        transport_ok=True,
+        duration_s=0.2,
+        metrics={},
+        assumptions=(),
+        error=None,
+        input_hashes={
+            "case_sha256": "a" * 64,
+            "model_sha256": "b" * 64,
+            "inventory_sha256": "c" * 64,
+        },
+        mesh_decision="default",
+    )
+    monkeypatch.setattr(cli, "run_case", lambda *a, **k: outcome)
+    rc = cli.main(["run-case", str(case_path), "--run-id", "r01", "--study", str(study)])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    data = load_study(study)
+    record = next(item for item in data["runs"] if item["run_id"] == "r01")
+    assert record["case_sha256"] == "a" * 64
+    assert record["model_sha256"] == "b" * 64
+    assert record["inventory_sha256"] == "c" * 64
+    assert payload["status"] == "succeeded"

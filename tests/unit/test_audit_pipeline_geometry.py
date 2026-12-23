@@ -49,6 +49,8 @@ def _run_mocked(
     output = tmp_path / "optimized.step"
 
     def fake_run(command, **kwargs):
+        if len(command) >= 3 and command[1] == "-c":
+            return subprocess.CompletedProcess(command, 0, "", "")
         target = Path(command[command.index("--output") + 1])
         if write_bytes is not None:
             target.write_bytes(write_bytes)
@@ -159,6 +161,8 @@ def test_cli_geometry_reports_structured_rejection_for_bad_summary(
     summary["warnings"] = None
 
     def fake_run(command, **kwargs):
+        if len(command) >= 3 and command[1] == "-c":
+            return subprocess.CompletedProcess(command, 0, "", "")
         target = Path(command[command.index("--output") + 1])
         target.write_bytes(b"optimized")
         return subprocess.CompletedProcess(command, 0, json.dumps(summary), "")

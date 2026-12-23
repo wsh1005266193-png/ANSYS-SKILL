@@ -34,14 +34,74 @@ class AssemblyInputError(ValueError):
     """装配清单/门 1 决策输入非法（应在创建 study 目录之前拒绝）。"""
 
 
+class PartTransformSpec(StrictModel):
+    """记录进入 start-case 前对零件做过的刚体变换（可选）。"""
+
+    type: Literal["rigid"] = "rigid"
+    rotation_deg_xyz: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0], min_length=3, max_length=3)
+    translation_mm: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0], min_length=3, max_length=3)
+    rationale: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("rotation_deg_xyz", "translation_mm")
+    @classmethod
+    def validate_finite_vec3(cls, value: list[float]) -> list[float]:
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                raise ValueError("变换向量必须是有限数值三元组")
+            if item != item or item in (float("inf"), float("-inf")):
+                raise ValueError("变换向量必须是有限数值")
+        return [float(item) for item in value]
+
+
+class DroppedSolidSpec(StrictModel):
+    index: int = Field(ge=0)
+    volume_raw: float | None = None
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class PartProvenanceSpec(StrictModel):
+    """记录门 1 前人工几何处理：源文件哈希、取舍实体、变换与确认人。"""
+
+    source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+    source_solid_count: int = Field(ge=1)
+    kept_solids: list[int] = Field(min_length=1)
+    dropped_solids: list[DroppedSolidSpec] = Field(default_factory=list)
+    transform: PartTransformSpec | None = None
+    confirmed_by: str = Field(min_length=1, max_length=200)
+    confirmed_at: str | None = None
+
+    @model_validator(mode="after")
+    def validate_solid_selection(self) -> "PartProvenanceSpec":
+        kept = self.kept_solids
+        if any(isinstance(i, bool) or i < 0 for i in kept):
+            raise ValueError("kept_solids 必须是非负整数列表")
+        if len(kept) != len(set(kept)):
+            raise ValueError("kept_solids 不能重复")
+        dropped = [item.index for item in self.dropped_solids]
+        if len(dropped) != len(set(dropped)):
+            raise ValueError("dropped_solids.index 不能重复")
+        overlap = sorted(set(kept) & set(dropped))
+        if overlap:
+            raise ValueError(f"kept_solids 与 dropped_solids 重叠: {overlap}")
+        out_of_range = sorted(
+            i for i in kept + dropped if i < 0 or i >= self.source_solid_count
+        )
+        if out_of_range:
+            raise ValueError(
+                f"实体索引超出 source_solid_count={self.source_solid_count}: {out_of_range}"
+            )
+        return self
+
+
 class AssemblyPartSpec(StrictModel):
     id: str = Field(pattern=_PART_ID_PATTERN)
     file: str = Field(min_length=1)
+    provenance: PartProvenanceSpec | None = None
 
     @field_validator("file")
     @classmethod
     def validate_file(cls, value: str) -> str:
-        if "\x00" in value or not value.strip():
+        if chr(0) in value or not value.strip():
             raise ValueError("parts[].file 不能为空或包含 NUL")
         return value
 
@@ -105,6 +165,7 @@ class Gate1DecisionsSpec(StrictModel):
 class LoadedAssemblyPart:
     id: str
     file: Path
+    provenance: PartProvenanceSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -172,7 +233,7 @@ def load_assembly_file(path: str | Path) -> LoadedAssembly:
                 f"{part_file}；同一文件不能声明为两个子零件"
             )
         seen_files[part_file] = part.id
-        parts.append(LoadedAssemblyPart(id=part.id, file=part_file))
+        parts.append(LoadedAssemblyPart(id=part.id, file=part_file, provenance=part.provenance))
     return LoadedAssembly(manifest_path=manifest_path, spec=spec, parts=tuple(parts))
 
 

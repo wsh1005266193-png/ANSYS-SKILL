@@ -94,7 +94,8 @@ def test_body_heat_power_converts_watts_to_volumetric_w_per_m3() -> None:
     assert "HEAT_GENERATION_W_M3 = 694444.4444444445" in script
     assert "HEAT_FLOW_ENABLED = False" in script
     assert "AddInternalHeatGeneration" in script
-    assert 'Quantity(float(HEAT_GENERATION_W_M3), "W m^-1 m^-1 m^-1")' in script
+    assert "heat_generation_unit_scale(hg_unit)" in script
+    assert "Quantity(hg_expected, hg_unit)" in script
     assert "AddHeatFlow" in script  # helper code exists but is gated by HEAT_FLOW_ENABLED
 
 

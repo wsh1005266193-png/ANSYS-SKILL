@@ -287,3 +287,8 @@ mesh:
 - **study 哈希不自动刷新**：`run-case --study` 只追加 run 记录与更新 `mesh_gate`，不改写 `case.sha256`；手动改 `case.yaml` 后 `study-status` 会报 `case_changed` 并把旧 runs 标 stale。
 - **真机端到端验证**：离线单测覆盖了 `start-case` 的 skip/optimize 分支、study 状态与收敛研究逻辑；`start-case` 的 Workbench 盘点 + 子技能 OpenCascade 优化完整链路的真机结果见 `CHANGELOG.md` `[0.9.1]`。
 - 子技能本身的规则、阈值、`protected_regions` 完整语法见 `subskills/sim-geom-opt/README.md` 与 `subskills/sim-geom-opt/docs/USER_GUIDE.md`；几何前处理只做 CAD 几何简化，不生成网格、不运行 ANSYS 求解、不生成验证报告。
+
+## v1.3.0 路径与隔离 Python 口径
+
+- study/run 默认根可在运行时用 `CAE_AUTO_STUDY_ROOT` / `CAE_AUTO_RUN_ROOT` / `CAE_AUTO_MESH_RUN_ROOT` / `CAE_AUTO_LOCK_FILE` 覆盖，旧 `G:` 值为 fallback；`cae-auto doctor` 可离线检查。
+- `resolve_optimizer_python` 保留路径构造原样（`absolute()`，不解析符号链接），避免 symlinked venv 逃逸到目标解释器导致 `sys.prefix` 错位；优化器/inspect/assemble 启动前用 `python -c "import sys, yaml, OCP; print(sys.prefix)"` 自检，缺 PyYAML/OCP 时抛出含解释器路径与 stderr 的错误。

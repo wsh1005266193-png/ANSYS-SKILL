@@ -19,8 +19,8 @@ from cae_auto.geometry_optimization import (
     inspect_geometry_file,
     optimize_geometry_file,
 )
+from cae_auto.paths import get_study_root
 from cae_auto.study import (
-    DEFAULT_STUDY_ROOT,
     STUDY_SCHEMA_VERSION,
     create_study_dir,
     save_study,
@@ -44,7 +44,7 @@ def start_case(
     study_id: str,
     mode: str | None = None,
     config_path: str | Path | None = None,
-    study_root: str | Path = DEFAULT_STUDY_ROOT,
+    study_root: str | Path | None = None,
     timeout_s: int = 300,
 ) -> dict[str, Any]:
     """创建 study 并记录模型级门 1 决策（skip / optimize）。
@@ -58,6 +58,8 @@ def start_case(
             f"decision 必须为 'skip' 或 'optimize'，收到 {decision!r}"
         )
     validate_study_id(study_id)
+    if study_root is None:
+        study_root = get_study_root()
     source_path = Path(model_path).expanduser().resolve()
     if not source_path.exists():
         raise FileNotFoundError(f"模型文件不存在: {source_path}")
@@ -387,11 +389,13 @@ def start_case_assembly(
     *,
     decisions_path: str | Path,
     study_id: str,
-    study_root: str | Path = DEFAULT_STUDY_ROOT,
+    study_root: str | Path | None = None,
     timeout_s: int = 300,
 ) -> dict[str, Any]:
     """门 1 装配模式：逐件优化 → 装配 → 盘点 → body↔role 绑定 → 骨架 case。"""
     validate_study_id(study_id)
+    if study_root is None:
+        study_root = get_study_root()
     if isinstance(timeout_s, bool) or not isinstance(timeout_s, int) or timeout_s <= 0:
         raise ValueError(f"timeout_s 必须为正整数，收到 {timeout_s!r}")
 
@@ -455,6 +459,11 @@ def start_case_assembly(
                     else None
                 ),
                 "request": decision.request,
+                "provenance": (
+                    part.provenance.model_dump(mode="json")
+                    if part.provenance is not None
+                    else None
+                ),
                 "optimized": decision.choice != "skip",
                 "output": None,
                 "optimization_result": None,

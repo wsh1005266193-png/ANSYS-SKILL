@@ -622,6 +622,7 @@ def _rst_in(run_dir: Path) -> Path:
     return run_dir / "proj" / "proj_files" / "dp0" / "SYS" / "MECH" / "file.rst"
 
 
+@pytest.mark.requires_ansys
 @pytest.mark.skipif(not (_rst_in(_R04_RUN).is_file() and (_R04_RUN / "results.json").is_file()), reason="real G2 r04 RST/results.json not present")
 def test_real_r04_matches_existing_workbench_readback() -> None:
     pytest.importorskip("ansys.mapdl.reader.rst")
@@ -680,6 +681,7 @@ def test_real_r04_matches_existing_workbench_readback() -> None:
     assert element["max_equivalent_stress"] > nodal["max_equivalent_stress"]
 
 
+@pytest.mark.requires_ansys
 @pytest.mark.skipif(not _rst_in(_R05_RUN).is_file(), reason="real G2 r05 RST not present")
 def test_real_r05_material_override_is_visible_in_rst_metadata() -> None:
     pytest.importorskip("ansys.mapdl.reader.rst")
@@ -696,6 +698,7 @@ def test_real_r05_material_override_is_visible_in_rst_metadata() -> None:
     assert disp["result_set"]["dofs"] == ["UX", "UY", "UZ"]
 
 
+@pytest.mark.requires_ansys
 @pytest.mark.skipif(not (_rst_in(_M1P0_RUN).is_file() and (_M1P0_RUN / "results.json").is_file()), reason="real m1p0 RST/results.json not present")
 def test_real_m1p0_fine_mesh_matches_existing_workbench_readback() -> None:
     pytest.importorskip("ansys.mapdl.reader.rst")

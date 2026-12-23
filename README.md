@@ -1,6 +1,6 @@
 # ANSYS-SKILL
 
-ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块做发布引用；**唯一源码维护位置仍是本仓库**（子技能 `sim-geom-opt` 也不再单设仓库/子模块）。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v1.2.0**（网格子模块批次 2：方法控制、自动加密建议/规则选面、balanced 门禁、优化/自适应 opt-in；批次 1：能力基线同 v1.0.0 定版：门 1 装配模式逐件优化与装配（skip/conservative/fine/custom）+ 统一材质牌号库与 Engineering Data + 多材料静态+重力/多力/压力+简化梁螺栓 + 预应力 RV 链多材料/多体/梁螺栓 + `StandardNMM` 单位制同步 + 两个决策门：模型级 `start-case`/study 目录、case 级 `case.mesh` 与 `mesh-convergence` 收敛研究；定版真机验收 DZ097 腔体+盖板+8×M3 螺栓全流程，见 `CHANGELOG.md` `[1.0.0]`；定版归档快照见 `G:\AI\05_archive\snapshots\ANSYS-SKILL-v1.0.0\`）。
+ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块做发布引用；**唯一源码维护位置仍是本仓库**（子技能 `sim-geom-opt` 也不再单设仓库/子模块）。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v1.3.0**（v1.2.0 评审整改 Batch 1–3 + 5 离线代码 + Batch 4 真机验证：热静力 unit_sync/必交文件、收敛安全语义、N1 回读、预检四态、study 基线、staging/manifest、模态覆盖、回读比对、四栏 review/adoption、study 收敛登记复用、峰值定位、convergence study 复用、paths/doctor/门禁脚本/source_revision；**Batch 4 真机已通过：热静力链、N1 探针、DZ097 T1/T2、release_check 9/9，见 `docs/VERIFIED_MATRIX.md`**；历史 v1.2.0 网格子模块批次 2：方法控制、自动加密建议/规则选面、balanced 门禁、优化/自适应 opt-in；批次 1：能力基线同 v1.0.0 定版：门 1 装配模式逐件优化与装配（skip/conservative/fine/custom）+ 统一材质牌号库与 Engineering Data + 多材料静态+重力/多力/压力+简化梁螺栓 + 预应力 RV 链多材料/多体/梁螺栓 + `StandardNMM` 单位制同步 + 两个决策门：模型级 `start-case`/study 目录、case 级 `case.mesh` 与 `mesh-convergence` 收敛研究；定版真机验收 DZ097 腔体+盖板+8×M3 螺栓全流程，见 `CHANGELOG.md` `[1.0.0]`；定版归档快照见 `G:\AI\05_archive\snapshots\ANSYS-SKILL-v1.0.0\`）。
 
 ## 内容
 
@@ -15,6 +15,16 @@ src/cae_auto/assembly_input.py        # 门 1 装配模式契约（v0.10.0）：
 src/cae_auto/materials.py             # v0.11.0 统一材质层：材质牌号库加载、别名查表、显式优先与按路由字段过滤
 src/cae_auto/study.py                 # study.json 读写、run 登记、mesh_gate、study-status 过期检测（v0.9.1）
 src/cae_auto/convergence.py           # 门 2 选项 D mesh-convergence：多档尺寸求解与指标对比（v0.9.1）
+src/cae_auto/paths.py                 # v1.3.0 路径集中（CAE_AUTO_* 环境变量；旧 G: fallback）与 doctor 环境检查
+src/cae_auto/staging.py               # v1.3.0 输入不可变快照（case/inventory/几何副本先写后哈希）
+src/cae_auto/quantity.py              # v1.3.0 Mechanical 量纲解析（大小写敏感 MN/mN 等）+ SI 归一
+src/cae_auto/verification.py          # v1.3.0 初始指标 vs 回读比对（1x/4x 分组、fail-closed 容差）
+src/cae_auto/review.py                # v1.3.0 四栏 review_summary + adoption.json 校验/记录
+src/cae_auto/planning/modal_plan.py   # v1.3.0 RV maximum_modes/target 解析与模态覆盖评估
+src/cae_auto/post/peak.py             # v1.3.0 locate-stress-peak 峰值/面匹配/局部加密建议
+scripts/precheck_gate.py              # v1.3.0 离线门禁（pytest + 预检矩阵 + 四入口 + manifest 校验）
+scripts/release_check.py              # v1.3.0 真机门禁与矩阵（无 ANSYS 输出 unavailable 退出 2）
+scripts/build_review_bundle.py        # v1.3.0 评审/封版包全引用 included/missing/omitted + SHA256SUMS
 src/cae_auto/ansys/mesh_script.py     # 15 个求解模板共享的 IronPython 网格段（case.mesh explicit 时附加控制与质量探针）
 src/cae_auto/meshing/                 # 独立网格能力：common / backends / structural / thermal(仅固体)
 config/defaults.yaml                  # 已实现默认值参考表（非运行时加载；仅 mesh_defaults.yaml 被网格模块加载）

@@ -10,6 +10,7 @@ import pytest
 from cae_auto.ansys.mechanical_static_loads import ForceLoad as ChainForceLoad
 from cae_auto.ansys.mechanical_static_loads import GravityLoad as ChainGravityLoad
 from cae_auto.ansys.mechanical_static_loads import PressureLoad as ChainPressureLoad
+from cae_auto.ansys import thermal_static_chain as thermal_static_chain_module
 from cae_auto.ansys.thermal_static_chain import (
     ThermalStaticChainSetup,
     UnifiedMaterialOverride,
@@ -466,7 +467,8 @@ def test_setup_script_ascii_compiles_and_contains_chain_fields() -> None:
     # Thermal side uses the verified API.
     assert "thermal.AddTemperature()" in script
     assert "thermal.AddInternalHeatGeneration()" in script
-    assert 'Quantity(float(HEAT_GENERATION_W_M3), "W m^-1 m^-1 m^-1")' in script
+    assert "heat_generation_unit_scale(hg_unit)" in script
+    assert "Quantity(hg_expected, hg_unit)" in script
     assert "thermal.AddPerfectlyInsulated()" in script
     assert "thermal.AddConvection()" in script
     # Structural side uses the verified API.
@@ -565,6 +567,9 @@ def test_readback_script_ascii_compiles_and_audits() -> None:
     assert "material_k_matches_request" in script
     assert "material_cp_matches_request" in script
     assert "material_alpha_present" in script
+    assert "ACTIVE_BODY_INDICES = [0]" in script
+    assert "active_material_names" in script
+    assert "single_material" in script
     assert "solve.out" in script
     assert "materials_error" in script
     assert 'RESULT_PREFIX' in script
@@ -619,3 +624,39 @@ def test_runner_rejects_existing_or_non_ascii_dir(tmp_path) -> None:
         run_thermal_static_chain(
             tmp_path / "fresh2", geometry_file=Path("C:/ansys_work/missing.step"), config=config
         )
+
+
+def test_runner_writes_unit_sync_before_journal(tmp_path, monkeypatch) -> None:
+    import contextlib
+    import subprocess
+
+    config = _good_setup()
+    geom = tmp_path / "model.step"
+    geom.write_text("fake step", encoding="utf-8")
+    run_dir = tmp_path / "fresh_unit_sync"
+
+    class _Lease:
+        def __init__(self, *args, **kwargs):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *exc):
+            return False
+
+    class _Proc:
+        pid = 4242
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(
+        thermal_static_chain_module, "workbench_executable", lambda version="252": Path("RunWB2.exe")
+    )
+    monkeypatch.setattr(thermal_static_chain_module, "SolverLease", _Lease)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _Proc())
+    result = run_thermal_static_chain(run_dir, geometry_file=geom, config=config)
+    assert result.returncode == 0
+    assert (run_dir / "unit_sync.py").is_file()
+    assert "StandardNMM" in (run_dir / "unit_sync.py").read_text(encoding="ascii")
+    assert "unit_sync.py" in (run_dir / "journal.wbjn").read_text(encoding="ascii")
+    assert (run_dir / "mech_setup.py").is_file()
+    assert (run_dir / "journal.wbjn").is_file()

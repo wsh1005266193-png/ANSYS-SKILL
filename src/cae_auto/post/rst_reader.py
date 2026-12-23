@@ -823,3 +823,239 @@ def summarize_rst(
         "nodal_displacement": displacement,
         "equivalent_stress": stress,
     }
+
+
+def _mesh_lookup(rst: Any) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Return (nodes[:, :3], node_ids) from the loaded mesh, or (None, None)."""
+
+    try:
+        mesh = rst.mesh
+    except Exception:
+        return None, None
+    try:
+        nodes = np.asarray(mesh.nodes, dtype=np.float64)
+        node_ids = np.asarray(mesh.nnum)
+    except Exception:
+        return None, None
+    if nodes.ndim != 2 or nodes.shape[1] < 3 or node_ids.ndim != 1:
+        return None, None
+    if nodes.shape[0] != node_ids.shape[0] or node_ids.size == 0:
+        return None, None
+    return nodes[:, :3], node_ids
+
+
+def _coords_for_node(
+    nodes: np.ndarray | None, node_ids: np.ndarray | None, node_id: int | None
+) -> list[float] | None:
+    if nodes is None or node_ids is None or node_id is None:
+        return None
+    matches = np.flatnonzero(node_ids == node_id)
+    if matches.size == 0:
+        return None
+    row = nodes[int(matches[0])]
+    return [float(row[0]), float(row[1]), float(row[2])]
+
+
+def _element_top_candidates(
+    elem_ids: Sequence[int] | np.ndarray,
+    stress_blocks: Iterable[Sequence[Sequence[float]] | None],
+    node_blocks: Iterable[Sequence[int] | np.ndarray],
+    *,
+    top_n: int,
+    component_order: Sequence[str] | None = None,
+) -> tuple[list[dict[str, Any]], int, int, int, int]:
+    eids = np.asarray(elem_ids)
+    if eids.ndim != 1:
+        raise ValueError(f"elem_ids must be 1-D; got shape {eids.shape}")
+    if eids.size and not np.issubdtype(eids.dtype, np.integer):
+        raise ValueError(f"elem_ids must have an integer dtype; got {eids.dtype}")
+    blocks = list(stress_blocks)
+    node_lists = list(node_blocks)
+    if len(blocks) != eids.shape[0] or len(node_lists) != eids.shape[0]:
+        raise ValueError(
+            "length mismatch: "
+            f"elem_ids={eids.shape[0]}, stress_blocks={len(blocks)}, node_blocks={len(node_lists)}"
+        )
+    order = _extended_component_order(component_order)
+    valid_samples = 0
+    skipped_samples = 0
+    elements_with_valid_stress = 0
+    top: list[dict[str, Any]] = []
+
+    def _rank(entry: dict[str, Any]) -> tuple[Any, ...]:
+        node_key = entry["node_id"] if entry["node_id"] is not None else -1
+        return (
+            -entry["value_si"],
+            entry["element_id"],
+            node_key,
+            entry["stress_node_index"],
+        )
+
+    for block_index in range(eids.shape[0]):
+        eid = int(eids[block_index])
+        nodes = np.asarray(node_lists[block_index]).ravel()
+        block = blocks[block_index]
+        if block is None:
+            skipped_samples += max(int(nodes.size), 1)
+            continue
+        arr = np.asarray(block, dtype=np.float64)
+        if arr.ndim != 2 or arr.shape[1] < 6:
+            raise RstFieldError(
+                f"element {eid} stress block has shape {arr.shape}; expected (n_stress_nodes, >=6)"
+            )
+        comps = _canonical_stress_columns(arr, order)
+        seqv = equivalent_stress(comps)
+        good = np.all(np.isfinite(comps), axis=1) & np.isfinite(seqv)
+        good_count = int(good.sum())
+        valid_samples += good_count
+        skipped_samples += int(comps.shape[0] - good_count)
+        if good_count == 0:
+            continue
+        elements_with_valid_stress += 1
+        good_indices = np.flatnonzero(good)
+        if good_count > top_n:
+            local = np.argsort(-seqv[good_indices])[:top_n]
+            selected = good_indices[local]
+        else:
+            selected = good_indices
+        for local_index in selected:
+            j = int(local_index)
+            node_id = int(nodes[j]) if j < nodes.size else None
+            candidate = {
+                "value_si": float(seqv[j]),
+                "element_id": eid,
+                "node_id": node_id,
+                "stress_node_index": j,
+            }
+            if len(top) < top_n:
+                top.append(candidate)
+                top.sort(key=_rank)
+            elif _rank(candidate) < _rank(top[-1]):
+                top[-1] = candidate
+                top.sort(key=_rank)
+    return top, valid_samples, skipped_samples, int(eids.shape[0]), elements_with_valid_stress
+
+
+def locate_top_peak_nodes(
+    path: str | os.PathLike[str],
+    *,
+    kind: str = "nodal",
+    set_index: int = 0,
+    top_n: int = 5,
+) -> dict[str, Any]:
+    """Locate the top-N equivalent-stress peak nodes/records with coordinates.
+
+    ``kind="nodal"`` uses cross-element nodal-averaged stress (requires VTK);
+    ``kind="element"`` uses unaveraged element stress-node records.  Values are
+    returned in the RST's consistent solver units without conversion (the
+    ``value_si`` key is kept for API compatibility; for StandardNMM files the
+    numeric stress unit is N/mm^2 and coordinates are mm).  The RST file is
+    opened read-only; this function never writes to it.
+    """
+    if kind not in STRESS_FIELDS:
+        raise ValueError(f"kind must be one of {STRESS_FIELDS}; got {kind!r}")
+    if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n <= 0:
+        raise ValueError(f"top_n must be a positive integer; got {top_n!r}")
+    p, rst = _open_result(path, read_mesh=True, parse_vtk=(kind == "nodal"))
+    nsets = int(rst.nsets)
+    idx = _check_set_index(set_index, nsets)
+    _require_available(rst, "ENS", "equivalent stress")
+    nodes, mesh_node_ids = _mesh_lookup(rst)
+    peaks: list[dict[str, Any]] = []
+    if kind == "nodal":
+        try:
+            nnum, components = rst.nodal_stress(idx)
+        except Exception as exc:
+            raise RstFieldError(
+                f"failed to read nodal stress for set {idx}: {type(exc).__name__}: {exc}"
+            ) from exc
+        node_arr = _node_ids(nnum)
+        comps = np.asarray(components, dtype=np.float64)
+        if comps.ndim != 2 or comps.shape[1] != 6:
+            raise ValueError(
+                f"nodal stress components must have shape (n_nodes, 6); got {comps.shape}"
+            )
+        if comps.shape[0] != node_arr.shape[0]:
+            raise ValueError(
+                f"array mismatch: nnum has shape {node_arr.shape} but stress components have shape {comps.shape}"
+            )
+        canonical = _canonical_stress_columns(comps, list(STRESS_COMPONENT_LABELS))
+        seqv = equivalent_stress(canonical)
+        valid = np.all(np.isfinite(canonical), axis=1) & np.isfinite(seqv)
+        valid_count = int(valid.sum())
+        if valid_count == 0:
+            raise RstFieldError("no finite nodal stress values in result set")
+        indices = np.flatnonzero(valid)
+        ordered = sorted(
+            indices.tolist(),
+            key=lambda i: (-float(seqv[i]), int(node_arr[i])),
+        )[:top_n]
+        for rank, i in enumerate(ordered, start=1):
+            node_id = int(node_arr[i])
+            peaks.append(
+                {
+                    "rank": rank,
+                    "value_si": float(seqv[i]),
+                    "node_id": node_id,
+                    "element_id": None,
+                    "stress_node_index": None,
+                    "coord": _coords_for_node(nodes, mesh_node_ids, node_id),
+                }
+            )
+        valid_samples = valid_count
+        skipped_samples = int(comps.shape[0] - valid_count)
+        total_samples = int(comps.shape[0])
+        elements_total = None
+        elements_with_valid = None
+    else:
+        try:
+            elem_ids, stress_blocks, node_blocks = rst.element_stress(idx)
+        except Exception as exc:
+            raise RstFieldError(
+                f"failed to read element stress for set {idx}: {type(exc).__name__}: {exc}"
+            ) from exc
+        (
+            top,
+            valid_samples,
+            skipped_samples,
+            elements_total,
+            elements_with_valid,
+        ) = _element_top_candidates(
+            elem_ids, stress_blocks, node_blocks, top_n=top_n
+        )
+        if not top:
+            raise RstFieldError("no finite element stress values in result set")
+        for rank, entry in enumerate(top, start=1):
+            peaks.append(
+                {
+                    "rank": rank,
+                    "value_si": entry["value_si"],
+                    "node_id": entry["node_id"],
+                    "element_id": entry["element_id"],
+                    "stress_node_index": entry["stress_node_index"],
+                    "coord": _coords_for_node(nodes, mesh_node_ids, entry["node_id"]),
+                }
+            )
+        total_samples = valid_samples + skipped_samples
+
+    top_peak = peaks[0] if peaks else None
+    return {
+        "path": str(p),
+        "reader_version": float(rst.version),
+        "set_index": idx,
+        "result_set": _set_info(rst, idx, nsets, detailed=True),
+        "kind": kind,
+        "top_n": top_n,
+        "value_units": "RST consistent solver units (no conversion)",
+        "coord_units": "RST consistent solver units (no conversion)",
+        "peaks": peaks,
+        "max_value_si": top_peak["value_si"] if top_peak else None,
+        "max_node_id": top_peak["node_id"] if top_peak else None,
+        "max_element_id": top_peak["element_id"] if top_peak else None,
+        "max_coord": top_peak["coord"] if top_peak else None,
+        "valid_samples": valid_samples,
+        "skipped_nonfinite_samples": skipped_samples,
+        "total_samples": total_samples,
+        "elements_total": elements_total,
+        "elements_with_valid_stress": elements_with_valid,
+    }

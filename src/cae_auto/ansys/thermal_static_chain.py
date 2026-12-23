@@ -45,7 +45,8 @@ from .mechanical_static_loads import ForceLoad, GravityLoad, PressureLoad
 from .mesh_script import MeshOptions, render_mesh_block
 from .runtime import SolverLease, workbench_executable
 from .thermal_structural import render_thermal_structural_journal
-from .workbench_batch import WorkbenchBatchResult
+from .workbench_batch import WorkbenchBatchResult, render_unit_sync_script
+from .run_staging import write_runner_scripts
 
 
 def _finite(value: object) -> bool:
@@ -280,19 +281,12 @@ def _prefer_engineering_data_material(model):
     materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
     matches = [m for m in materials if unicode(m.Name) == name]
     if len(matches) == 0:
-        xml_path = os.path.join(RD, "engineering_data_material.xml")
-        fh = open(xml_path, "wb")
-        try:
-            fh.write(unicode(MATERIAL_XML).encode("utf-8"))
-        finally:
-            fh.close()
-        model.Materials.Import(xml_path)
-        try:
-            model.Materials.RefreshMaterials()
-        except Exception:
-            pass
-        materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-        matches = [m for m in materials if unicode(m.Name) == name]
+        # thermal_static_chain keeps the imported model default material and its
+        # CTE alpha (not present in the case contract); importing a fresh named
+        # Engineering Data material would drop alpha and silently remove thermal
+        # expansion.  apply_unified_material_override() then updates E/nu/rho/k/cp
+        # in place on the existing material.
+        return
     if len(matches) != 1:
         raise Exception(
             "cannot resolve Engineering Data named material %r (matches=%d)"
@@ -452,6 +446,26 @@ def check_number(text, expected, label, rel_tol=1e-6):
         raise RuntimeError("%s readback unparseable: %r" % (label, text))
     if abs(got - expected) > rel_tol * max(1.0, abs(expected)):
         raise RuntimeError("%s readback mismatch: got %r expected %r (text=%r)" % (label, got, expected, text))
+
+
+def heat_generation_unit_scale(unit_text):
+    unit = clean(unit_text)
+    if "W mm^-1 mm^-1 mm^-1" in unit or "W/mm^3" in unit:
+        return 1e-9
+    if "W m^-1 m^-1 m^-1" in unit or "W/m^3" in unit:
+        return 1.0
+    raise RuntimeError("unexpected heat generation unit: %r" % unit)
+
+
+def film_unit_scale(unit_text):
+    unit = clean(unit_text)
+    if not ("C^-1" in unit or "K^-1" in unit):
+        raise RuntimeError("unexpected film coefficient unit: %r" % unit)
+    if "W mm^-1 mm^-1" in unit or "W mm^-2" in unit:
+        return 1e-6
+    if "W m^-1 m^-1" in unit or "W m^-2" in unit:
+        return 1.0
+    raise RuntimeError("unexpected film coefficient unit: %r" % unit)
 
 
 def input_temperature_expected(unit_text, celsius):
@@ -827,33 +841,36 @@ def configure_thermal(thermal, bodies, selection_enum):
         body_geo_id = int(body.GetGeoBody().Id)
         heat_generation = thermal.AddInternalHeatGeneration()
         heat_generation.Location = make_selection([body_geo_id], selection_enum)
+        hg_unit = clean(heat_generation.Magnitude.Output.Unit)
+        hg_scale = heat_generation_unit_scale(hg_unit)
+        hg_expected = float(HEAT_GENERATION_W_M3) * hg_scale
         set_field_output(
             heat_generation.Magnitude,
-            Quantity(float(HEAT_GENERATION_W_M3), "W m^-1 m^-1 m^-1"),
+            Quantity(hg_expected, hg_unit),
         )
         record["internal_heat_generation"] = field_readback(heat_generation.Magnitude)
         record["internal_heat_generation_unit"] = clean(heat_generation.Magnitude.Output.Unit)
         record["internal_heat_generation_location_ids"] = selection_ids(heat_generation.Location)
         record["body_geo_id"] = body_geo_id
         record["body_volume_live"] = clean(getattr(body, "Volume", ""))
-        if record["internal_heat_generation_unit"] != "W m^-1 m^-1 m^-1":
-            raise RuntimeError("unexpected heat generation unit: %r" % record["internal_heat_generation_unit"])
-        check_number(record["internal_heat_generation"], float(HEAT_GENERATION_W_M3), "internal_heat_generation")
+        if record["internal_heat_generation_unit"] != hg_unit:
+            raise RuntimeError("unexpected heat generation unit: %r (expected %r)" % (record["internal_heat_generation_unit"], hg_unit))
+        check_number(record["internal_heat_generation"], hg_expected, "internal_heat_generation")
 
     if CONVECTION_ENABLED:
         convection = thermal.AddConvection()
         convection.Location = make_selection(CONVECTION_FACE_IDS, selection_enum)
         film_unit = clean(convection.FilmCoefficient.Output.Unit)
-        if not ("W m^-1 m^-1" in film_unit and ("C^-1" in film_unit or "K^-1" in film_unit)):
-            raise RuntimeError("unexpected film coefficient unit: %r" % film_unit)
-        set_field_output(convection.FilmCoefficient, Quantity(float(FILM_COEFFICIENT_W_M2K), film_unit))
+        film_scale = film_unit_scale(film_unit)
+        film_expected = float(FILM_COEFFICIENT_W_M2K) * film_scale
+        set_field_output(convection.FilmCoefficient, Quantity(film_expected, film_unit))
         set_field_output(convection.AmbientTemperature, Quantity("%.12g [C]" % float(AMBIENT_C)))
         record["film_coefficient"] = field_readback(convection.FilmCoefficient)
         record["film_coefficient_unit"] = film_unit
         record["ambient_temperature"] = field_readback(convection.AmbientTemperature)
         record["ambient_temperature_unit"] = clean(convection.AmbientTemperature.Output.Unit)
         record["convection_location_ids"] = selection_ids(convection.Location)
-        check_number(record["film_coefficient"], float(FILM_COEFFICIENT_W_M2K), "film_coefficient")
+        check_number(record["film_coefficient"], film_expected, "film_coefficient")
         expected = input_temperature_expected(record["ambient_temperature_unit"], AMBIENT_C)
         check_number(record["ambient_temperature"], expected, "ambient_temperature")
 
@@ -1191,6 +1208,7 @@ import re
 
 RD = os.path.normpath(r"@ROUND_DIR@")
 ELEMENT_SIZE_MM = @ELEMENT_SIZE_MM@
+ACTIVE_BODY_INDICES = @ACTIVE_BODY_INDICES@
 MATERIAL_ENABLED = @MATERIAL_ENABLED@
 MATERIAL_E_PA = @MATERIAL_E_PA@
 MATERIAL_NU = @MATERIAL_NU@
@@ -1467,6 +1485,12 @@ def main():
     OUT["body_suppressed"] = " | ".join(
         ["%d:%s" % (index, clean(bodies[index].Suppressed)) for index in range(len(bodies))]
     )
+    active_materials = sorted(set([
+        clean(bodies[int(index)].Material)
+        for index in ACTIVE_BODY_INDICES
+        if int(index) >= 0 and int(index) < len(bodies)
+    ]))
+    OUT["active_material_names"] = " | ".join(active_materials)
     for analysis in analyses:
         physics = clean(getattr(analysis, "PhysicsType", "")).lower()
         localized = clean(getattr(analysis, "LocalizedAnalysisType", "")).lower()
@@ -1560,8 +1584,16 @@ def main():
         for mat in list(model.Materials.GetChildren(DataModelObjectCategory.Material, True)):
             materials_out.append(material_record(mat))
         OUT["materials"] = materials_out
-        OUT["material"] = materials_out[0] if materials_out else {}
         OUT["material_count"] = len(materials_out)
+        selected_material = {}
+        if len(active_materials) == 1:
+            for _mat in materials_out:
+                if _mat.get("name") == active_materials[0]:
+                    selected_material = _mat
+                    break
+        if not selected_material:
+            selected_material = materials_out[0] if materials_out else {}
+        OUT["material"] = selected_material
     except Exception as exc:
         OUT["materials_error"] = repr(exc)
         OUT["material"] = {}
@@ -1590,7 +1622,10 @@ def main():
     except Exception:
         checks["mesh_element_size_matches_request"] = False
     if MATERIAL_ENABLED:
-        checks["single_material"] = OUT.get("material_count") == 1
+        checks["single_material"] = (
+            len(active_materials) == 1
+            and any(_m.get("name") == active_materials[0] for _m in (OUT.get("materials") or []))
+        )
         mat = OUT.get("material", {})
         checks["material_e_matches_request"] = "youngs_modulus_Pa" in mat and _close(mat["youngs_modulus_Pa"], float(MATERIAL_E_PA))
         checks["material_nu_matches_request"] = "poisson_ratio" in mat and _close(mat["poisson_ratio"], float(MATERIAL_NU))
@@ -1704,6 +1739,7 @@ def render_thermal_static_chain_readback(config: ThermalStaticChainSetup) -> str
     material = config.material
     replacements = {
         "@ELEMENT_SIZE_MM@": repr(float(config.element_size_mm)),
+        "@ACTIVE_BODY_INDICES@": json.dumps([int(x) for x in config.active_body_indices]),
         "@MATERIAL_ENABLED@": "True" if material is not None else "False",
         "@MATERIAL_E_PA@": repr(float(material.youngs_modulus_Pa) if material is not None else 0.0),
         "@MATERIAL_NU@": repr(float(material.poisson_ratio) if material is not None else 0.0),
@@ -1748,6 +1784,7 @@ def run_thermal_static_chain(
     version: str = "252",
     finalize_update: bool = True,
     diagnostic_only: bool = False,
+    input_prepared: bool = False,
 ) -> WorkbenchBatchResult:
     """Run one real two-system Steady-State Thermal -> Static Structural job.
 
@@ -1761,28 +1798,35 @@ def run_thermal_static_chain(
     run_dir = Path(round_dir).resolve()
     if not str(run_dir).isascii():
         raise ValueError(f"run_dir 必须为 ASCII 路径: {run_dir}")
-    if run_dir.exists():
+    if not input_prepared and run_dir.exists():
         raise FileExistsError(f"round_dir 已存在，拒绝覆盖旧证据: {run_dir}")
     geometry = Path(geometry_file).resolve()
     if not geometry.is_file():
         raise FileNotFoundError(f"geometry_file 不存在: {geometry}")
+    if input_prepared:
+        input_dir = run_dir / "input"
+        if not run_dir.is_dir() or not input_dir.is_dir():
+            raise FileNotFoundError(
+                f"input_prepared=True 需要预先存在的 run_dir/input: {run_dir}"
+            )
+        staged_geometry = geometry
+    else:
+        pass
     setup_script = render_thermal_static_chain_setup(
         config, diagnostic_only=diagnostic_only, mesh_options=mesh_options
     )
     readback_script = render_thermal_static_chain_readback(config) if finalize_update else None
-    run_dir.mkdir(parents=True)
-    input_dir = run_dir / "input"
-    input_dir.mkdir()
-    staged_name = geometry.name if geometry.name.isascii() else f"model{geometry.suffix.lower()}"
-    staged_geometry = input_dir / staged_name
-    shutil.copy2(geometry, staged_geometry)
+    if not input_prepared:
+        run_dir.mkdir(parents=True)
+        input_dir = run_dir / "input"
+        input_dir.mkdir()
+        staged_name = geometry.name if geometry.name.isascii() else f"model{geometry.suffix.lower()}"
+        staged_geometry = input_dir / staged_name
+        shutil.copy2(geometry, staged_geometry)
 
     def _substitute(text: str) -> str:
         return text.replace("@ROUND_DIR@", str(run_dir).replace("\\", "\\\\"))
 
-    (run_dir / "mech_setup.py").write_text(_substitute(setup_script), encoding="ascii", newline="\n")
-    if readback_script is not None:
-        (run_dir / "mech_readback.py").write_text(_substitute(readback_script), encoding="ascii", newline="\n")
     journal = render_thermal_static_chain_journal(
         run_dir,
         geometry_file=staged_geometry,
@@ -1790,7 +1834,12 @@ def run_thermal_static_chain(
         setup_timeout_s=setup_timeout_s,
         finalize_update=finalize_update,
     )
-    (run_dir / "journal.wbjn").write_text(journal, encoding="ascii", newline="\n")
+    write_runner_scripts(
+        run_dir,
+        setup_text=_substitute(setup_script),
+        readback_text=_substitute(readback_script) if readback_script is not None else None,
+        journal_text=journal,
+    )
     stdout_path = run_dir / "workbench_stdout.log"
     stderr_path = run_dir / "workbench_stderr.log"
     exe = workbench_executable(version)
@@ -1798,10 +1847,13 @@ def run_thermal_static_chain(
     timed_out = False
     deadline = started + float(timeout_s)
     lease_budget = float(timeout_s) if lease_timeout_s is None else float(lease_timeout_s)
+    lease_started = time.monotonic()
     with SolverLease(
         f"cae_auto:{run_dir.name}",
         timeout_s=max(0.0, min(lease_budget, deadline - time.monotonic())),
     ):
+        lease_acquired = time.monotonic()
+        lease_wait_s = round(lease_acquired - lease_started, 3)
         remaining = deadline - time.monotonic()
         if remaining <= 0.0:
             raise TimeoutError("timeout budget exhausted while waiting for solver lease")
@@ -1835,6 +1887,7 @@ def run_thermal_static_chain(
                         ) from exc
     log_path = run_dir / "journal_log.txt"
     journal_log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    solver_exec_s = round(time.monotonic() - lease_acquired, 3)
     return WorkbenchBatchResult(
         returncode=returncode,
         timed_out=timed_out,
@@ -1845,4 +1898,6 @@ def run_thermal_static_chain(
         journal_log=journal_log,
         stdout_path=str(stdout_path),
         stderr_path=str(stderr_path),
+        lease_wait_s=lease_wait_s,
+        solver_exec_s=solver_exec_s,
     )

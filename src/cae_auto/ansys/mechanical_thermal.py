@@ -285,6 +285,26 @@ def check_number(text, expected, label, rel_tol=1e-6):
         raise RuntimeError("%s readback mismatch: got %r expected %r (text=%r)" % (label, got, expected, text))
 
 
+def heat_generation_unit_scale(unit_text):
+    unit = clean_text(unit_text)
+    if "W mm^-1 mm^-1 mm^-1" in unit or "W/mm^3" in unit:
+        return 1e-9
+    if "W m^-1 m^-1 m^-1" in unit or "W/m^3" in unit:
+        return 1.0
+    raise RuntimeError("unexpected heat generation unit: %r" % unit)
+
+
+def film_unit_scale(unit_text):
+    unit = clean_text(unit_text)
+    if not ("C^-1" in unit or "K^-1" in unit):
+        raise RuntimeError("unexpected film coefficient unit: %r" % unit)
+    if "W mm^-1 mm^-1" in unit or "W mm^-2" in unit:
+        return 1e-6
+    if "W m^-1 m^-1" in unit or "W m^-2" in unit:
+        return 1.0
+    raise RuntimeError("unexpected film coefficient unit: %r" % unit)
+
+
 def input_temperature_expected(unit_text, celsius):
     unit = clean_text(unit_text).strip()
     if unit.startswith("K"):
@@ -458,30 +478,33 @@ def main():
         body_geo_id = int(body.GetGeoBody().Id)
         heat_generation = analysis.AddInternalHeatGeneration()
         heat_generation.Location = make_selection([body_geo_id], selection_enum)
-        set_field_output(heat_generation.Magnitude, Quantity(float(HEAT_GENERATION_W_M3), "W m^-1 m^-1 m^-1"))
+        hg_unit = clean_text(heat_generation.Magnitude.Output.Unit)
+        hg_scale = heat_generation_unit_scale(hg_unit)
+        hg_expected = float(HEAT_GENERATION_W_M3) * hg_scale
+        set_field_output(heat_generation.Magnitude, Quantity(hg_expected, hg_unit))
         load_readback["internal_heat_generation"] = field_readback(heat_generation.Magnitude)
         load_readback["internal_heat_generation_unit"] = clean_text(heat_generation.Magnitude.Output.Unit)
         load_readback["internal_heat_generation_location_ids"] = selection_ids(heat_generation.Location)
         load_readback["body_geo_id"] = body_geo_id
         load_readback["body_volume_live"] = clean_text(getattr(body, "Volume", ""))
-        if clean_text(load_readback["internal_heat_generation_unit"]) != "W m^-1 m^-1 m^-1":
-            raise RuntimeError("unexpected heat generation unit: %r" % load_readback["internal_heat_generation_unit"])
-        check_number(load_readback["internal_heat_generation"], float(HEAT_GENERATION_W_M3), "internal_heat_generation")
+        if clean_text(load_readback["internal_heat_generation_unit"]) != hg_unit:
+            raise RuntimeError("unexpected heat generation unit: %r (expected %r)" % (load_readback["internal_heat_generation_unit"], hg_unit))
+        check_number(load_readback["internal_heat_generation"], hg_expected, "internal_heat_generation")
 
     if CONVECTION_ENABLED:
         convection = analysis.AddConvection()
         convection.Location = make_selection(CONVECTION_FACE_IDS, selection_enum)
         film_unit = clean_text(convection.FilmCoefficient.Output.Unit)
-        if not ("W m^-1 m^-1" in film_unit and ("C^-1" in film_unit or "K^-1" in film_unit)):
-            raise RuntimeError("unexpected film coefficient unit: %r" % film_unit)
-        set_field_output(convection.FilmCoefficient, Quantity(float(FILM_COEFFICIENT_W_M2K), film_unit))
+        film_scale = film_unit_scale(film_unit)
+        film_expected = float(FILM_COEFFICIENT_W_M2K) * film_scale
+        set_field_output(convection.FilmCoefficient, Quantity(film_expected, film_unit))
         set_field_output(convection.AmbientTemperature, Quantity("%.12g [C]" % float(AMBIENT_C)))
         load_readback["film_coefficient"] = field_readback(convection.FilmCoefficient)
         load_readback["film_coefficient_unit"] = clean_text(convection.FilmCoefficient.Output.Unit)
         load_readback["ambient_temperature"] = field_readback(convection.AmbientTemperature)
         load_readback["ambient_temperature_unit"] = clean_text(convection.AmbientTemperature.Output.Unit)
         load_readback["convection_location_ids"] = selection_ids(convection.Location)
-        check_number(load_readback["film_coefficient"], float(FILM_COEFFICIENT_W_M2K), "film_coefficient")
+        check_number(load_readback["film_coefficient"], film_expected, "film_coefficient")
         expected = input_temperature_expected(load_readback["ambient_temperature_unit"], AMBIENT_C)
         check_number(load_readback["ambient_temperature"], expected, "ambient_temperature")
 

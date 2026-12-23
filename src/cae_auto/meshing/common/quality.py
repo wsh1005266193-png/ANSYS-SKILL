@@ -259,6 +259,18 @@ def evaluate_custom_exceedance(
             continue
         if rec.get("error"):
             errors.append(f"{name}: {rec.get('error')}")
+        if rec.get("restore_error"):
+            errors.append(f"{name}: {rec.get('restore_error')}")
+        threshold = parse_metric_value(rec.get("threshold"))
+        applied = parse_metric_value(rec.get("applied_limit"))
+        if applied is None:
+            errors.append(f"{name}: applied_limit 缺失或无法解析（阈值是否生效未验证）")
+        elif threshold is not None and abs(applied - threshold) > max(
+            1e-12, 1e-9 * max(1.0, abs(threshold))
+        ):
+            errors.append(
+                f"{name}: applied_limit {applied} != requested threshold {threshold}"
+            )
         pct = parse_metric_value(rec.get("warning_percentage"))
         if pct is None:
             errors.append(f"{name}: warning_percentage 缺失或无法解析")
@@ -266,6 +278,7 @@ def evaluate_custom_exceedance(
             errors.append(f"{name}: 超限占比 {pct / 100.0:.6g} > {max_fraction}")
         actual[name] = {
             "threshold": rec.get("threshold"),
+            "applied_limit": rec.get("applied_limit"),
             "warning_percentage_pct": pct,
             "fraction": None if pct is None else pct / 100.0,
         }

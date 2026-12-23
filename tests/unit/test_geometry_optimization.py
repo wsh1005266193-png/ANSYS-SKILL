@@ -71,6 +71,8 @@ def test_optimize_geometry_file_passes_isolated_command(
     captured: dict[str, object] = {}
 
     def fake_run(command, **kwargs):
+        if len(command) >= 3 and command[1] == "-c":
+            return subprocess.CompletedProcess(command, 0, "", "")
         captured["command"] = command
         captured["kwargs"] = kwargs
         output.write_bytes(b"optimized")
@@ -230,6 +232,8 @@ def test_inspect_geometry_file_validates_counts(
     captured: dict[str, object] = {}
 
     def fake_run(command, **kwargs):
+        if len(command) >= 3 and command[1] == "-c":
+            return subprocess.CompletedProcess(command, 0, "", "")
         captured["command"] = command
         return subprocess.CompletedProcess(command, 0, json.dumps({"counts": {"solids": 1}}), "")
 
@@ -282,6 +286,8 @@ def test_assemble_geometry_parts_accepts_and_validates_payload(
     captured: dict[str, object] = {}
 
     def fake_run(command, **kwargs):
+        if len(command) >= 3 and command[1] == "-c":
+            return subprocess.CompletedProcess(command, 0, "", "")
         captured["command"] = command
         out.write_bytes(b"assembled")
         return subprocess.CompletedProcess(command, 0, json.dumps(_valid_assembly_summary(out, parts)), "")
