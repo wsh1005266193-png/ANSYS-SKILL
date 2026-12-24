@@ -217,6 +217,16 @@ def main(argv: list[str] | None = None) -> int:
     p_peak.add_argument("--set-index", type=int, default=0)
     p_peak.add_argument("--face-tol-mm", type=float, default=1e-3)
 
+    p_viz = sub.add_parser(
+        "export-viz",
+        help="offline RST → 3D viz JSON (surface triangles + nodal fields + peaks; no ANSYS launch)",
+    )
+    p_viz.add_argument("run_dir")
+    p_viz.add_argument("--output", default=None, help="输出路径（默认 <run_dir>/viz_export.json）")
+    p_viz.add_argument("--set-index", type=int, default=0)
+    p_viz.add_argument("--top-n", type=int, default=5)
+    p_viz.add_argument("--rst", default=None, help="可选显式 RST 路径（默认从 run 目录定位）")
+
     p_cand = sub.add_parser(
         "bolt-candidates",
         help="discover coaxial cylindrical hole pairs in an inventory as suggested bolt candidates (no solver launch)",
@@ -654,6 +664,30 @@ def main(argv: list[str] | None = None) -> int:
                 face_tol_mm=args.face_tol_mm,
             )
         except (ValueError, FileNotFoundError, OSError) as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "export-viz":
+        from .post.rst_reader import RstReadError
+        from .post.viz_export import export_run_viz
+
+        try:
+            payload = export_run_viz(
+                args.run_dir,
+                output=args.output,
+                set_index=args.set_index,
+                top_n=args.top_n,
+                rst_path=args.rst,
+            )
+        except (
+            RstReadError,
+            ValueError,
+            TypeError,
+            IndexError,
+            FileNotFoundError,
+            OSError,
+        ) as exc:
             print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
             return 2
         print(json.dumps(payload, ensure_ascii=False, indent=2))

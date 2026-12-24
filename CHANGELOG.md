@@ -2,6 +2,16 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [1.3.3] - 2026-12-24
+
+### Added — 离线 3D 可视化导出（export-viz，供独立 UI 3D 查看器）
+
+- 新增 CLI `export-viz <run_dir>`（`src/cae_auto/post/viz_export.py`）：离线读取 run 目录 RST（`ansys-mapdl-reader`，不启动 ANSYS），剔除 SURF154 等 2D 单元后抽取外表面并三角化，导出表面节点坐标/三角面、节点场（等效应力 von Mises / 位移幅值 / 温度，RST solver-native 单位 StandardNMM：mm/MPa/mm/°C，不转 SI）与等效应力 Top-N 峰值节点，原子写出 `<run_dir>/viz_export.json`（`--output/--set-index/--top-n/--rst` 可选），stdout 返回紧凑摘要。
+- 读 RST 复用 `post/rst_reader.py` 的校验与节点对齐逻辑；多单元类型经 VTK 表面积提取；不写原 RST。
+- 文档：`SKILL.md` 命令表、`README.md` 目录、`docs/ROADMAP.md` §2.1（v1.3.2/v1.3.3 与阶段 C/D 状态）、`GLOSSARY.md`、新增 `docs/adr/0003-standalone-ui-stage-b.md`。
+- 单测：`tests/unit/test_viz_export.py`（7 项：外表面提取/剔除 SURF154、字段对齐与缺节点、峰值排序、输出写入/自定义输出、CLI 成功与拒绝路径）。
+- 离线验证（2026-12-24）：`pytest tests/unit -q` → 3654 passed, 1 skipped（+7）；真机 RST 导出（源 `ui_acpt_cantilever_20261224/r01`）：1410 点 / 2816 三角面，等效应力 0.0168–93.057 MPa、位移 0–0.26024 mm（与 `results.json` 一致）、温度 22 °C、Top-5 峰值节点；证据 `G:/AI/04_tests/v132_ui_acceptance_20261224/viz_export.json`。
+
 ## [1.3.1] - 2026-12-24
 
 ### Added — 链选择门、transient_thermal、新结果链与 shared_model

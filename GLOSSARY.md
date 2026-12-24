@@ -39,3 +39,25 @@ _Avoid_: 不支持链
 
 **单分析链（single-step chain）**：
 只包含一个分析步骤的链（如 `steady_thermal`、`transient_thermal`），链目录中同样需要显式选择。
+
+## 独立仿真 UI
+
+**独立仿真 UI（standalone simulation UI）**：
+用户不经 Agent 对话、直接在本机桌面窗口完成模型输入到结果复核的界面；内核仍调用 ANSYS-SKILL（`cae_auto` CLI 与证据链）。
+_Avoid_: 聊天界面、ZCode 插件
+
+**执行器（executor）**：
+独立仿真 UI 执行仿真任务的执行后端，分为**直连执行器**与**Agent 执行器**，可切换，默认直连执行器。
+_Avoid_: 引擎、内核（内核专指 ANSYS-SKILL）
+
+**直连执行器（direct CLI executor）**：
+UI 以子进程直接调用 `cae_auto.cli` 并解析其 JSON 输出的执行器。
+_Avoid_: 本地服务、HTTP 后端
+
+**Agent 执行器（agent executor）**：
+把 UI 收集的结构化任务按通用命令模板交给外部 Agent CLI（如 `zcode.cmd -p`）执行的执行器；UI 只展示日志并轮询产物。
+_Avoid_: 对话模式、聊天执行
+
+**任务级交接（task-level handoff）**：
+UI 把 study 路径、case 路径与链 id 拼成任务提示交给 Agent，而结构化表单与校验仍由 UI 完成的交互方式。
+_Avoid_: 全权托管、自动代理

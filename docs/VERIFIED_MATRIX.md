@@ -34,6 +34,8 @@
 | 共享模型组 static+modal（`shared_model`） | v1.3.1（工作树；离线+真机） | v1.3.1 工作树（未 commit/tag；manifest 1.3.0） | 2026-12-24 | `G:/AI/04_tests/v131_validation/runs/shared_static_modal/r_sh_sm_01` | `succeeded`、manifest_verified、transport_ok；无预应力结果链接；模态 727.6–8779.9 Hz；静力位移 2.602e-4 m / 应力 9.306e7 Pa |
 | 共享模型组 modal+transient（`shared_model`） | v1.3.1（工作树；离线+真机） | v1.3.1 工作树（未 commit/tag；manifest 1.3.0） | 2026-12-24 | `G:/AI/04_tests/v131_validation/runs/shared_modal_transient/r_sh_mt_01` | `succeeded`、manifest_verified、transport_ok；共享模型无结果传递；模态 973.1–12663.2 Hz，瞬态温度 25.983/25.878/25 C |
 
+| 3D 可视化导出（`export-viz`，v1.3.3） | v1.3.3（未发布；工作树） | v1.3.3 工作树（未 commit/tag） | 2026-12-24 | `G:/AI/04_tests/v132_ui_acceptance_20261224/viz_export.json`（源 RST：`ui_acpt_cantilever_20261224/runs/ui_acpt_cantilever_20261224/r01/proj/proj_files/dp0/SYS/MECH/file.rst`） | 离线读真实 v252 RST：1410 点 / 2816 三角面；等效应力 0.0168–93.057 MPa、位移 0–0.26024 mm 与 results.json 一致；温度 22 °C；Top-5 峰值节点；验收记录见 UI 仓库 `docs/ACCEPTANCE_v0.1.0.md` |
+
 ## 记录格式
 
 `scripts/release_check.py --workspace G:/AI/04_tests/release_<date>` 生成的
