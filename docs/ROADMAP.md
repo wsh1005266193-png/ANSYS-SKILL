@@ -1,7 +1,7 @@
 # ANSYS-SKILL ROADMAP
 
 > 长期任务与路线图；未完成项不得在 SKILL/VERIFIED_MATRIX 中宣称已通过。
-> 状态快照：2026-12-24（v1.3.1 已发布；全流程独立仿真 UI 阶段 B 首版已在 `ANSYS-SKILL-UI` v0.1.0 实现并通过 v252 真机验收；v1.3.3 3D 查看器与内核 `export-viz` 已实现并通过真机 RST 验证；阶段 C 首块装配模式 UI 已实现并通过真机验证；均未提交/未发布）。从 v1.3.1 起每个小版本推进一小块；每个小版本推进可验证的一块并在此登记。
+> 状态快照：2026-12-24（v1.3.1 已发布；全流程独立仿真 UI 阶段 B 首版已在 `ANSYS-SKILL-UI` 实现并通过 v252 真机验收；v1.3.3 3D 查看器与内核 `export-viz` 已实现并通过真机 RST 验证；阶段 C（装配 A/B/C/D、归档/删除）与阶段 D（NSIS 打包/安装/升级/恢复演练，UI v0.2.0）已完成；均未推送/未发布）。从 v1.3.1 起每个小版本推进一小块；每个小版本推进可验证的一块并在此登记。
 
 ## 0. 当前发布状态（v1.3.1，2026-12-24）
 
@@ -59,7 +59,11 @@
   - **装配模式**：新建 Study 装配模式（逐件 A/B/C/D → UI 生成 `assembly.yaml`/`gate1_decisions.yaml` → `start-case --assembly`）；模型/盘点页展示装配子零件与 `body_roles`。真机验证：`ui_asm_acpt_20261224`（plate/block 两件 skip → inventory 36 面，`body_roles={"0":"plate","1":"block"}`）；`ui_asm_bcd_20261224`（plate=B conservative / block=C fine / box=D custom+request，三件 `optimized=true`，`body_roles={"0":"plate","1":"block","2":"box"}`）；证据 `G:/AI/04_tests/v133_ui_assembly_20261224/`。
   - **Study 归档/删除**：`archive_study` 移入 `<study_root>/_archive/<study_id>-<ts>`、`delete_study` 仅限 study_root 下有效 study（真机归档验证 + Rust 单测守卫）；恢复演练见阶段 D。
   - 3D 结果查看器见 §2.1 v1.3.3 条目（同属阶段 C 主流程最后一环）。
-- **阶段 D（planned）**：打包、安装、升级与恢复演练；跨版本数据兼容与离线模式。
+- **阶段 D（verified，UI v0.2.0，2026-12-24）**：打包、安装、升级与恢复演练；跨版本数据兼容与离线模式。
+  - NSIS 安装包构建（`npm run tauri build -- --bundles nsis`，0.1.0/0.2.0 两个安装包）；安装包仅含 UI 壳（Rust + 内嵌前端，约 1.7 MB），内核/Python 运行时外置；
+  - 安装到沙箱 → 0.1.0→0.2.0 覆盖升级（`VersionInfo` 0.1.0→0.2.0、`settings.json` SHA 不变）→ 已安装版启动列出 study；
+  - 恢复演练：`_archive` 归档目录移回可被列表识别；损坏 `settings.json` 启动回退默认设置并正常工作（还原备份校验 SHA）；跨版本数据 schema_version 1.0 未变；
+  - 边界：未签名（SmartScreen 可能提示）、仅 NSIS x64；静默安装会自动拉起应用；详细步骤与证据见 UI 仓库 `docs/PACKAGING.md` 与 `G:/AI/04_tests/v133_ui_packaging_20261224/`。
 
 **约束**：每个小版本至少推进一个可验证块并在本文件登记状态；未完成的 UI 能力不得在 README/SKILL/VERIFIED_MATRIX 宣称已支持。
 
