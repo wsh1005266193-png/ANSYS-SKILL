@@ -52,7 +52,7 @@
   - 运行：`run-case` 启动 / 日志 / 取消 / 超时；双执行器（默认直连 CLI，Agent 模式可选）。
   - 结果/复核：指标表格（`pipeline_result.json`/`results.json`）+ 已有静态图 + 四栏 review 摘要 + `record-adoption` 表单记录。
   - 验收：UI 后端离线单测 + CLI mock；v252 真机以 `cases/_benchmarks/cantilever_static` 的 STEP 从 UI 走完全流程并与 CLI 直跑对照；真机证据入 `G:/AI/04_tests/`，在 UI 仓库独立记录。
-  - **状态（2026-12-24）**：已在 UI 仓库实现并通过 v252 真机验收（study `ui_acpt_cantilever_20261224`，证据 `G:/AI/04_tests/v132_ui_acceptance_20261224/`，记录见 UI 仓库 `docs/ACCEPTANCE_v0.1.0.md`）；离线 vitest 23 + Rust 9 通过；真机 `run-case` 81.844 s succeeded，指标与 CLI 直跑一致；Agent 执行器以 stub 验证任务级交接（单参数 prompt、cwd、日志流、退出），未配置模板时置灰。
+  - **状态（2026-12-24）**：已在 UI 仓库实现并通过 v252 真机验收（study `ui_acpt_cantilever_20261224`，证据 `G:/AI/04_tests/v132_ui_acceptance_20261224/`，记录见 UI 仓库 `docs/ACCEPTANCE_v0.1.0.md`）；离线 vitest 38 + Rust 12 通过；真机 `run-case` 81.844 s succeeded，指标与 CLI 直跑一致；Agent 执行器已用 stub 验证通道并以本机 zcode CLI 0.18.4 headless 真实验证任务级交接（plan→run-case→review-run；`agentreal01` succeeded 116.8 s、readback ok），未配置模板时置灰。
 - **v1.3.3（verified，UI 仓库未发版；2026-12-24）— 3D 结果查看器 + 内核导出契约**：ANSYS-SKILL 新增导出命令 `export-viz`（读 RST → 外表面三角网/表面节点场/峰值记录，不重开 ANSYS）；UI 消费契约产物并用 three.js 展示网格几何 + 结果云图（字段切换+色标）+ 峰值节点标记。
   - **状态（2026-12-24）**：`export-viz <run_dir>` 已实现（`post/viz_export.py`，默认写 `<run_dir>/viz_export.json`，solver-native 单位 StandardNMM，字段含等效应力/位移幅值/温度与 Top-N 峰值）；UI 结果页新增 3D 视图（`ResultViewer3D.tsx`，three.js：旋转/缩放/平移、字段切换、色标、峰值红球、重置视角）。真机验证：验收 run `r01` 导出 1410 点 / 2816 三角面、等效应力 0.0168–93.057 MPa、位移 0–0.26024 mm，与 `results.json` 指标一致；证据 `G:/AI/04_tests/v132_ui_acceptance_20261224/`（`viz_export.json`、`ui_3d_viewer_*.png`、`pytest_full_after_v133.log`）。离线：pytest 3654 passed / 1 skipped（+7 新增），UI vitest 30 passed，Rust 9 passed。
 - **阶段 C（verified，2026-12-24）**：图形界面完整主流程。
