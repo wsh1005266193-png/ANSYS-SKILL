@@ -21,17 +21,30 @@ import math
 from dataclasses import dataclass
 
 from cae_auto.contract.models import (
+    AnalysisChainSpec,
     CaseSpec,
     FatigueSpec,
     HarmonicResponseSpec,
     ShockSrsSpec,
     TransientStructuralSpec,
+    TransientThermalSpec,
     WorkflowStep,
 )
 from cae_auto.materials import MaterialLibraryError, resolve_structural_material
 
 ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION = "static_prestressed_modal_random_vibration"
 ROUTE_PRESTRESSED_MODAL = "static_prestressed_modal"
+ROUTE_STEADY_THERMAL_TRANSIENT_THERMAL = "steady_thermal_transient_thermal"
+ROUTE_STATIC_TRANSIENT_STRUCTURAL = "static_transient_structural"
+ROUTE_PRESTRESSED_MODAL_RESPONSE_SPECTRUM_SRS = (
+    "static_prestressed_modal_response_spectrum_srs"
+)
+ROUTE_PRESTRESSED_MODAL_HARMONIC_RESPONSE = (
+    "static_prestressed_modal_harmonic_response"
+)
+ROUTE_PRESTRESSED_MODAL_TRANSIENT_STRUCTURAL = (
+    "static_prestressed_modal_transient_structural"
+)
 
 _SUPPORTED_CHAINS: dict[tuple[str, ...], str] = {
     ("static_structural", "modal"): ROUTE_PRESTRESSED_MODAL,
@@ -45,6 +58,17 @@ _SUPPORTED_CHAINS: dict[tuple[str, ...], str] = {
     ("modal", "harmonic_response"): "harmonic_response",
     ("modal", "transient_structural"): "transient_structural",
     ("static_structural", "topology_optimization"): "static_topology_optimization",
+    ("steady_thermal", "transient_thermal"): ROUTE_STEADY_THERMAL_TRANSIENT_THERMAL,
+    ("static_structural", "transient_structural"): ROUTE_STATIC_TRANSIENT_STRUCTURAL,
+    ("static_structural", "modal", "response_spectrum_srs"): (
+        ROUTE_PRESTRESSED_MODAL_RESPONSE_SPECTRUM_SRS
+    ),
+    ("static_structural", "modal", "harmonic_response"): (
+        ROUTE_PRESTRESSED_MODAL_HARMONIC_RESPONSE
+    ),
+    ("static_structural", "modal", "transient_structural"): (
+        ROUTE_PRESTRESSED_MODAL_TRANSIENT_STRUCTURAL
+    ),
 }
 SUPPORTED_ROUTES = tuple(_SUPPORTED_CHAINS.values())
 
@@ -90,8 +114,11 @@ class WorkflowPlan:
         }
 
 
-def _topological_order(case: CaseSpec) -> list[WorkflowStep]:
-    steps = case.workflow
+def _topological_order(
+    case: CaseSpec, *, steps: list[WorkflowStep] | None = None
+) -> list[WorkflowStep]:
+    if steps is None:
+        steps = case.workflow
     if steps is None:
         raise UnsupportedWorkflow("case 未提供 workflow")
     by_id = {step.id: step for step in steps}
@@ -114,7 +141,52 @@ def _topological_order(case: CaseSpec) -> list[WorkflowStep]:
     return ordered
 
 
-def plan_workflow(case: CaseSpec) -> WorkflowPlan:
+def _explicit_chain_kinds(case: CaseSpec) -> tuple[str, ...] | None:
+    """Return catalog steps for an explicit analysis_chain (or None)."""
+    chain = case.analysis_chain
+    if chain is None:
+        return None
+    from .chain_catalog import CHAIN_BY_ID, CHAIN_BY_STEPS
+
+    if isinstance(chain, str):
+        entry = CHAIN_BY_ID.get(chain)
+        if entry is None:
+            raise UnsupportedWorkflow(f"analysis_chain 未注册: {chain!r}")
+        return entry.steps
+    assert isinstance(chain, AnalysisChainSpec)
+    if chain.id is not None:
+        entry = CHAIN_BY_ID.get(chain.id)
+        if entry is None:
+            raise UnsupportedWorkflow(f"analysis_chain 未注册: {chain.id!r}")
+        return entry.steps
+    if chain.type == "shared_model" or chain.analyses is not None:
+        raise UnsupportedWorkflow("shared_model 共享模型组不是线性 workflow 链")
+    assert chain.steps is not None
+    entry = CHAIN_BY_STEPS.get(tuple(chain.steps))
+    return entry.steps if entry is not None else tuple(chain.steps)
+
+
+def _workflow_steps_for_plan(
+    case: CaseSpec,
+) -> tuple[list[WorkflowStep], tuple[str, ...] | None]:
+    explicit_kinds = _explicit_chain_kinds(case)
+    if case.workflow is not None:
+        return list(case.workflow), explicit_kinds
+    if explicit_kinds is None:
+        raise UnsupportedWorkflow("case 未提供 workflow")
+    if len(explicit_kinds) < 2:
+        raise UnsupportedWorkflow("单分析链不走 workflow 计划；请直接使用单分析入口")
+    steps: list[WorkflowStep] = []
+    previous: str | None = None
+    for index, kind in enumerate(explicit_kinds):
+        step_id = (f"step_{index + 1}_{kind}")[:32]
+        depends = [] if previous is None else [previous]
+        steps.append(WorkflowStep(id=step_id, kind=kind, depends_on=depends))
+        previous = step_id
+    return steps, explicit_kinds
+
+
+def plan_workflow(case: CaseSpec, *, allow_model_default_material: bool = False) -> WorkflowPlan:
     """Validate the declared linear workflow and return a dispatchable plan.
 
     Every top-level physics section must be covered by the workflow and every
@@ -131,8 +203,14 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
             "workflow 不使用顶层 coupling 字段；热-结构链请用 steady_thermal -> static_structural 步骤表达"
         )
 
-    ordered = _topological_order(case)
+    plan_steps, explicit_kinds = _workflow_steps_for_plan(case)
+    ordered = _topological_order(case, steps=plan_steps)
     kinds = tuple(step.kind for step in ordered)
+    if explicit_kinds is not None and tuple(kinds) != tuple(explicit_kinds):
+        raise UnsupportedWorkflow(
+            "analysis_chain 与 workflow 步骤不一致："
+            f"analysis_chain={list(explicit_kinds)!r}, workflow={list(kinds)!r}"
+        )
     route = _SUPPORTED_CHAINS.get(kinds)
     if route is None:
         raise UnsupportedWorkflow(
@@ -168,9 +246,12 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
             f"{ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION} 链支持多材料）；"
             f"收到 {len(case.materials)} 条 materials"
         )
-    thermal_chain = "steady_thermal" in kinds
+    has_steady_thermal = "steady_thermal" in kinds
+    has_transient_thermal = "transient_thermal" in kinds
+    thermal_chain = has_steady_thermal or has_transient_thermal
+    thermal_label = "steady_thermal" if has_steady_thermal else "transient_thermal"
     if thermal_chain and len(case.materials) != 1:
-        raise UnsupportedWorkflow("workflow 的 steady_thermal 链只支持单材料")
+        raise UnsupportedWorkflow(f"workflow 的 {thermal_label} 链只支持单材料")
     # SRS v0.7.0 can run on the imported model's default material (no explicit
     # properties); every other routed chain requires E/nu/rho, either explicit
     # or resolvable from the grade library (thermal chain also needs k/cp).
@@ -192,6 +273,8 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
     for material in case.materials:
         material_props = material.properties
         if material_props is None and requires_explicit_properties:
+            if thermal_chain and allow_model_default_material:
+                continue
             try:
                 resolved_material = resolve_structural_material(
                     material, applied_fields=applied_fields
@@ -228,21 +311,22 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
         )
 
     if thermal_chain:
-        if props is None:
+        if props is None and not allow_model_default_material:
             raise UnsupportedWorkflow(
-                "workflow 的 steady_thermal 链需要单材料 E/nu/rho + k/cp"
-                "（显式 properties 或材质库 grade）；workflow 入口不支持 allow_model_default_material 回退"
+                f"workflow 的 {thermal_label} 链需要单材料 E/nu/rho + k/cp"
+                "（显式 properties 或材质库 grade），或显式 allow_model_default_material=True 使用模型默认材料"
             )
-        missing_kcp = [
-            name
-            for name in ("thermal_conductivity_W_mK", "specific_heat_J_kgK")
-            if getattr(props, name) is None
-        ]
-        if missing_kcp:
-            raise UnsupportedWorkflow(
-                "workflow 的 steady_thermal 链统一材料卡需要同时给出 k/cp；缺少 "
-                + ", ".join(missing_kcp)
-            )
+        if props is not None:
+            missing_kcp = [
+                name
+                for name in ("thermal_conductivity_W_mK", "specific_heat_J_kgK")
+                if getattr(props, name) is None
+            ]
+            if missing_kcp:
+                raise UnsupportedWorkflow(
+                    f"workflow 的 {thermal_label} 链统一材料卡需要同时给出 k/cp；缺少 "
+                    + ", ".join(missing_kcp)
+                )
 
     # ---- static inputs ----
     if "static_structural" in kinds:
@@ -272,16 +356,18 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
 
     # ---- thermal inputs ----
     if thermal_chain and case.thermal is None:
-        raise UnsupportedWorkflow("workflow 含 steady_thermal 步骤，但 case.thermal 未提供")
+        raise UnsupportedWorkflow(
+            f"workflow 含 {thermal_label} 步骤，但 case.thermal 未提供"
+        )
     if thermal_chain and case.thermal is not None:
         thermal = case.thermal
         if len(thermal.sources) != 1:
             raise UnsupportedWorkflow(
-                f"workflow 的 steady_thermal 链只支持恰好一个热源；收到 {len(thermal.sources)} 个"
+                f"workflow 的 {thermal_label} 链只支持恰好一个热源；收到 {len(thermal.sources)} 个"
             )
         if thermal.ambient_C is None:
             raise UnsupportedWorkflow(
-                "workflow 的 steady_thermal 链需要显式 thermal.ambient_C"
+                f"workflow 的 {thermal_label} 链需要显式 thermal.ambient_C"
                 "（supports 定温面温度/对流环境温度）"
             )
         if thermal.convection_W_m2K is not None and not thermal.convection_targets:
@@ -293,6 +379,27 @@ def plan_workflow(case: CaseSpec) -> WorkflowPlan:
         raise UnsupportedWorkflow(
             "case.thermal 已提供，但 workflow 未编排 steady_thermal 步骤"
         )
+    if has_transient_thermal and case.transient_thermal is None:
+        raise UnsupportedWorkflow(
+            "workflow 含 transient_thermal 步骤，但 case.transient_thermal 未提供"
+        )
+    if not has_transient_thermal and case.transient_thermal is not None:
+        raise UnsupportedWorkflow(
+            "case.transient_thermal 已提供，但 workflow 未编排 transient_thermal 步骤"
+        )
+    if has_transient_thermal and case.transient_thermal is not None:
+        tt = _validated_block(
+            case.transient_thermal, TransientThermalSpec, "transient_thermal"
+        )
+        if has_steady_thermal and tt.initial_temperature_C is not None:
+            raise UnsupportedWorkflow(
+                "workflow 的 steady_thermal -> transient_thermal 链不能同时给 "
+                "transient_thermal.initial_temperature_C（初始温度由稳态温度场传递）"
+            )
+        if not has_steady_thermal and tt.initial_temperature_C is None:
+            raise UnsupportedWorkflow(
+                "workflow 的 transient_thermal 链需要显式 transient_thermal.initial_temperature_C"
+            )
 
     # ---- random vibration inputs ----
     has_rv_block = "random_vibration" in kinds

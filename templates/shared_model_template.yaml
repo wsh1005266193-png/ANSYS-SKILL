@@ -1,0 +1,67 @@
+# v1.3.1 链选择模板（共享模型组：analysis_chain: {type: shared_model, analyses: [...]}）
+#
+# 运行（仓库根目录，使用 .venv）：
+#   $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli chains --json
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
+#
+# 占位 selection_rules 必须用 inventory 输出的真实 body/face ID 替换；模板不是直接可跑组合。
+# 字段契约见 src/cae_auto/contract/models.py；链语义/限制见 docs/WORKFLOW_CHAINS.md §8。
+#
+# 共享模型组：至少 2 个不同类型的基础分析，允许集合 static_structural / steady_thermal /
+# transient_thermal / modal；所有分析共享 Geometry / Engineering Data / Model(Mesh)，
+# 各分析独立求解、无结果传递；不能把有结果传递的组合（如 static→modal 预应力）配成共享组。
+# 每个分析使用对应顶层输入块：
+#   static_structural -> loads / gravity + supports + materials
+#   steady_thermal    -> thermal + supports + materials
+#   transient_thermal -> thermal + transient_thermal(initial_temperature_C 必填) + supports + materials
+#   modal             -> supports + materials
+# 典型组合示例：static+steady、steady+transient、static+modal、modal+transient、四类全选。
+# 模板默认给 static+steady；删除不需要的顶层块并修改 analyses 列表即可（必须保持一致）。
+
+schema_version: '1.0'
+case_id: SHARED_MODEL_TEMPLATE
+title: 'Shared-model group: independent analyses sharing geometry/material/mesh (no
+  result transfer)'
+model:
+  file: input/model.step
+  units: mm
+materials:
+- target: body:beam
+  grade: CUSTOM-K121-CP900
+  properties:
+    youngs_modulus_Pa: 200000000000.0
+    poisson_ratio: 0.3
+    density_kg_m3: 7850.0
+    thermal_conductivity_W_mK: 121.0
+    specific_heat_J_kgK: 900.0
+supports:
+- type: fixed
+  target: face:F_sink
+thermal:
+  sources:
+  - target: body:beam
+    power_W: 10.0
+  ambient_C: 25.0
+selection_rules:
+  body:beam:
+    mode: body_name
+    names:
+    - REPLACE_WITH_REAL_BODY_NAME
+  face:F_sink:
+    mode: face_ids
+    ids:
+    - 1
+gravity:
+  direction:
+  - 0.0
+  - 0.0
+  - -1.0
+  acceleration_m_s2: 9.80665
+analysis_chain:
+  type: shared_model
+  analyses:
+  - static_structural
+  - steady_thermal

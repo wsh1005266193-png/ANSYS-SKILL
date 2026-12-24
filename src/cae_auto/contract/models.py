@@ -315,6 +315,69 @@ class ThermalSpec(StrictModel):
         return self
 
 
+class ThermalHistoryPoint(StrictModel):
+    """A time-history point for a transient-thermal boundary value."""
+
+    time_s: NonNegativeFinite
+    value: float = Field(allow_inf_nan=False)
+
+
+class TransientThermalSpec(StrictModel):
+    """Linear transient-thermal controls (v1.3.1).
+
+    Spatial heat boundaries live in the top-level ``thermal`` block; this
+    block owns time stepping, initial temperature and optional time histories.
+    ``initial_temperature_C`` is required for a standalone transient-thermal
+    analysis and must be omitted for ``steady_thermal -> transient_thermal``
+    (the steady temperature field supplies the initial temperature).
+    """
+
+    end_time_s: PositiveFinite
+    time_step_s: PositiveFinite
+    initial_temperature_C: float | None = Field(
+        default=None, gt=-273.15, allow_inf_nan=False
+    )
+    source_history: list[ThermalHistoryPoint] | None = Field(default=None, min_length=2)
+    sink_temperature_history: list[ThermalHistoryPoint] | None = Field(default=None, min_length=2)
+    convection_ambient_history: list[ThermalHistoryPoint] | None = Field(default=None, min_length=2)
+    convection_coefficient_history: list[ThermalHistoryPoint] | None = Field(default=None, min_length=2)
+
+    @model_validator(mode="after")
+    def validate_transient_thermal(self) -> "TransientThermalSpec":
+        if self.time_step_s > self.end_time_s:
+            raise ValueError("transient_thermal.time_step_s 不能大于 end_time_s")
+        checks = (
+            ("source_history", self.source_history, None),
+            ("sink_temperature_history", self.sink_temperature_history, -273.15),
+            ("convection_ambient_history", self.convection_ambient_history, -273.15),
+            ("convection_coefficient_history", self.convection_coefficient_history, 0.0),
+        )
+        for label, history, lower in checks:
+            if history is None:
+                continue
+            times = [point.time_s for point in history]
+            if times[0] != 0:
+                raise ValueError(f"transient_thermal.{label} 必须从 time_s=0 开始")
+            _require_increasing(times, f"transient_thermal.{label}.time_s")
+            if times[-1] > self.end_time_s:
+                raise ValueError(
+                    f"transient_thermal.{label} 末点 time_s 不能超过 end_time_s"
+                )
+            if lower is not None and any(point.value <= lower for point in history):
+                raise ValueError(
+                    f"transient_thermal.{label} 的 value 必须大于 {lower}"
+                )
+        if self.source_history is not None and any(
+            point.value < 0 for point in self.source_history
+        ):
+            raise ValueError("transient_thermal.source_history 的 value 不能为负（热源功率需 >= 0）")
+        if self.source_history is not None and all(
+            point.value == 0 for point in self.source_history
+        ):
+            raise ValueError("transient_thermal.source_history 不能全为 0")
+        return self
+
+
 class PsdPoint(StrictModel):
     frequency_Hz: PositiveFinite
     psd_g2_Hz: NonNegativeFinite
@@ -388,6 +451,62 @@ ShockSpec = Annotated[
 ]
 
 
+WorkflowKind = Literal[
+    "static_structural",
+    "steady_thermal",
+    "transient_thermal",
+    "modal",
+    "random_vibration",
+    "response_spectrum_srs",
+    "harmonic_response",
+    "transient_structural",
+    "fatigue",
+    "topology_optimization",
+]
+
+AnalysisChainId = Annotated[
+    str, Field(min_length=2, max_length=64, pattern=r"^[a-z][a-z0-9_]{1,63}$")
+]
+
+
+class AnalysisChainSpec(StrictModel):
+    """Structured chain selection for custom result chains or shared-model groups.
+
+    - ``analysis_chain: static_modal`` (string) selects a catalog chain;
+    - ``analysis_chain: {steps: [static_structural, modal]}`` asks the gate to
+      classify a custom result-coupled kind sequence;
+    - ``analysis_chain: {type: shared_model, analyses: [static_structural,
+      steady_thermal]}`` selects a free shared-model analysis group.
+    """
+
+    id: AnalysisChainId | None = None
+    type: Literal["result_coupled", "shared_model"] | None = None
+    steps: list[WorkflowKind] | None = None
+    analyses: list[WorkflowKind] | None = None
+
+    @model_validator(mode="after")
+    def validate_chain_selection(self) -> "AnalysisChainSpec":
+        if self.id is not None:
+            if any(item is not None for item in (self.type, self.steps, self.analyses)):
+                raise ValueError("analysis_chain.id 不能与 type/steps/analyses 同时给")
+            return self
+        if self.type == "shared_model":
+            if self.steps is not None:
+                raise ValueError("shared_model 组不能给 steps")
+            if not self.analyses:
+                raise ValueError("shared_model 组必须给非空 analyses 列表")
+            return self
+        if self.steps is not None:
+            if self.type not in (None, "result_coupled"):
+                raise ValueError("steps 只用于 result_coupled 自定义链")
+            if self.analyses is not None:
+                raise ValueError("result_coupled 自定义链不能给 analyses")
+            if not self.steps:
+                raise ValueError("analysis_chain.steps 不能为空")
+            return self
+        raise ValueError("analysis_chain 对象必须给 id、type=shared_model+analyses 或 steps")
+
+
 class WorkflowStep(StrictModel):
     """One declarative task block in a multi-stage analysis workflow.
 
@@ -398,17 +517,7 @@ class WorkflowStep(StrictModel):
     """
 
     id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_\-]{0,31}$")
-    kind: Literal[
-        "static_structural",
-        "steady_thermal",
-        "modal",
-        "random_vibration",
-        "response_spectrum_srs",
-        "harmonic_response",
-        "transient_structural",
-        "fatigue",
-        "topology_optimization",
-    ]
+    kind: WorkflowKind
     depends_on: list[str] = Field(default_factory=list)
 
     @field_validator("depends_on")
@@ -799,6 +908,7 @@ class CaseSpec(StrictModel):
     supports: list[FixedSupport] = Field(min_length=1)
     bolts: list[BoltSpec] = Field(default_factory=list)
     thermal: ThermalSpec | None = None
+    transient_thermal: TransientThermalSpec | None = None
     random_vibration: RandomVibrationSpec | None = None
     shock: ShockSpec | None = None
     coupling: Literal["thermal_structural_one_way"] | None = None
@@ -808,6 +918,7 @@ class CaseSpec(StrictModel):
     topology_optimization: TopologyOptimizationSpec | None = None
     mesh: MeshSpec | None = None
     workflow: list[WorkflowStep] | None = None
+    analysis_chain: AnalysisChainId | AnalysisChainSpec | None = None
     requested_metrics: list[str] = Field(default_factory=list)
     selection_rules: dict[Selector, SelectionRule] = Field(default_factory=dict)
 
@@ -816,6 +927,21 @@ class CaseSpec(StrictModel):
         bolt_ids = [b.id for b in self.bolts]
         if len(bolt_ids) != len(set(bolt_ids)):
             raise ValueError("bolts.id 不能重复")
+        return self
+
+    @model_validator(mode="after")
+    def validate_analysis_chain_metadata(self) -> "CaseSpec":
+        chain = self.analysis_chain
+        if chain is None:
+            return self
+        if self.coupling is not None:
+            raise ValueError(
+                "analysis_chain 与 coupling 不能同时使用；"
+                "热-结构链请选 analysis_chain=steady_thermal_static_structural"
+            )
+        if isinstance(chain, AnalysisChainSpec) and chain.type == "shared_model":
+            if self.workflow is not None:
+                raise ValueError("shared_model 共享模型组不能同时给 workflow")
         return self
 
     @model_validator(mode="after")

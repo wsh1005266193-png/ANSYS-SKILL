@@ -162,5 +162,11 @@ def test_offline_preview_supported_single_route_and_mixed_blocker(tmp_path: Path
     p.write_text(__import__("yaml").safe_dump(mixed_case), encoding="utf-8")
     preview = preview_case(p)
     assert preview["one_shot_supported"] is False
-    assert "thermal + static" in " ".join(preview["blockers"])
+    assert "chain_selection" in preview["required_confirmations"]
+    assert preview["chain_gate"]["selection_required"] is True
+    assert any(
+        item["chain_id"] == "steady_thermal_static_structural"
+        for item in preview["chain_options"]
+    )
+    assert any(item["chain_id"] == "shared_model" for item in preview["chain_options"])
     assert preview["missing_selection_rules"] == ["body:b", "face:f", "face:l"]

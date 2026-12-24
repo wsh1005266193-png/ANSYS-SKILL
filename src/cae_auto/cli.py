@@ -53,6 +53,27 @@ def main(argv: list[str] | None = None) -> int:
         help="output format (json default; markdown report)",
     )
 
+    p_chains = sub.add_parser(
+        "chains",
+        help="list selectable analysis chains, link types and shared-model rules (offline)",
+    )
+    p_chains.add_argument("--json", action="store_true", help="JSON output (default)")
+    p_chains.add_argument(
+        "--supported-only",
+        action="store_true",
+        help="only list implemented chains (hide planned entries)",
+    )
+    p_chains.add_argument(
+        "--check",
+        default=None,
+        help="comma-separated analysis kinds to classify as a custom result-coupled chain",
+    )
+    p_chains.add_argument(
+        "--check-shared",
+        default=None,
+        help="comma-separated analysis kinds to classify as a shared-model group",
+    )
+
     p_plan = sub.add_parser("plan", help="offline intake preview (no solver launch)")
     p_plan.add_argument("case_yaml")
     p_plan.add_argument("--inventory", default=None)
@@ -638,6 +659,36 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
     try:
+        if args.command == "chains":
+            from .planning.chain_catalog import (
+                classify_result_chain_kinds,
+                classify_shared_model_kinds,
+                list_chains,
+                shared_model_spec,
+            )
+
+            if args.check is not None or args.check_shared is not None:
+                kinds = [
+                    item.strip()
+                    for item in (args.check or args.check_shared or "").split(",")
+                    if item.strip()
+                ]
+                if args.check_shared is not None:
+                    payload = classify_shared_model_kinds(kinds)
+                else:
+                    payload = classify_result_chain_kinds(kinds)
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                feasibility = payload.get("feasibility")
+                if feasibility in ("infeasible", "feasible_not_implemented"):
+                    return 2
+                return 0
+            payload = {
+                "status": "ok",
+                "chains": list_chains(include_planned=not args.supported_only),
+                "shared_model": shared_model_spec(),
+            }
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
         if args.command == "inventory":
             output = run_inventory_for_case(
                 args.case_yaml,

@@ -49,6 +49,32 @@ from cae_auto.ansys import (
     run_thermal_static_chain,
     run_thermal_structural_coupled,
 )
+from cae_auto.ansys.prestressed_modal_harmonic import (
+    render_prestressed_modal_harmonic_readback,
+    render_prestressed_modal_harmonic_setup,
+)
+from cae_auto.ansys.prestressed_modal_transient import (
+    render_prestressed_modal_transient_readback,
+    render_prestressed_modal_transient_setup,
+)
+from cae_auto.ansys.prestressed_modal_shock import (
+    render_prestressed_modal_shock_readback,
+    render_prestressed_modal_shock_setup,
+    run_prestressed_modal_shock,
+)
+from cae_auto.ansys.transient_thermal import (
+    render_transient_thermal_readback,
+    render_transient_thermal_setup,
+)
+from cae_auto.ansys.thermal_transient_chain import (
+    render_thermal_transient_chain_readback,
+    render_thermal_transient_chain_setup,
+    run_thermal_transient_chain,
+)
+from cae_auto.ansys.shared_model import (
+    render_shared_model_readback,
+    render_shared_model_setup,
+)
 from cae_auto.contract import load_case_file
 from cae_auto.contract.models import CaseSpec
 from cae_auto.quantity import (
@@ -60,6 +86,13 @@ from cae_auto.quantity import (
 from cae_auto.planning import (
     ROUTE_PRESTRESSED_MODAL,
     ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION,
+    ROUTE_PRESTRESSED_MODAL_RESPONSE_SPECTRUM_SRS,
+    ROUTE_PRESTRESSED_MODAL_HARMONIC_RESPONSE,
+    ROUTE_PRESTRESSED_MODAL_TRANSIENT_STRUCTURAL,
+    ROUTE_STATIC_TRANSIENT_STRUCTURAL,
+    ROUTE_STEADY_THERMAL_TRANSIENT_THERMAL,
+    build_prestressed_modal_harmonic_setup_from_case,
+    build_prestressed_modal_transient_setup_from_case,
     build_modal_random_setup_from_case,
     build_modal_shock_setup_from_case,
     build_coupled_thermal_structural_from_case,
@@ -76,6 +109,19 @@ from cae_auto.planning import (
     plan_workflow,
 )
 from cae_auto.planning.bolts_resolver import build_bolt_connection_from_case
+from cae_auto.planning.chain_gate import evaluate_chain_gate
+from cae_auto.planning.prestressed_modal_shock_resolver import (
+    build_prestressed_modal_shock_setup_from_case,
+)
+from cae_auto.planning.transient_thermal_resolver import (
+    build_transient_thermal_setup_from_case,
+)
+from cae_auto.planning.thermal_transient_chain_resolver import (
+    build_thermal_transient_chain_setup_from_case,
+)
+from cae_auto.planning.shared_model_resolver import (
+    build_shared_model_setup_from_case,
+)
 from cae_auto.run_manifest import (
     atomic_write_json,
     begin_stage,
@@ -240,6 +286,12 @@ def _resolve_mesh_options(case: CaseSpec, *, element_size_mm: float) -> tuple[An
             ("ElementQuality", float(merged["min_element_quality"])),
             ("Skewness", float(merged["max_skewness"])),
             ("AspectRatio", float(merged["max_aspect_ratio"])),
+        )
+    if bool(getattr(spec, "use_adaptive_sizing", None) or False):
+        raise ValueError(
+            "case.mesh.use_adaptive_sizing=true 当前求解模板统一要求并回读 "
+            "UseAdaptiveSizing=False（v252 自适应尺寸会忽略显式 ElementSize）；"
+            "run_case 暂不支持 true，请设为 false 或改用独立 mesh 预览"
         )
     return (
         MeshOptions(
@@ -447,21 +499,31 @@ def preview_case(
     families: list[str] = []
     blockers: list[str] = []
     required_confirmations: list[str] = []
+    chain_warnings: list[str] = []
     workflow_dict: dict[str, Any] | None = None
     workflow_error: str | None = None
     workflow_route: str | None = None
+    chain_gate = None
     if case.workflow is not None:
         try:
-            workflow_plan = plan_workflow(case)
+            workflow_plan = plan_workflow(case, allow_model_default_material=allow_model_default_material)
             families = [step.kind for step in workflow_plan.steps]
             workflow_dict = workflow_plan.to_dict()
             workflow_route = workflow_plan.route
+            chain_gate = evaluate_chain_gate(
+                case,
+                route=workflow_route,
+                workflow_kinds=[step.kind for step in workflow_plan.steps],
+            )
         except Exception as exc:
             workflow_error = str(exc)
             families = [step.kind for step in case.workflow]
+            chain_gate = evaluate_chain_gate(case)
     else:
         if case.thermal is not None:
             families.append("steady_thermal")
+        if case.transient_thermal is not None:
+            families.append("transient_thermal")
         if case.loads or case.gravity is not None:
             families.append("static")
         if case.random_vibration is not None:
@@ -476,6 +538,22 @@ def preview_case(
             families.append("fatigue")
         if case.topology_optimization is not None:
             families.append("topology_optimization")
+        chain_gate = evaluate_chain_gate(case)
+        if (
+            chain_gate is not None
+            and case.analysis_chain is not None
+            and not chain_gate.selection_required
+            and not chain_gate.blocker
+            and chain_gate.route not in (None, "shared_model")
+            and len(chain_gate.steps) >= 2
+        ):
+            try:
+                workflow_plan = plan_workflow(case, allow_model_default_material=allow_model_default_material)
+                workflow_dict = workflow_plan.to_dict()
+                workflow_route = workflow_plan.route
+                families = [step.kind for step in workflow_plan.steps]
+            except Exception as exc:
+                workflow_error = str(exc)
     if case.bolts:
         families.append("bolt_connections")
     if not bundle.model_path.is_file():
@@ -502,8 +580,23 @@ def preview_case(
                 blockers.append("inventory 不是 JSON 对象")
     if workflow_error is not None:
         blockers.append(f"workflow: {workflow_error}")
+    if chain_gate is not None:
+        if chain_gate.blocker:
+            blockers.append(chain_gate.blocker)
+        if chain_gate.selection_required and "chain_selection" not in required_confirmations:
+            required_confirmations.append("chain_selection")
+        chain_warnings.extend(chain_gate.warnings)
     non_bolt_families = [f for f in families if f != "bolt_connections"]
-    if case.workflow is None:
+    structured_chain = bool(
+        chain_gate
+        and (
+            chain_gate.route == "shared_model"
+            or (chain_gate.steps and len(chain_gate.steps) > 1)
+        )
+    )
+    if case.workflow is None and case.analysis_chain is None and not (
+        chain_gate and chain_gate.selection_required
+    ):
         if len(non_bolt_families) > 1:
             if any(f.startswith("steady_thermal") for f in non_bolt_families) and "static" in non_bolt_families:
                 blockers.append("thermal + static coupled prototype exists but is not exposed through the unified case DAG")
@@ -523,14 +616,25 @@ def preview_case(
         if len(case.materials) > 1 and ("thermal" in families or "random_vibration" in families or any(f.startswith("shock") for f in families)):
             blockers.append("multi-material routed static only; multi-material thermal/dynamic not verified")
     if (
-        case.workflow is not None
+        workflow_route is not None
         and workflow_error is None
-        and workflow_route is not None
         and inventory_data is not None
         and bundle.model_path.is_file()
+        and not (chain_gate and chain_gate.blocker)
     ):
         try:
-            _build_workflow_resolved(case, inventory_data, workflow_route, element_size_mm)
+            if allow_model_default_material:
+                _build_workflow_resolved(
+                    case,
+                    inventory_data,
+                    workflow_route,
+                    element_size_mm,
+                    allow_model_default_material=True,
+                )
+            else:
+                _build_workflow_resolved(
+                    case, inventory_data, workflow_route, element_size_mm
+                )
         except Exception as exc:
             blockers.append(f"workflow resolver scope: {exc}")
     if case.requested_metrics:
@@ -560,10 +664,13 @@ def preview_case(
         blockers.append("missing selection_rules: " + ", ".join(missing_rules))
     single_route = None
     route_error = None
-    try:
-        single_route = classify_case(case)
-    except Exception as exc:  # plan should return rejection reason, not crash
-        route_error = str(exc)
+    if not (chain_gate and (chain_gate.selection_required or chain_gate.blocker)):
+        try:
+            single_route = classify_case(
+                case, allow_model_default_material=allow_model_default_material
+            )
+        except Exception as exc:  # plan should return rejection reason, not crash
+            route_error = str(exc)
     bolt_resolution_info: dict[str, Any] | None = None
     if (
         case.bolts
@@ -602,11 +709,13 @@ def preview_case(
         route_error is None
         and workflow_error is None
         and case.workflow is None
+        and workflow_route is None
         and bundle.model_path.is_file()
         and inv_path.is_file()
         and inventory_data is not None
         and not missing_rules
         and not blockers
+        and not (chain_gate and (chain_gate.selection_required or chain_gate.blocker))
     ):
         mesh_options_for_check = None
         if mesh_decision in ("default", "explicit"):
@@ -693,6 +802,9 @@ def preview_case(
             "message": f"需要用户确认: {item}",
         }
         for item in required_confirmations
+    ] + [
+        {"code": "chain_warning", "severity": "warning", "message": item}
+        for item in chain_warnings
     ]
     modal_plan_info: dict[str, Any] | None = None
     if case.random_vibration is not None:
@@ -733,6 +845,23 @@ def preview_case(
         "route_error": route_error,
         "blockers": blockers,
         "workflow_plan": workflow_dict,
+        "analysis_chain": (
+            {
+                "chain_id": chain_gate.chain_id,
+                "steps": list(chain_gate.steps),
+                "route": chain_gate.route,
+                "link_type": chain_gate.link_type,
+                "status": chain_gate.status,
+                "feasibility": chain_gate.feasibility,
+                "selection_source": chain_gate.selection_source,
+                "selection_required": chain_gate.selection_required,
+            }
+            if chain_gate is not None
+            else None
+        ),
+        "chain_gate": chain_gate.to_dict() if chain_gate is not None else None,
+        "chain_options": list(chain_gate.options) if chain_gate is not None else [],
+        "chain_audit": chain_gate.audit if chain_gate is not None else {},
         "bolt_resolution": bolt_resolution_info,
         "mesh_gate": mesh_gate_info,
         "modal_plan": modal_plan_info,
@@ -763,7 +892,9 @@ class PipelineOutcome:
         return asdict(self)
 
 
-def classify_case(case: CaseSpec) -> str:
+def classify_case(
+    case: CaseSpec, *, allow_model_default_material: bool = False
+) -> str:
     """Choose one verified route or reject mixed/unimplemented scopes explicitly."""
     for bolt in case.bolts:
         if bolt.connection != "beam":
@@ -775,14 +906,46 @@ def classify_case(case: CaseSpec) -> str:
         raise UnsupportedPipelineCase(
             "requested_metrics 非空但当前没有 resolver 消费；请留空（workflow 请按步骤声明输出）"
         )
+    if case.analysis_chain is not None:
+        if case.workflow is not None:
+            try:
+                plan_workflow(
+                    case,
+                    allow_model_default_material=allow_model_default_material,
+                )
+            except ValueError as exc:
+                raise UnsupportedPipelineCase(
+                    f"analysis_chain 与 workflow 不一致或不受支持: {exc}"
+                ) from exc
+        gate = evaluate_chain_gate(case)
+        if gate.blocker:
+            raise UnsupportedPipelineCase(gate.blocker)
+        if gate.route == "shared_model":
+            return "shared_model"
+        if gate.chain_id == "static_structural":
+            return (
+                "static_multimaterial"
+                if len(case.materials) > 1
+                else "static_loads"
+            )
+        if gate.route:
+            return gate.route
+        raise UnsupportedPipelineCase(
+            f"analysis_chain 未解析出可执行 route: {case.analysis_chain!r}"
+        )
     if case.workflow is not None:
         try:
-            return plan_workflow(case).route
+            return plan_workflow(
+                case,
+                allow_model_default_material=allow_model_default_material,
+            ).route
         except ValueError as exc:
             raise UnsupportedPipelineCase(f"workflow 不受支持: {exc}") from exc
     present: set[str] = set()
     if case.thermal is not None:
         present.add("thermal")
+    if case.transient_thermal is not None:
+        present.add("transient_thermal")
     if case.loads:
         present.add("loads")
     if case.gravity is not None:
@@ -803,6 +966,11 @@ def classify_case(case: CaseSpec) -> str:
         present.add("topology_optimization")
 
     consumed: set[str]
+    if case.transient_thermal is not None:
+        raise UnsupportedPipelineCase(
+            "transient_thermal 需要显式 analysis_chain"
+            "（transient_thermal 或 steady_thermal_transient_thermal）；见 cae-auto chains"
+        )
     if case.harmonic_response is not None:
         route, consumed = "harmonic_response", {"harmonic_response"}
     elif case.transient_structural is not None:
@@ -1049,6 +1217,49 @@ def _validate_metrics(metrics: dict[str, Any]) -> str | None:
     return None
 
 
+_SHARED_MODEL_REQUIRED_METRICS: dict[str, tuple[tuple[str, str], ...]] = {
+    "static_structural": (
+        ("static_total_deformation_maximum", "length_m"),
+        ("static_equivalent_stress_maximum", "stress_pa"),
+        ("static_reaction_total", "force_n"),
+    ),
+    "steady_thermal": (
+        ("steady_temperature_maximum", "temperature_c"),
+        ("steady_temperature_minimum", "temperature_c"),
+        ("steady_temperature_average", "temperature_c"),
+    ),
+    "transient_thermal": (
+        ("transient_temperature_maximum", "temperature_c"),
+        ("transient_temperature_minimum", "temperature_c"),
+        ("transient_temperature_average", "temperature_c"),
+        ("transient_temperature_maximum_over_time", "temperature_c"),
+    ),
+    "modal": (
+        ("modal_first_frequency_Hz", "frequency_hz"),
+        ("modal_max_frequency_Hz", "frequency_hz"),
+    ),
+}
+
+
+def _validate_shared_model_result_keys(
+    payload: dict[str, Any], kinds: list[str], label: str
+) -> str | None:
+    for kind in kinds:
+        for key, unit_family in _SHARED_MODEL_REQUIRED_METRICS.get(kind, ()):
+            if key not in payload or payload.get(key) is None:
+                return f"{label} 缺少 shared_model {kind} 结果键 {key}"
+            if _parse_quantity(payload.get(key), unit_family) is None:
+                return (
+                    f"{label} shared_model {kind} 结果键 {key} 缺失或无法解析: "
+                    f"{payload.get(key)!r}"
+                )
+        if kind == "modal":
+            freqs = payload.get("modal_frequencies_hz")
+            if not isinstance(freqs, list) or not freqs:
+                return f"{label} shared_model modal 缺少 modal_frequencies_hz"
+    return None
+
+
 def _validate_route_evidence(route: str, raw: dict[str, Any]) -> str | None:
     """Route-specific semantic checks that go beyond metric parsing."""
 
@@ -1067,10 +1278,55 @@ def _validate_route_evidence(route: str, raw: dict[str, Any]) -> str | None:
         for bolt in bolts:
             if not isinstance(bolt, dict) or not bolt.get("bolt_id"):
                 return f"bolts 记录非法: {bolt!r}"
+    if route == "shared_model":
+        raw_kinds = raw.get("kinds") or []
+        if isinstance(raw_kinds, str):
+            raw_kinds = [raw_kinds]
+        key_error = _validate_shared_model_result_keys(raw, list(raw_kinds), "results.json")
+        if key_error is not None:
+            return key_error
+        if raw.get("result_transfer_detected") is True:
+            return "shared_model 检测到结果传递对象/链接（result_transfer_detected=true）"
+        artifacts = raw.get("transfer_artifacts")
+        if isinstance(artifacts, list) and artifacts:
+            return f"shared_model 出现 transfer_artifacts={artifacts!r}"
+        for kind, prefix in (
+            ("static_structural", "static"),
+            ("steady_thermal", "steady"),
+            ("transient_thermal", "transient"),
+            ("modal", "modal"),
+        ):
+            if kind not in (raw.get("kinds") or []):
+                continue
+            if raw.get(f"{prefix}_analysis_state") != "Solved":
+                return f"{prefix}_analysis_state={raw.get(f'{prefix}_analysis_state')!r} 不是 Solved"
+            if raw.get(f"{prefix}_solution_state") != "Solved":
+                return f"{prefix}_solution_state={raw.get(f'{prefix}_solution_state')!r} 不是 Solved"
+        if raw.get("modal_analysis_state") == "Solved" or "modal" in (raw.get("kinds") or []):
+            freqs = raw.get("modal_frequencies_hz")
+            if not isinstance(freqs, list) or not freqs:
+                return "shared_model 含 modal 但 modal_frequencies_hz 缺失或为空"
+            if any(
+                not isinstance(item, (int, float)) or item != item or item <= 0.0
+                for item in freqs
+            ):
+                return f"shared_model 含 modal 但 modal_frequencies_hz 非法: {freqs!r}"
+        return None
+    prefixes: tuple[str, ...] | None = None
     if route in (ROUTE_PRESTRESSED_MODAL, ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION):
         prefixes = ("static", "modal")
         if route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION:
             prefixes = ("static", "modal", "rv")
+    elif route == ROUTE_PRESTRESSED_MODAL_HARMONIC_RESPONSE:
+        prefixes = ("static", "modal", "harmonic")
+    elif route == ROUTE_PRESTRESSED_MODAL_RESPONSE_SPECTRUM_SRS:
+        prefixes = ("static", "modal", "rs")
+    elif route in (
+        ROUTE_PRESTRESSED_MODAL_TRANSIENT_STRUCTURAL,
+        ROUTE_STATIC_TRANSIENT_STRUCTURAL,
+    ):
+        prefixes = ("static", "modal", "transient")
+    if prefixes is not None:
         for prefix in prefixes:
             for suffix in ("state", "solution_state"):
                 key = f"final_{prefix}_{suffix}"
@@ -1080,7 +1336,12 @@ def _validate_route_evidence(route: str, raw: dict[str, Any]) -> str | None:
 
 
 def _build_workflow_resolved(
-    case: CaseSpec, inventory: dict[str, Any], route: str, element_size_mm: float
+    case: CaseSpec,
+    inventory: dict[str, Any],
+    route: str,
+    element_size_mm: float,
+    *,
+    allow_model_default_material: bool = False,
 ) -> Any:
     if route == ROUTE_PRESTRESSED_MODAL:
         return build_prestressed_modal_setup_from_case(
@@ -1131,6 +1392,28 @@ def _build_workflow_resolved(
             case.model_copy(update={"workflow": None}),
             inventory,
             element_size_mm=element_size_mm,
+        )
+    if route == ROUTE_PRESTRESSED_MODAL_HARMONIC_RESPONSE:
+        return build_prestressed_modal_harmonic_setup_from_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
+    if route in (
+        ROUTE_PRESTRESSED_MODAL_TRANSIENT_STRUCTURAL,
+        ROUTE_STATIC_TRANSIENT_STRUCTURAL,
+    ):
+        return build_prestressed_modal_transient_setup_from_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
+    if route == ROUTE_PRESTRESSED_MODAL_RESPONSE_SPECTRUM_SRS:
+        return build_prestressed_modal_shock_setup_from_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
+    if route == ROUTE_STEADY_THERMAL_TRANSIENT_THERMAL:
+        return build_thermal_transient_chain_setup_from_case(
+            case,
+            inventory,
+            element_size_mm=element_size_mm,
+            allow_model_default_material=allow_model_default_material,
         )
     raise UnsupportedPipelineCase(f"workflow route 尚未接入 resolver: {route!r}")
 
@@ -1318,7 +1601,9 @@ def _summarize_metrics(route: str, raw: dict[str, Any], after: dict[str, Any] | 
                 after.get("structural_result_ForceReaction_total") if after else None,
                 "force_n",
             ),
-            "material_mode": material.get("mode"),
+            "material_mode": (
+                raw.get("material_mode") or material.get("mode")
+            ),
             "thermal_state": after.get("thermal_analysis_state") if after else None,
             "structural_state": after.get("structural_analysis_state") if after else None,
             "imported_temperature_state": (
@@ -1438,6 +1723,193 @@ def _summarize_metrics(route: str, raw: dict[str, Any], after: dict[str, Any] | 
             or readback.get("topology_density_state"),
             "topology_warnings": raw.get("warnings") or [],
         }
+    if route == ROUTE_PRESTRESSED_MODAL_HARMONIC_RESPONSE:
+        requested = raw.get("requested_outputs")
+        if isinstance(requested, str) and requested.strip():
+            requested_names = {
+                item.strip() for item in requested.split("|") if item.strip()
+            }
+            include_deformation = "total_deformation" in requested_names
+            include_stress = "equivalent_stress" in requested_names
+        else:
+            include_deformation = include_stress = True
+        metrics = {
+            "static_total_deformation_max_m": _parse_quantity(
+                raw.get("static_total_deformation_maximum"), "length_m"
+            ),
+            "static_equivalent_stress_max_Pa": _parse_quantity(
+                raw.get("static_equivalent_stress_maximum"), "stress_pa"
+            ),
+            "static_reaction_total_N": _parse_quantity(
+                raw.get("static_reaction_total"), "force_n"
+            ),
+            "material_mode": raw.get("material_mode"),
+            "static_state": raw.get("final_static_state"),
+            "modal_state": raw.get("final_modal_state"),
+            "harmonic_state": raw.get("final_harmonic_state"),
+            "static_solution_state": raw.get("final_static_solution_state"),
+            "modal_solution_state": raw.get("final_modal_solution_state"),
+            "harmonic_solution_state": raw.get("final_harmonic_solution_state"),
+        }
+        if include_deformation:
+            metrics["harmonic_total_deformation_max_m"] = _parse_quantity(
+                raw.get("harmonic_total_deformation_maximum"), "length_m"
+            )
+            metrics["harmonic_peak_frequency_Hz"] = _parse_quantity(
+                raw.get("harmonic_total_deformation_reported_frequency"), "frequency_hz"
+            )
+        if include_stress:
+            metrics["harmonic_equivalent_stress_max_Pa"] = _parse_quantity(
+                raw.get("harmonic_equivalent_stress_maximum"), "stress_pa"
+            )
+            metrics["harmonic_peak_stress_frequency_Hz"] = _parse_quantity(
+                raw.get("harmonic_equivalent_stress_reported_frequency"), "frequency_hz"
+            )
+        return metrics
+    if route in (
+        ROUTE_PRESTRESSED_MODAL_TRANSIENT_STRUCTURAL,
+        ROUTE_STATIC_TRANSIENT_STRUCTURAL,
+    ):
+        return {
+            "static_total_deformation_max_m": _parse_quantity(
+                raw.get("static_total_deformation_maximum"), "length_m"
+            ),
+            "static_equivalent_stress_max_Pa": _parse_quantity(
+                raw.get("static_equivalent_stress_maximum"), "stress_pa"
+            ),
+            "static_reaction_total_N": _parse_quantity(
+                raw.get("static_reaction_total"), "force_n"
+            ),
+            "transient_max_total_deformation_m": _parse_quantity(
+                raw.get("max_total_deformation_over_time"), "length_m"
+            ),
+            "transient_max_equivalent_stress_Pa": _parse_quantity(
+                raw.get("max_equivalent_stress_over_time"), "stress_pa"
+            ),
+            "material_mode": raw.get("material_mode"),
+            "static_state": raw.get("final_static_state"),
+            "modal_state": raw.get("final_modal_state"),
+            "transient_state": raw.get("final_transient_state"),
+            "static_solution_state": raw.get("final_static_solution_state"),
+            "modal_solution_state": raw.get("final_modal_solution_state"),
+            "transient_solution_state": raw.get("final_transient_solution_state"),
+        }
+    if route == ROUTE_PRESTRESSED_MODAL_RESPONSE_SPECTRUM_SRS:
+        return {
+            "static_total_deformation_max_m": _parse_quantity(
+                raw.get("static_total_deformation_maximum"), "length_m"
+            ),
+            "static_equivalent_stress_max_Pa": _parse_quantity(
+                raw.get("static_equivalent_stress_maximum"), "stress_pa"
+            ),
+            "static_reaction_total_N": _parse_quantity(
+                raw.get("static_reaction_total"), "force_n"
+            ),
+            "shock_directional_deformation_max_m": _parse_quantity(
+                raw.get("final_rs_directional_deformation_maximum"), "length_m"
+            ),
+            "shock_equivalent_stress_max_Pa": _parse_quantity(
+                raw.get("final_rs_equivalent_stress_maximum"), "stress_pa"
+            ),
+            "material_mode": raw.get("material_mode"),
+            "static_state": raw.get("final_static_state"),
+            "modal_state": raw.get("final_modal_state"),
+            "response_spectrum_state": raw.get("final_rs_state"),
+            "static_solution_state": raw.get("final_static_solution_state"),
+            "modal_solution_state": raw.get("final_modal_solution_state"),
+            "response_spectrum_solution_state": raw.get("final_rs_solution_state"),
+        }
+    if route == "transient_thermal":
+        metrics = {
+            "min_temperature_C": _parse_quantity(
+                raw.get("min_temperature"), "temperature_c"
+            ),
+            "max_temperature_C": _parse_quantity(
+                raw.get("max_temperature"), "temperature_c"
+            ),
+            "avg_temperature_C": _parse_quantity(
+                raw.get("avg_temperature"), "temperature_c"
+            ),
+            "material": raw.get("material"),
+        }
+        for key in ("analysis_state", "solution_state"):
+            if key in raw:
+                metrics[key] = raw.get(key)
+        return metrics
+    if route == ROUTE_STEADY_THERMAL_TRANSIENT_THERMAL:
+        readback = after or {}
+        material = readback.get("material") if isinstance(readback.get("material"), dict) else {}
+        return {
+            "steady_temperature_max_C": _parse_quantity(
+                readback.get("steady_thermal_result_TemperatureResult_maximum"),
+                "temperature_c",
+            ),
+            "steady_temperature_min_C": _parse_quantity(
+                readback.get("steady_thermal_result_TemperatureResult_minimum"),
+                "temperature_c",
+            ),
+            "steady_temperature_avg_C": _parse_quantity(
+                readback.get("steady_thermal_result_TemperatureResult_average"),
+                "temperature_c",
+            ),
+            "transient_temperature_max_C": _parse_quantity(
+                readback.get("transient_thermal_result_TemperatureResult_maximum"),
+                "temperature_c",
+            ),
+            "transient_temperature_min_C": _parse_quantity(
+                readback.get("transient_thermal_result_TemperatureResult_minimum"),
+                "temperature_c",
+            ),
+            "transient_temperature_avg_C": _parse_quantity(
+                readback.get("transient_thermal_result_TemperatureResult_average"),
+                "temperature_c",
+            ),
+            "material_mode": (
+                raw.get("material_mode") or material.get("mode")
+            ),
+            "steady_state": readback.get("steady_thermal_analysis_state"),
+            "transient_state": readback.get("transient_thermal_analysis_state"),
+            "transient_initial_temperature_state": readback.get(
+                "transient_thermal_imported_initial_temperature_state"
+            ),
+        }
+    if route == "shared_model":
+        kinds = raw.get("kinds") or after.get("analysis_kinds") or []
+        if isinstance(kinds, str):
+            kinds = [kinds]
+        metrics: dict[str, Any] = {
+            "material_mode": raw.get("material_mode"),
+        }
+        def add_metric(name: str, raw_key: str, unit_family: str) -> None:
+            value = _parse_quantity(raw.get(raw_key), unit_family)
+            if value is not None:
+                metrics[name] = value
+
+        if "static_structural" in kinds:
+            add_metric("static_total_deformation_max_m", "static_total_deformation_maximum", "length_m")
+            add_metric("static_equivalent_stress_max_Pa", "static_equivalent_stress_maximum", "stress_pa")
+            add_metric("static_reaction_total_N", "static_reaction_total", "force_n")
+            metrics["static_state"] = raw.get("static_analysis_state")
+            metrics["static_solution_state"] = raw.get("static_solution_state")
+        if "steady_thermal" in kinds:
+            add_metric("steady_temperature_max_C", "steady_temperature_maximum", "temperature_c")
+            add_metric("steady_temperature_min_C", "steady_temperature_minimum", "temperature_c")
+            add_metric("steady_temperature_avg_C", "steady_temperature_average", "temperature_c")
+            metrics["steady_state"] = raw.get("steady_analysis_state")
+            metrics["steady_solution_state"] = raw.get("steady_solution_state")
+        if "transient_thermal" in kinds:
+            add_metric("transient_temperature_max_C", "transient_temperature_maximum", "temperature_c")
+            add_metric("transient_temperature_min_C", "transient_temperature_minimum", "temperature_c")
+            add_metric("transient_temperature_avg_C", "transient_temperature_average", "temperature_c")
+            add_metric("transient_temperature_max_over_time_C", "transient_temperature_maximum_over_time", "temperature_c")
+            metrics["transient_state"] = raw.get("transient_analysis_state")
+            metrics["transient_solution_state"] = raw.get("transient_solution_state")
+        if "modal" in kinds:
+            add_metric("modal_first_frequency_Hz", "modal_first_frequency_Hz", "frequency_hz")
+            add_metric("modal_max_frequency_Hz", "modal_max_frequency_Hz", "frequency_hz")
+            metrics["modal_state"] = raw.get("modal_analysis_state")
+            metrics["modal_solution_state"] = raw.get("modal_solution_state")
+        return metrics
     raise UnsupportedPipelineCase(f"no metric summary for route {route!r}")
 
 
@@ -1450,7 +1922,7 @@ def _prepare_route(
     mesh_options: Any = None,
 ) -> tuple[str, str, str, str, tuple[str, ...], dict[str, Any], Any]:
     element_size_mm = _validate_element_size_mm(element_size_mm)
-    route = classify_case(case)
+    route = classify_case(case, allow_model_default_material=allow_model_default_material)
     if route == "thermal_structural_one_way":
         resolved = build_coupled_thermal_structural_from_case(
             case,
@@ -1659,6 +2131,100 @@ def _prepare_route(
             "assumptions": list(resolved.assumptions),
             "setup": asdict(resolved.setup),
         }
+    elif route == ROUTE_PRESTRESSED_MODAL_HARMONIC_RESPONSE:
+        resolved = build_prestressed_modal_harmonic_setup_from_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
+        setup, readback = (
+            render_prestressed_modal_harmonic_setup(
+                resolved.setup, mesh_options=mesh_options
+            ),
+            render_prestressed_modal_harmonic_readback(),
+        )
+        template = "Harmonic Response"
+        assumptions = tuple(resolved.assumptions)
+        resolution = resolved.to_dict()
+        resolved_obj = resolved
+    elif route in (
+        ROUTE_PRESTRESSED_MODAL_TRANSIENT_STRUCTURAL,
+        ROUTE_STATIC_TRANSIENT_STRUCTURAL,
+    ):
+        resolved = build_prestressed_modal_transient_setup_from_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
+        setup, readback = (
+            render_prestressed_modal_transient_setup(
+                resolved.setup, mesh_options=mesh_options
+            ),
+            render_prestressed_modal_transient_readback(),
+        )
+        template = "Transient Structural"
+        assumptions = tuple(resolved.assumptions)
+        resolution = resolved.to_dict()
+        resolved_obj = resolved
+    elif route == ROUTE_PRESTRESSED_MODAL_RESPONSE_SPECTRUM_SRS:
+        resolved = build_prestressed_modal_shock_setup_from_case(
+            case, inventory, element_size_mm=element_size_mm
+        )
+        setup, readback = (
+            render_prestressed_modal_shock_setup(
+                resolved.setup, mesh_options=mesh_options
+            ),
+            render_prestressed_modal_shock_readback(),
+        )
+        template = "Static Structural -> Modal -> Response Spectrum"
+        assumptions = tuple(resolved.assumptions)
+        resolution = resolved.to_dict()
+        resolved_obj = resolved
+    elif route == "transient_thermal":
+        resolved = build_transient_thermal_setup_from_case(
+            case,
+            inventory,
+            element_size_mm=element_size_mm,
+            allow_model_default_material=allow_model_default_material,
+        )
+        setup, readback = (
+            render_transient_thermal_setup(
+                resolved.setup, mesh_options=mesh_options
+            ),
+            render_transient_thermal_readback(resolved.setup),
+        )
+        template = "Transient Thermal"
+        assumptions = tuple(resolved.assumptions)
+        resolution = resolved.to_dict()
+        resolved_obj = resolved
+    elif route == ROUTE_STEADY_THERMAL_TRANSIENT_THERMAL:
+        resolved = build_thermal_transient_chain_setup_from_case(
+            case,
+            inventory,
+            element_size_mm=element_size_mm,
+            allow_model_default_material=allow_model_default_material,
+        )
+        setup, readback = (
+            render_thermal_transient_chain_setup(
+                resolved.setup, mesh_options=mesh_options
+            ),
+            render_thermal_transient_chain_readback(resolved.setup),
+        )
+        template = "Steady-State Thermal -> Transient Thermal"
+        assumptions = tuple(resolved.assumptions)
+        resolution = resolved.to_dict()
+        resolved_obj = resolved
+    elif route == "shared_model":
+        resolved = build_shared_model_setup_from_case(
+            case,
+            inventory,
+            element_size_mm=element_size_mm,
+            allow_model_default_material=allow_model_default_material,
+        )
+        setup, readback = (
+            render_shared_model_setup(resolved.setup, mesh_options=mesh_options),
+            render_shared_model_readback(resolved.setup),
+        )
+        template = resolved.template_name
+        assumptions = tuple(resolved.assumptions)
+        resolution = resolved.to_dict()
+        resolved_obj = resolved
     else:  # pragma: no cover
         raise UnsupportedPipelineCase(route)
     return route, template, setup, readback, assumptions, resolution, resolved
@@ -1708,6 +2274,49 @@ def run_case(
     bundle = load_case_file(source_path)
     case = bundle.case
     _ensure_source_unchanged(bundle.source_path, case_bytes, "case")
+    workflow_kinds: list[str] | None = None
+    if case.analysis_chain is not None:
+        chain_gate = evaluate_chain_gate(case)
+        if chain_gate.selection_required:
+            raise UnsupportedPipelineCase(
+                "chain_selection_required: 需要用户在链选择门明确选择 analysis_chain"
+                "（候选见 cae-auto chains 的 chain_options）"
+            )
+        if chain_gate.blocker:
+            raise UnsupportedPipelineCase(chain_gate.blocker)
+        if case.workflow is not None:
+            try:
+                plan_workflow(
+                    case,
+                    allow_model_default_material=allow_model_default_material,
+                )
+            except ValueError as exc:
+                raise UnsupportedPipelineCase(
+                    f"analysis_chain 与 workflow 不一致或 workflow 不受支持: {exc}"
+                ) from exc
+    elif case.workflow is not None:
+        try:
+            workflow_plan = plan_workflow(
+                case,
+                allow_model_default_material=allow_model_default_material,
+            )
+        except ValueError as exc:
+            raise UnsupportedPipelineCase(
+                f"workflow 不受支持: {exc}"
+            ) from exc
+        workflow_kinds = [step.kind for step in workflow_plan.steps]
+        chain_gate = evaluate_chain_gate(case, workflow_kinds=workflow_kinds)
+        if chain_gate.blocker:
+            raise UnsupportedPipelineCase(chain_gate.blocker)
+    else:
+        chain_gate = evaluate_chain_gate(case)
+        if chain_gate.selection_required:
+            raise UnsupportedPipelineCase(
+                "chain_selection_required: 需要用户在链选择门明确选择 analysis_chain"
+                "（候选见 cae-auto chains 的 chain_options）"
+            )
+        if chain_gate.blocker:
+            raise UnsupportedPipelineCase(chain_gate.blocker)
     # 门 2（网格方案）：ask 未决拒绝、convergence 交给 mesh-convergence；
     # explicit 解析出 MeshOptions，并把 global_size_mm 作为有效全局尺寸传给下游。
     mesh_options, element_size_mm = _resolve_mesh_options(case, element_size_mm=element_size_mm)
@@ -1861,6 +2470,26 @@ def run_case(
                 setup_timeout_s=setup_timeout_s,
                 input_prepared=True,
             )
+        elif route == ROUTE_PRESTRESSED_MODAL_RESPONSE_SPECTRUM_SRS:
+            batch = run_prestressed_modal_shock(
+                run_dir,
+                geometry_file=staged_geometry,
+                config=resolved_obj.setup,
+                mesh_options=mesh_options,
+                timeout_s=timeout_s,
+                setup_timeout_s=setup_timeout_s,
+                input_prepared=True,
+            )
+        elif route == ROUTE_STEADY_THERMAL_TRANSIENT_THERMAL:
+            batch = run_thermal_transient_chain(
+                run_dir,
+                geometry_file=staged_geometry,
+                config=resolved_obj.setup,
+                mesh_options=mesh_options,
+                timeout_s=timeout_s,
+                setup_timeout_s=setup_timeout_s,
+                input_prepared=True,
+            )
         elif route == "thermal_structural_one_way":
             batch = run_thermal_structural_coupled(
                 run_dir,
@@ -1911,6 +2540,8 @@ def run_case(
     error: str | None = None
     metrics: dict[str, Any] = {}
     outcome_warnings: list[str] = []
+    if chain_gate is not None:
+        outcome_warnings.extend(chain_gate.warnings)
     readback_comparison: dict[str, Any] | None = None
     if mesh_options is not None:
         from cae_auto.ansys.mesh_script import MESH_CONTROLS_MARKER
@@ -1948,7 +2579,36 @@ def run_case(
                 if not isinstance(raw, dict) or not isinstance(after, dict):
                     validation_error: str | None = "results.json / results_after_update.json 不是 JSON 对象"
                 else:
+                    if route in ("transient_thermal", ROUTE_STEADY_THERMAL_TRANSIENT_THERMAL):
+                        time_settings = raw.get("time_settings") or raw.get("transient_thermal_time_settings")
+                        if isinstance(time_settings, dict):
+                            readonly = [
+                                attr
+                                for attr in ("InitialTimeStep", "MaximumTimeStep", "MinimumTimeStep")
+                                if time_settings.get(attr + "_apply") == "False"
+                            ]
+                            if readonly:
+                                detail = ", ".join(
+                                    "%s=%r" % (attr, time_settings.get(attr + "_readback"))
+                                    for attr in readonly
+                                )
+                                outcome_warnings.append(
+                                    "transient_time_step_optional_readonly: "
+                                    + detail
+                                    + " 为只读参数化属性，未写入请求步长，实际求解以 StepEndTime/TimeStep 与求解器日志为准"
+                                )
+                                assumptions = tuple(assumptions) + (
+                                    "time_step_optional_readonly: " + detail
+                                    + "；v252 只读派生时间步未被覆盖，已保留实际回读值",
+                                )
                     validation_error = _validate_readback(after)
+                    if validation_error is None and route == "shared_model":
+                        kinds = raw.get("kinds") or after.get("analysis_kinds") or []
+                        if isinstance(kinds, str):
+                            kinds = [kinds]
+                        validation_error = _validate_shared_model_result_keys(
+                            after, list(kinds), "results_after_update.json"
+                        )
                     if validation_error is None:
                         comparison = compare_initial_and_readback(
                             raw, after, route=route, rel_tol=readback_rel_tol
@@ -2074,6 +2734,8 @@ def run_case(
         "solve_out_rv_baseline.txt",
         "workbench_link.txt",
         "workbench_modal_system.txt",
+        "workbench_static_system.txt",
+        "workbench_rs_system.txt",
         "mech_log.txt",
         "solve_out_thermal.txt",
         "solve_out_structural.txt",
@@ -2081,7 +2743,12 @@ def run_case(
         "solve_out_transient.txt",
         "solve_out_fatigue.txt",
         "solve_out_topology.txt",
+        "solve_out_static_structural.txt",
+        "solve_out_steady_thermal.txt",
+        "solve_out_transient_thermal.txt",
         "workbench_thermal_system.txt",
+        "workbench_steady_thermal_system.txt",
+        "workbench_transient_thermal_system.txt",
     ]
     existing_evidence = [name for name in evidence_candidates if (run_dir / name).is_file()]
     evidence_refs = collect_evidence(run_dir, existing_evidence)
@@ -2157,6 +2824,8 @@ def run_case(
             )
     if numerical_checks:
         verification["numerical_checks"] = numerical_checks
+    if chain_gate is not None:
+        verification["chain_gate"] = chain_gate.to_dict()
     if mesh_options is not None and bool(getattr(mesh_options, "auto_retry", False)):
         auto_retry_note = (
             "auto_retry 已显式启用，但本版本尚未接入自动重试循环；"
@@ -2172,6 +2841,7 @@ def run_case(
         outcome_warnings.append("auto_retry_not_attempted: " + auto_retry_note)
     audit_extra = {
         "route": route,
+        "chain_gate": chain_gate.to_dict() if chain_gate is not None else None,
         "resolution": resolution,
         "transport": json.loads(batch.to_json()),
         "readback": after,

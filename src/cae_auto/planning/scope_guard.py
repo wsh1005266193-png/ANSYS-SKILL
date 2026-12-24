@@ -14,6 +14,7 @@ from cae_auto.contract.models import CaseSpec
 
 _ANALYSIS_BLOCKS = (
     "thermal",
+    "transient_thermal",
     "random_vibration",
     "shock",
     "coupling",

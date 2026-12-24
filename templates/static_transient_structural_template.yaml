@@ -1,0 +1,84 @@
+# v1.3.1 链选择模板（静力 → 瞬态结构快捷：analysis_chain: static_transient_structural）
+#
+# 运行（仓库根目录，使用 .venv）：
+#   $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli chains --json
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
+#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
+#
+# 占位 selection_rules 必须用 inventory 输出的真实 body/face ID 替换；模板不是直接可跑组合。
+# 字段契约见 src/cae_auto/contract/models.py；链语义/限制见 docs/WORKFLOW_CHAINS.md §8。
+#
+# v252 Transient Structural 为 MSUP-only；两步快捷内部展开为 static_structural → modal(预应力) → transient_structural。
+# 也可用 workflow 写两步（depends_on 线性）或完整三步；静力解/模态基链接由 resolver 自动建立。
+
+schema_version: '1.0'
+case_id: STATIC_TRANSIENT_STRUCTURAL_TEMPLATE
+title: Static -> Transient Structural MSUP shortcut chain
+model:
+  file: input/model.step
+  units: mm
+materials:
+- target: body:beam
+  grade: STEEL-LIKE-200GPA
+  properties:
+    youngs_modulus_Pa: 200000000000.0
+    poisson_ratio: 0.3
+    density_kg_m3: 7850.0
+supports:
+- type: fixed
+  target: face:F_fixed
+gravity:
+  direction:
+  - 0.0
+  - -1.0
+  - 0.0
+  acceleration_m_s2: 9.80665
+loads:
+- type: force
+  target: face:F_tip
+  vector_N:
+  - 0.0
+  - 40.0
+  - 0.0
+- type: force
+  target: face:F_tip
+  vector_N:
+  - 0.0
+  - 60.0
+  - 0.0
+- type: pressure
+  target: face:F_pressure
+  value_Pa: 20000.0
+selection_rules:
+  body:beam:
+    mode: body_name
+    names:
+    - REPLACE_WITH_REAL_BODY_NAME
+  face:F_fixed:
+    mode: face_ids
+    ids:
+    - 1
+  face:F_tip:
+    mode: face_ids
+    ids:
+    - 2
+  face:F_pressure:
+    mode: face_ids
+    ids:
+    - 3
+analysis_chain: static_transient_structural
+transient_structural:
+  method: msup
+  end_time_s: 0.1
+  time_step_s: 0.01
+  damping_ratio: 0.02
+  excitation:
+    type: force
+    target: face:F_tip
+    history:
+    - time_s: 0.0
+      value: 0.0
+    - time_s: 0.1
+      value: 10.0

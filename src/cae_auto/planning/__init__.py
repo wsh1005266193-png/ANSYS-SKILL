@@ -42,6 +42,43 @@ from .prestressed_modal_resolver import (
     UnsupportedPrestressedModalScope,
     build_prestressed_modal_setup_from_case,
 )
+from .prestressed_modal_harmonic_resolver import (
+    PrestressedModalHarmonicMappingError,
+    ResolvedPrestressedModalHarmonicCase,
+    UnsupportedPrestressedModalHarmonicScope,
+    build_prestressed_modal_harmonic_setup_from_case,
+)
+from .prestressed_modal_transient_resolver import (
+    PrestressedModalTransientMappingError,
+    ResolvedPrestressedModalTransientCase,
+    UnsupportedPrestressedModalTransientScope,
+    build_prestressed_modal_transient_setup_from_case,
+)
+from .prestressed_modal_shock_resolver import (
+    PrestressedModalShockMappingError,
+    ResolvedPrestressedModalShockCase,
+    UnsupportedPrestressedModalShockScope,
+    build_prestressed_modal_shock_setup_from_case,
+)
+from .transient_thermal_resolver import (
+    ResolvedTransientThermalCase,
+    TransientThermalMappingError,
+    UnsupportedTransientThermalScope,
+    build_transient_thermal_setup_from_case,
+)
+from .thermal_transient_chain_resolver import (
+    ResolvedThermalTransientChainCase,
+    ThermalTransientChainMappingError,
+    UnsupportedThermalTransientChainScope,
+    build_thermal_transient_chain_setup_from_case,
+)
+from .shared_model_resolver import (
+    MissingSharedModelChain,
+    ResolvedSharedModelCase,
+    SharedModelMappingError,
+    UnsupportedSharedModelScope,
+    build_shared_model_setup_from_case,
+)
 from .thermal_chain_resolver import (
     ResolvedThermalStaticChainCase,
     ThermalChainMappingError,
@@ -76,6 +113,11 @@ from .topology_resolver import (
 from .workflow import (
     ROUTE_PRESTRESSED_MODAL,
     ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION,
+    ROUTE_PRESTRESSED_MODAL_RESPONSE_SPECTRUM_SRS,
+    ROUTE_PRESTRESSED_MODAL_HARMONIC_RESPONSE,
+    ROUTE_PRESTRESSED_MODAL_TRANSIENT_STRUCTURAL,
+    ROUTE_STATIC_TRANSIENT_STRUCTURAL,
+    ROUTE_STEADY_THERMAL_TRANSIENT_THERMAL,
     SUPPORTED_ROUTES,
     UnsupportedWorkflow,
     WorkflowPlan,
@@ -186,6 +228,17 @@ __all__ = [
     "build_topology_static_setup_from_case",
     "ROUTE_PRESTRESSED_MODAL",
     "ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION",
+    "ROUTE_PRESTRESSED_MODAL_RESPONSE_SPECTRUM_SRS",
+    "ROUTE_PRESTRESSED_MODAL_HARMONIC_RESPONSE",
+    "ROUTE_PRESTRESSED_MODAL_TRANSIENT_STRUCTURAL",
+    "ROUTE_STATIC_TRANSIENT_STRUCTURAL",
+    "ROUTE_STEADY_THERMAL_TRANSIENT_THERMAL",
+    "build_prestressed_modal_harmonic_setup_from_case",
+    "build_prestressed_modal_transient_setup_from_case",
+    "build_prestressed_modal_shock_setup_from_case",
+    "build_transient_thermal_setup_from_case",
+    "build_thermal_transient_chain_setup_from_case",
+    "build_shared_model_setup_from_case",
     "SUPPORTED_ROUTES",
     "UnsupportedWorkflow",
     "WorkflowPlan",

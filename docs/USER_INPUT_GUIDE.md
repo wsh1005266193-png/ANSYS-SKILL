@@ -1,4 +1,4 @@
-# 用户输入与统一流水线交接说明（v1.3.0）
+# 用户输入与统一流水线交接说明（v1.3.1）
 
 ## 当前可以一键运行的范围
 
@@ -18,9 +18,11 @@
 | `workflow: static_structural → topology_optimization` | `static_topology_optimization` | TopologyDensity；真机仅验证 `minimize_compliance` + `volume_fraction_percent`；排除区仅面选择器；smoothing/export_stl WARN-only |
 | `workflow: steady_thermal → static_structural` | `thermal_static_chain` | 统一材料卡 E/ν/ρ/k/cp；1 个热源 + ambient_C + 至少一个机械载荷；单一 fixed 同时为定温面与结构固定面 |
 
+**v1.3.1 新增（显式链选择门）**：推荐用顶层 `analysis_chain` 显式选链（字符串 id / `{id: ...}` / 自定义 `{steps: [...]}` / 共享模型组 `{type: shared_model, analyses: [...]}`）；链目录与可行性用 `cae-auto chains` 查看/校验。未选链且输入含歧义多块（或 `transient_thermal`）时 `plan` 返回 `confirm_required` + `chain_selection`，`run-case` 在任何求解器启动前拒绝。v1.3.1 新增可运行项：单分析 `transient_thermal`；结果链 `steady_thermal → transient_thermal`、`static_structural → transient_structural`（MSUP 快捷）、`static_structural → modal → response_spectrum_srs`、`static_structural → modal → harmonic_response`、`static_structural → modal → transient_structural`；共享模型组 `shared_model`（基础独立类型 `static_structural`/`steady_thermal`/`transient_thermal`/`modal` 任选 ≥2 个不同类型，共享几何/材料/网格，不传结果）。热应力相关 `transient_thermal → static_structural`、`transient_thermal → transient_structural`、`steady_thermal → static_structural → modal` 仅登记为 `planned`，当前拒绝执行。完整输入/限制见 `docs/WORKFLOW_CHAINS.md` §8。
+
 **多任务块链（v0.6.0 引入，v0.6.1 校验加固，v0.7.0 扩展为 9 条）**：`workflow` 字段声明；完整白名单：`static_structural→modal`、`static_structural→modal→random_vibration`、`modal→random_vibration`、`modal→response_spectrum_srs`、`modal→harmonic_response`、`modal→transient_structural`、`steady_thermal→static_structural`、`static_structural→fatigue`、`static_structural→topology_optimization`。v0.6.0 基线链 `static_structural → modal → random_vibration` 的缺省假设：模态 6 阶、模板默认阻尼 1%、PSD 4×→1× 线性度标定、网格 2.0 mm 可经 CLI 改且 v0.6.1 起强制生效并回读。**v0.13.0 起该链支持多材料（MatML 逐 body 赋材，显式或 grade 材质库）、多活动体与简化梁 `bolts`**；其它链仍单材料且不含螺栓。详细语法、物理语义、扩展方式见 `docs/WORKFLOW_CHAINS.md`；模板索引见下文与 `templates/`。
 
-**不能自动一次运行（`classify_case`/resolver 显式拒绝，`plan` 列出 blockers）**：未列出的组合，如 `static→modal→SRS`、预应力 harmonic/transient、热-结构的下游动力学链、热+PSD、静力+PSD、随机+冲击、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、螺栓预紧/其它动态链中的螺栓连接（v0.13.0 仅 `static_structural→modal→random_vibration` 链支持简化梁螺栓）、多材料动态（v0.13.0 仅上述链支持多材料）、接触/非线性、并行/分支 DAG 等。
+**不能自动一次运行（`classify_case`/resolver 显式拒绝，`plan` 列出 blockers）**：未选链的歧义组合、目录中标为 `planned`/`infeasible` 的链（含热应力预留链 `transient_thermal→static/transient` 等）、热+PSD、静力+PSD、随机+冲击、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、螺栓预紧/其它动态链中的螺栓连接（仅 `static_structural→modal→random_vibration` 链支持简化梁螺栓）、多材料动态（仅上述链支持多材料）、接触/非线性、并行/分支 DAG 等。`static→modal→SRS`、预应力 harmonic/transient 已在 v1.3.1 接入（见 `docs/WORKFLOW_CHAINS.md` §8）。
 
 **v0.6.1 输入/结果校验**：
 
@@ -152,6 +154,13 @@ $py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 READM
 | `templates/static_fatigue_template.yaml` | `static_structural → fatigue` | 用户 S-N 曲线；loading_type 仅 fully_reversed/zero_based/ratio |
 | `templates/static_topology_optimization_template.yaml` | `static_structural → topology_optimization` | 真机验证目标 `minimize_compliance` + `volume_fraction_percent`；smoothing/export_stl WARN-only |
 | `templates/thermal_static_chain_template.yaml` | `steady_thermal → static_structural` | 统一材料卡 E/ν/ρ/k/cp；1 热源 + `ambient_C` + 机械载荷；单一 fixed 同面定温/固定 |
+| `templates/transient_thermal_template.yaml` | `transient_thermal` | 单分析瞬态热（时间步/初温/时间表边界注释示例） |
+| `templates/steady_thermal_transient_thermal_template.yaml` | `steady_thermal → transient_thermal` | 稳态→瞬态初温链接；链内初温必须缺省 |
+| `templates/static_modal_harmonic_response_template.yaml` | `static_structural → modal → harmonic_response` | 预应力模态→谐响应 |
+| `templates/static_modal_response_spectrum_srs_template.yaml` | `static_structural → modal → response_spectrum_srs` | 预应力模态→响应谱 SRS |
+| `templates/static_modal_transient_structural_template.yaml` | `static_structural → modal → transient_structural` | 预应力模态→瞬态结构（MSUP） |
+| `templates/static_transient_structural_template.yaml` | `static_structural → transient_structural` | 两步快捷，内部展开三分析 |
+| `templates/shared_model_template.yaml` | `shared_model` | 共享模型组；注释列 4 类基础分析对应顶层块与组合限制 |
 | `templates/bolt_connection_template.yaml` | `static_loads` + `bolts[].connection=beam` | v0.8.0 简化梁螺栓连接（自动找孔/默认 304 不锈钢可改/抑制面绑定接触） |
 | `templates/prestressed_modal_rv_case.yaml` | `static_structural → modal → random_vibration` | v0.6.0 基线链模板 |
 | `templates/mesh_structural_template.yaml`、`templates/mesh_thermal_solid_template.yaml` | `mesh-structural` / `mesh-thermal` | 独立网格 spec（非 CaseSpec） |
@@ -167,3 +176,17 @@ $py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 READM
 - `doctor`：离线环境/路径/ANSYS 自检（JSON 或 Markdown）；无 ANSYS 时只标 unverified，不失败。
 - `scripts/precheck_gate.py`（离线门）、`scripts/release_check.py --workspace ...`（真机门，无 ANSYS 退出 2）、`scripts/build_review_bundle.py`（全引用清单+SHA256SUMS+source_revision）。
 - 路径：`CAE_AUTO_RUN_ROOT` / `CAE_AUTO_STUDY_ROOT` / `CAE_AUTO_MESH_RUN_ROOT` / `CAE_AUTO_LOCK_FILE`（旧 G: fallback）；旧评审包 `portability.patch` 不适用于 v1.2.0+。
+
+
+## v1.3.1 新增输入、字段与链选择（2026-12-24）
+
+- `analysis_chain` 顶层字段：
+  - `analysis_chain: transient_thermal`（单分析；需 `thermal` 空间边界 + `transient_thermal` 时间控制与 `initial_temperature_C`）；
+  - `analysis_chain: steady_thermal_transient_thermal`（共享 `thermal` 边界；`transient_thermal.initial_temperature_C` 必须缺省，由稳态温度场传递）；
+  - `analysis_chain: static_modal_harmonic_response` / `static_modal_transient_structural` / `static_modal_response_spectrum_srs` / `static_transient_structural`（可按需配合 `workflow` 或省略 `workflow` 由目录步骤自动派生）；
+  - `analysis_chain: {type: shared_model, analyses: [static_structural, steady_thermal]}`（同组至少 2 个不同类型，允许 4 类基础分析任选；共享几何/材料/网格，无结果传递）。
+- `transient_thermal` 顶层块字段：`end_time_s`、`time_step_s`、`initial_temperature_C`（单分析必填、稳态→瞬态链禁止）、可选 `source_history`/`sink_temperature_history`/`convection_ambient_history`/`convection_coefficient_history`（点 `{time_s, value}`，从 0 起严格递增、末点 ≤ `end_time_s`；source 非负且不能全 0）。
+- CLI：`cae-auto chains`（`--json`、`--supported-only`、`--check static_structural,modal`、`--check-shared static_structural,steady_thermal`）输出链目录/可行性；`plan` 输出 `analysis_chain`/`chain_gate`/`chain_options`/`chain_audit`，未选链歧义 case 返回 `confirm_required` + `required_confirmations: [chain_selection]`。
+- 链状态与证据：`supported` 仅用于离线测试 + v252 真机均通过的链（见 `docs/VERIFIED_MATRIX.md`）；`implemented_unverified` 为已实现但未真机通过；`planned` 为可成链未实现；`infeasible` 为物理/语义不可成立。旧 `workflow`-only 输入仍兼容（warnings 含 `legacy_chain_compat`）。
+- 共享模型组使用顶层分析块给各分析独立输入；不能把有结果传递的组合（如 static→modal 预应力、steady→transient 初温）配成 `shared_model`；共享组 setup/readback 会检查 `result_transfer_detected=false`。
+- 新增模板/示例：`docs/WORKFLOW_CHAINS.md` §8、`GLOSSARY.md`、`docs/ADDING_CHAIN.md`、`docs/ROADMAP.md`；验证矩阵见 `docs/VERIFIED_MATRIX.md`。

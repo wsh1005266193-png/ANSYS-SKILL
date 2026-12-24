@@ -64,6 +64,61 @@ FLOW_SPECS: dict[str, dict[str, Any]] = {
         "case": "cases/_benchmarks/shock_srs_case/case.yaml",
         "short": "srs",
     },
+    "transient_thermal": {
+        "kind": "run-case",
+        "case": "cases/_benchmarks/transient_thermal/case.yaml",
+        "short": "tt",
+    },
+    "transient_thermal_hist": {
+        "kind": "run-case",
+        "case": "cases/_benchmarks/transient_thermal_hist/case.yaml",
+        "short": "tth",
+    },
+    "steady_transient_thermal": {
+        "kind": "run-case",
+        "case": "cases/_benchmarks/steady_transient_thermal/case.yaml",
+        "short": "stt",
+    },
+    "static_transient_structural": {
+        "kind": "run-case",
+        "case": "cases/_benchmarks/static_transient_direct/case.yaml",
+        "short": "std",
+    },
+    "static_modal_harmonic": {
+        "kind": "run-case",
+        "case": "cases/_benchmarks/static_modal_harmonic/case.yaml",
+        "short": "smh",
+    },
+    "static_modal_srs": {
+        "kind": "run-case",
+        "case": "cases/_benchmarks/static_modal_srs/case.yaml",
+        "short": "smrs",
+    },
+    "static_modal_transient": {
+        "kind": "run-case",
+        "case": "cases/_benchmarks/static_modal_transient/case.yaml",
+        "short": "smt",
+    },
+    "shared_static_steady": {
+        "kind": "run-case",
+        "case": "cases/_benchmarks/shared_static_steady/case.yaml",
+        "short": "shss",
+    },
+    "shared_steady_transient": {
+        "kind": "run-case",
+        "case": "cases/_benchmarks/shared_steady_transient/case.yaml",
+        "short": "shst",
+    },
+    "shared_static_modal": {
+        "kind": "run-case",
+        "case": "cases/_benchmarks/shared_static_modal/case.yaml",
+        "short": "shsm",
+    },
+    "shared_modal_transient": {
+        "kind": "run-case",
+        "case": "cases/_benchmarks/shared_modal_transient/case.yaml",
+        "short": "shmt",
+    },
     "mesh_structural": {
         "kind": "mesh-structural",
         # 正例（docs/MESHING.md 的 fastS 三档）；fastQ（structural_cantilever）是

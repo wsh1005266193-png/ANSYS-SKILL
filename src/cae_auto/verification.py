@@ -22,8 +22,9 @@ _DEFAULT_ABS_TOL = 1e-12
 class MetricSpec:
     key: str
     unit_family: str
-    initial: Callable[[Mapping[str, Any]], Any]
+    initial: Callable[[Mapping[str, Any]], Any] | None
     readback: Callable[[Mapping[str, Any]], Any]
+    readback_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,7 @@ class ReadbackComparison:
     mismatches: tuple[dict[str, Any], ...]
     unverified: tuple[dict[str, Any], ...]
     linearity_4x: dict[str, Any]
+    readback_only_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -45,6 +47,7 @@ class ReadbackComparison:
             "abs_tol": self.abs_tol,
             "ok": self.ok,
             "compared_count": self.compared_count,
+            "readback_only_count": self.readback_only_count,
             "metrics": self.metrics,
             "mismatches": list(self.mismatches),
             "unverified": list(self.unverified),
@@ -377,6 +380,171 @@ def _transient_specs() -> list[MetricSpec]:
     ]
 
 
+def _shared_model_specs() -> list[MetricSpec]:
+    return [
+        MetricSpec(
+            "static_total_deformation_max_m",
+            "length_m",
+            _flat("static_total_deformation_maximum"),
+            _flat("static_result_TotalDeformation_maximum", "static_total_deformation_maximum"),
+        ),
+        MetricSpec(
+            "static_equivalent_stress_max_Pa",
+            "stress_pa",
+            _flat("static_equivalent_stress_maximum"),
+            _flat("static_result_EquivalentStress_maximum", "static_equivalent_stress_maximum"),
+        ),
+        MetricSpec(
+            "static_reaction_total_N",
+            "force_n",
+            _flat("static_reaction_total"),
+            _flat("static_result_ForceReaction_total", "static_reaction_total"),
+        ),
+        MetricSpec(
+            "steady_temperature_max_C",
+            "temperature_c",
+            _flat("steady_temperature_maximum"),
+            _flat("steady_result_TemperatureResult_maximum", "steady_temperature_maximum"),
+        ),
+        MetricSpec(
+            "steady_temperature_min_C",
+            "temperature_c",
+            _flat("steady_temperature_minimum"),
+            _flat("steady_result_TemperatureResult_minimum", "steady_temperature_minimum"),
+        ),
+        MetricSpec(
+            "steady_temperature_avg_C",
+            "temperature_c",
+            _flat("steady_temperature_average"),
+            _flat("steady_result_TemperatureResult_average", "steady_temperature_average"),
+        ),
+        MetricSpec(
+            "transient_temperature_max_C",
+            "temperature_c",
+            _flat("transient_temperature_maximum"),
+            _flat("transient_result_TemperatureResult_maximum", "transient_temperature_maximum"),
+        ),
+        MetricSpec(
+            "transient_temperature_min_C",
+            "temperature_c",
+            _flat("transient_temperature_minimum"),
+            _flat("transient_result_TemperatureResult_minimum", "transient_temperature_minimum"),
+        ),
+        MetricSpec(
+            "transient_temperature_avg_C",
+            "temperature_c",
+            _flat("transient_temperature_average"),
+            _flat("transient_result_TemperatureResult_average", "transient_temperature_average"),
+        ),
+        MetricSpec(
+            "transient_temperature_max_over_time_C",
+            "temperature_c",
+            _flat("transient_temperature_maximum_over_time"),
+            _flat("transient_temperature_maximum_over_time"),
+        ),
+        MetricSpec(
+            "modal_first_frequency_Hz",
+            "frequency_hz",
+            _flat("modal_first_frequency_Hz"),
+            _flat("modal_first_frequency_Hz"),
+        ),
+        MetricSpec(
+            "modal_max_frequency_Hz",
+            "frequency_hz",
+            _flat("modal_max_frequency_Hz"),
+            _flat("modal_max_frequency_Hz"),
+        ),
+    ]
+
+
+def _transient_thermal_specs() -> list[MetricSpec]:
+    return [
+        MetricSpec(
+            "min_temperature_C",
+            "temperature_c",
+            _flat("min_temperature"),
+            _flat("result_TemperatureResult_minimum", "min_temperature"),
+        ),
+        MetricSpec(
+            "max_temperature_C",
+            "temperature_c",
+            _flat("max_temperature"),
+            _flat("result_TemperatureResult_maximum", "max_temperature"),
+        ),
+        MetricSpec(
+            "avg_temperature_C",
+            "temperature_c",
+            _flat("avg_temperature"),
+            _flat("result_TemperatureResult_average", "avg_temperature"),
+        ),
+    ]
+
+
+def _thermal_transient_chain_specs() -> list[MetricSpec]:
+    return [
+        MetricSpec(
+            "steady_temperature_max_C",
+            "temperature_c",
+            _flat(
+                "steady_thermal_result_TemperatureResult_maximum",
+                "steady_thermal_max_temperature",
+            ),
+            _flat("steady_thermal_result_TemperatureResult_maximum"),
+            readback_only=True,
+        ),
+        MetricSpec(
+            "steady_temperature_min_C",
+            "temperature_c",
+            _flat(
+                "steady_thermal_result_TemperatureResult_minimum",
+                "steady_thermal_min_temperature",
+            ),
+            _flat("steady_thermal_result_TemperatureResult_minimum"),
+            readback_only=True,
+        ),
+        MetricSpec(
+            "steady_temperature_avg_C",
+            "temperature_c",
+            _flat(
+                "steady_thermal_result_TemperatureResult_average",
+                "steady_thermal_avg_temperature",
+            ),
+            _flat("steady_thermal_result_TemperatureResult_average"),
+            readback_only=True,
+        ),
+        MetricSpec(
+            "transient_temperature_max_C",
+            "temperature_c",
+            _flat(
+                "transient_thermal_result_TemperatureResult_maximum",
+                "transient_thermal_max_temperature",
+            ),
+            _flat("transient_thermal_result_TemperatureResult_maximum"),
+            readback_only=True,
+        ),
+        MetricSpec(
+            "transient_temperature_min_C",
+            "temperature_c",
+            _flat(
+                "transient_thermal_result_TemperatureResult_minimum",
+                "transient_thermal_min_temperature",
+            ),
+            _flat("transient_thermal_result_TemperatureResult_minimum"),
+            readback_only=True,
+        ),
+        MetricSpec(
+            "transient_temperature_avg_C",
+            "temperature_c",
+            _flat(
+                "transient_thermal_result_TemperatureResult_average",
+                "transient_thermal_avg_temperature",
+            ),
+            _flat("transient_thermal_result_TemperatureResult_average"),
+            readback_only=True,
+        ),
+    ]
+
+
 def _fatigue_specs() -> list[MetricSpec]:
     return [
         MetricSpec(
@@ -463,6 +631,11 @@ def metric_specs_for_route(route: str) -> list[MetricSpec]:
     from cae_auto.planning import (
         ROUTE_PRESTRESSED_MODAL,
         ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION,
+        ROUTE_PRESTRESSED_MODAL_RESPONSE_SPECTRUM_SRS,
+        ROUTE_PRESTRESSED_MODAL_HARMONIC_RESPONSE,
+        ROUTE_PRESTRESSED_MODAL_TRANSIENT_STRUCTURAL,
+        ROUTE_STATIC_TRANSIENT_STRUCTURAL,
+        ROUTE_STEADY_THERMAL_TRANSIENT_THERMAL,
     )
 
     mapping: dict[str, list[MetricSpec]] = {
@@ -498,6 +671,21 @@ def metric_specs_for_route(route: str) -> list[MetricSpec]:
         "response_spectrum_srs": _response_spectrum_specs(),
         ROUTE_PRESTRESSED_MODAL: _prestressed_specs(),
         ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION: _prestressed_rv_specs(),
+        ROUTE_PRESTRESSED_MODAL_HARMONIC_RESPONSE: (
+            _prestressed_specs() + _harmonic_specs()
+        ),
+        ROUTE_PRESTRESSED_MODAL_RESPONSE_SPECTRUM_SRS: (
+            _prestressed_specs() + _response_spectrum_specs()
+        ),
+        ROUTE_PRESTRESSED_MODAL_TRANSIENT_STRUCTURAL: (
+            _prestressed_specs() + _transient_specs()
+        ),
+        ROUTE_STATIC_TRANSIENT_STRUCTURAL: (
+            _prestressed_specs() + _transient_specs()
+        ),
+        "transient_thermal": _transient_thermal_specs(),
+        ROUTE_STEADY_THERMAL_TRANSIENT_THERMAL: _thermal_transient_chain_specs(),
+        "shared_model": _shared_model_specs(),
     }
     return list(mapping.get(route, []))
 
@@ -623,12 +811,17 @@ def normalize_readback_metrics(
     _validate_tolerance(rel_tol, abs_tol)
     normalized: dict[str, dict[str, Any]] = {}
     for spec in metric_specs_for_route(route):
-        initial_raw = spec.initial(raw)
         readback_raw = spec.readback(after)
-        initial_si = _parse_value(initial_raw, spec.unit_family)
         readback_si = _parse_value(readback_raw, spec.unit_family)
+        if spec.readback_only:
+            initial_raw = None
+            initial_si = None
+        else:
+            initial_raw = spec.initial(raw) if spec.initial is not None else None
+            initial_si = _parse_value(initial_raw, spec.unit_family)
         entry: dict[str, Any] = {
             "unit_family": spec.unit_family,
+            "readback_only": bool(spec.readback_only),
             "initial_raw": initial_raw,
             "initial_value_si": initial_si,
             "readback_raw": readback_raw,
@@ -639,6 +832,16 @@ def normalize_readback_metrics(
             "status": "unverified",
             "match": None,
         }
+        if spec.readback_only:
+            if readback_raw is None:
+                entry["status"] = "missing_readback"
+            elif readback_si is None:
+                entry["status"] = "unparsed_readback"
+            else:
+                entry["status"] = "readback_only"
+                entry["verified"] = True
+            normalized[spec.key] = entry
+            continue
         if initial_raw is None and readback_raw is None:
             entry["status"] = "both_missing"
         elif initial_raw is None:
@@ -703,6 +906,7 @@ def compare_initial_and_readback(
     mismatches: list[dict[str, Any]] = []
     unverified: list[dict[str, Any]] = []
     compared = 0
+    readback_only_count = 0
     for key, entry in metrics.items():
         entry["metric"] = key
         if entry["status"] == "match":
@@ -710,11 +914,13 @@ def compare_initial_and_readback(
         elif entry["status"] == "mismatch":
             compared += 1
             mismatches.append(entry)
+        elif entry["status"] == "readback_only":
+            readback_only_count += 1
         elif entry["status"] not in ("both_missing",):
             unverified.append(entry)
     if mismatches:
         ok: bool | None = False
-    elif compared > 0:
+    elif compared > 0 or readback_only_count > 0:
         ok = True
     else:
         ok = None
@@ -729,4 +935,5 @@ def compare_initial_and_readback(
         mismatches=tuple(mismatches),
         unverified=tuple(unverified),
         linearity_4x=linearity,
+        readback_only_count=readback_only_count,
     )

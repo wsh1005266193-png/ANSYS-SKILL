@@ -1,6 +1,6 @@
 # ANSYS-SKILL
 
-ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块做发布引用；**唯一源码维护位置仍是本仓库**（子技能 `sim-geom-opt` 也不再单设仓库/子模块）。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v1.3.0**（v1.2.0 评审整改 Batch 1–3 + 5 离线代码 + Batch 4 真机验证：热静力 unit_sync/必交文件、收敛安全语义、N1 回读、预检四态、study 基线、staging/manifest、模态覆盖、回读比对、四栏 review/adoption、study 收敛登记复用、峰值定位、convergence study 复用、paths/doctor/门禁脚本/source_revision；**Batch 4 真机已通过：热静力链、N1 探针、DZ097 T1/T2、release_check 9/9，见 `docs/VERIFIED_MATRIX.md`**；历史 v1.2.0 网格子模块批次 2：方法控制、自动加密建议/规则选面、balanced 门禁、优化/自适应 opt-in；批次 1：能力基线同 v1.0.0 定版：门 1 装配模式逐件优化与装配（skip/conservative/fine/custom）+ 统一材质牌号库与 Engineering Data + 多材料静态+重力/多力/压力+简化梁螺栓 + 预应力 RV 链多材料/多体/梁螺栓 + `StandardNMM` 单位制同步 + 两个决策门：模型级 `start-case`/study 目录、case 级 `case.mesh` 与 `mesh-convergence` 收敛研究；定版真机验收 DZ097 腔体+盖板+8×M3 螺栓全流程，见 `CHANGELOG.md` `[1.0.0]`；定版归档快照见 `G:\AI\05_archive\snapshots\ANSYS-SKILL-v1.0.0\`）。
+ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块做发布引用；**唯一源码维护位置仍是本仓库**（子技能 `sim-geom-opt` 也不再单设仓库/子模块）。仓库从阶段 B 环境基线扩展到带真实求解证据的统一 `run_case` 自动化工具链。当前版本：**v1.3.1**（v1.3.1：显式 `analysis_chain` 链选择门、`cae-auto chains` 链目录/可行性检查、单分析 `transient_thermal`、5 条新结果传递链（`steady_thermal→transient_thermal`、`static_structural→transient_structural` 快捷、`static_structural→modal→response_spectrum_srs`、`static_structural→modal→harmonic_response`、`static_structural→modal→transient_structural`）、`shared_model` 共享模型组执行器与链审计；文档见 `docs/WORKFLOW_CHAINS.md` §8、`docs/ADDING_CHAIN.md`、`docs/ROADMAP.md`、`GLOSSARY.md`、`docs/adr/`；真机证据见 `docs/VERIFIED_MATRIX.md`。历史 v1.3.0：v1.2.0 评审整改 Batch 1–3 + 5 离线代码 + Batch 4 真机验证：热静力 unit_sync/必交文件、收敛安全语义、N1 回读、预检四态、study 基线、staging/manifest、模态覆盖、回读比对、四栏 review/adoption、study 收敛登记复用、峰值定位、convergence study 复用、paths/doctor/门禁脚本/source_revision；**Batch 4 真机已通过：热静力链、N1 探针、DZ097 T1/T2、release_check 9/9，见 `docs/VERIFIED_MATRIX.md`**；历史 v1.2.0 网格子模块批次 2：方法控制、自动加密建议/规则选面、balanced 门禁、优化/自适应 opt-in；批次 1：能力基线同 v1.0.0 定版：门 1 装配模式逐件优化与装配（skip/conservative/fine/custom）+ 统一材质牌号库与 Engineering Data + 多材料静态+重力/多力/压力+简化梁螺栓 + 预应力 RV 链多材料/多体/梁螺栓 + `StandardNMM` 单位制同步 + 两个决策门：模型级 `start-case`/study 目录、case 级 `case.mesh` 与 `mesh-convergence` 收敛研究；定版真机验收 DZ097 腔体+盖板+8×M3 螺栓全流程，见 `CHANGELOG.md` `[1.0.0]`；定版归档快照见 `G:\AI\05_archive\snapshots\ANSYS-SKILL-v1.0.0\`）。
 
 ## 内容
 
@@ -21,6 +21,15 @@ src/cae_auto/quantity.py              # v1.3.0 Mechanical 量纲解析（大小�
 src/cae_auto/verification.py          # v1.3.0 初始指标 vs 回读比对（1x/4x 分组、fail-closed 容差）
 src/cae_auto/review.py                # v1.3.0 四栏 review_summary + adoption.json 校验/记录
 src/cae_auto/planning/modal_plan.py   # v1.3.0 RV maximum_modes/target 解析与模态覆盖评估
+src/cae_auto/planning/chain_catalog.py # v1.3.1 链目录：result_coupled/shared_model/single、状态与可行性判定
+src/cae_auto/planning/chain_gate.py    # v1.3.1 链选择门、chain_audit/options、legacy workflow/单族兼容与告警
+src/cae_auto/planning/shared_model_resolver.py # v1.3.1 shared_model 共享模型组解析（≥2 不同基础分析、共享材料/网格）
+src/cae_auto/ansys/shared_model.py     # v1.3.1 shared_model Mechanical 单模板多分析执行器（无结果传递，独立求解）
+src/cae_auto/planning/transient_thermal_resolver.py / ansys/transient_thermal.py # v1.3.1 线性瞬态热单分析
+src/cae_auto/planning/thermal_transient_chain_resolver.py / ansys/thermal_transient_chain.py # v1.3.1 稳态热→瞬态热（Workbench 链接系统）
+src/cae_auto/planning/prestressed_modal_harmonic_resolver.py / ansys/prestressed_modal_harmonic.py # v1.3.1 静力→模态→谐响应
+src/cae_auto/planning/prestressed_modal_transient_resolver.py / ansys/prestressed_modal_transient.py # v1.3.1 静力→模态→瞬态结构（含 static→transient 快捷）
+src/cae_auto/planning/prestressed_modal_shock_resolver.py / ansys/prestressed_modal_shock.py # v1.3.1 静力→模态→响应谱 SRS
 src/cae_auto/post/peak.py             # v1.3.0 locate-stress-peak 峰值/面匹配/局部加密建议
 scripts/precheck_gate.py              # v1.3.0 离线门禁（pytest + 预检矩阵 + 四入口 + manifest 校验）
 scripts/release_check.py              # v1.3.0 真机门禁与矩阵（无 ANSYS 输出 unavailable 退出 2）
@@ -37,13 +46,18 @@ templates/prestressed_modal_rv_case.yaml # v0.6.0 基线链模板（Static→预
 templates/harmonic_response_template.yaml, transient_structural_template.yaml,
 templates/static_fatigue_template.yaml, static_topology_optimization_template.yaml,
 templates/thermal_static_chain_template.yaml # v0.7.0 五条链合法输入模板
+templates/transient_thermal_template.yaml # v1.3.1 单瞬态热模板
+templates/steady_thermal_transient_thermal_template.yaml, templates/static_modal_harmonic_response_template.yaml,
+templates/static_modal_response_spectrum_srs_template.yaml, templates/static_modal_transient_structural_template.yaml,
+templates/static_transient_structural_template.yaml, templates/shared_model_template.yaml # v1.3.1 新链与 shared_model 模板
 templates/bolt_connection_template.yaml # v0.8.0 简化梁螺栓连接模板（自动找孔/默认304不锈钢可改）
 templates/assembly_input.yaml, gate1_decisions.yaml # v0.10.0 门 1 装配模式：装配清单 + 逐件决策（四选一）模板
 templates/mesh_structural_template.yaml, mesh_thermal_solid_template.yaml # 网格 spec 模板
 LICENSE                               # MIT License（任何人可使用/修改/分发/商用，保留版权与许可声明）
 docs/ANSYS_AUTO_SIMULATION_PLAN.md    # 批准方案与逐轮变更
 docs/USER_INPUT_GUIDE.md              # 当前路由边界、输入要求、操作步骤
-docs/WORKFLOW_CHAINS.md               # v0.7.0 九条 workflow 链：语法、物理语义、假设、扩展点与模板索引
+docs/WORKFLOW_CHAINS.md               # v1.3.1 链选择门、14 条结果链、shared_model、transient_thermal 与物理语义
+GLOSSARY.md / docs/ADDING_CHAIN.md / docs/ROADMAP.md / docs/adr/ # 术语表、接链标准工作流、路线图与架构决策记录
 docs/GEOMETRY_OPTIMIZATION.md         # 门 1 与 study（v0.9.1）：start-case、study 目录、study-status、run-case --study、单独 optimize-geometry
 docs/MESHING.md                       # 网格能力使用指南、门槛、证据与边界（v0.9.1 含 case.mesh 契约与 mesh-convergence）
 docs/BOLT_CONNECTIONS.md              # v0.8.0 简化螺栓梁连接：原理、字段、默认304材料、找孔规则与真机结果
@@ -51,6 +65,7 @@ docs/mesh_fluid_notes.md              # Fluent 流体分支探测记录与“不
 docs/阶段A_方案设计.md / 阶段B_环境实测报告.md # 历史基线（保留）
 cases/_benchmarks/                    # 真实夹具与契约样例
 cases/_benchmarks/prestressed_rv_case/ # v0.6.0 链式基准：Static→预应力 Modal→+Y PSD 随机振动
+cases/_benchmarks/{transient_thermal,transient_thermal_hist,steady_transient_thermal,static_modal_harmonic,static_modal_srs,static_modal_transient,static_transient_direct,shared_static_steady,shared_steady_transient,shared_static_modal,shared_modal_transient}/ # v1.3.1 新链/shared_model 基准
 cases/mesh/                           # 结构/热固体网格基准 spec 与真实件 DZ097 参考件
 tests/unit/, tests/integration/       # 离线单测（最新基线见 CHANGELOG.md）与真实求解驱动
 reports/*.md                          # 验证报告/复核记录（Markdown 摘要）

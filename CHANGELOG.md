@@ -2,6 +2,54 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [1.3.1] - 2026-12-24
+
+### Added — 链选择门、transient_thermal、新结果链与 shared_model
+
+- **链选择门（用户显式选链）**：`case.yaml` 新增顶层 `analysis_chain`（字符串 id / `{id: ...}` / 自定义 `{steps: [...]}` / 共享模型组 `{type: shared_model, analyses: [...]}`）；新增 `planning/chain_catalog.py`（结果耦合/共享模型/单分析链接类型、状态 `supported`/`implemented_unverified`/`planned`/`infeasible`、可行性判定）与 `planning/chain_gate.py`（链门、`chain_audit`/`chain_options`、legacy workflow/单族兼容）。缺 `analysis_chain` 且输入含歧义多块（或 `transient_thermal`）时，`plan` 返回 `confirm_required` + `required_confirmations: [chain_selection]`，`run-case` 在任何求解器启动前拒绝；显式 `planned`/`infeasible`/未知链分别报 `chain_not_implemented`/`chain_infeasible`/`chain_unknown`；显式 `analysis_chain` 与 `workflow` 同时给出时必须一致。旧 `workflow`-only 仍兼容，链审计 `selection_source=legacy_workflow|legacy_single` 并在 warnings 记录 `legacy_chain_compat`。
+- **CLI**：新增 `cae-auto chains`（`--json`、`--supported-only`、`--check <steps>`、`--check-shared <kinds>`）；`plan` 输出 `analysis_chain`/`chain_gate`/`chain_options`/`chain_audit`。
+- **新增单分析 `transient_thermal`**：契约 `TransientThermalSpec`（`end_time_s`、`time_step_s`、`initial_temperature_C`、可选 `source_history`/`sink_temperature_history`/`convection_ambient_history`/`convection_coefficient_history`）；resolver + 单模板 setup/readback：线性瞬态热、时间步/初始温度 Uniform/材料单位回读校验、时间表热边界（source 非负且不能全 0，时间从 0 起严格递增且不超 `end_time_s`）；不支持辐射/相变/非线性材料/接触热阻。v252 实测 `InitialCondition.InitialTemperature=Uniform` + `InitialTemperatureValue` Quantity；`InitialTimeStep/MaximumTimeStep/MinimumTimeStep` 为只读参数化属性，setup/readback 记录实际回读值并在 pipeline 产生 `transient_time_step_optional_readonly` 警告。
+- **5 条新结果传递链**：`steady_thermal_transient_thermal`（Workbench `CreateSystemFromTemplateAndSystem` 链接系统；实测 v252 用 Transient Thermal `InitialCondition.InitialEnvironment` 指向稳态分析且初温模式 `NonUniform` 实现结果传递，setup/readback 校验该链接；稳态先求解）、`static_transient_structural`（v252 MSUP 内部展开 static→modal→transient 三分析，workflow 可两步快捷或三步完整链）、`static_modal_response_spectrum_srs`、`static_modal_harmonic_response`、`static_modal_transient_structural`。新增对应 resolver 与 `ansys/prestressed_modal_{harmonic,transient,shock}.py` 模板/runner。删除用户举例的非法 `static→modal→transient→topology_optimization`。
+- **`shared_model` 共享模型组执行器（真正执行）**：`analysis_chain: {type: shared_model, analyses: [...]}`；v1.3.1 支持 `static_structural`/`steady_thermal`/`transient_thermal`/`modal` 任选 ≥2 个不同类型（同类型多工况与复杂动态分析列 `docs/ROADMAP.md`）。同一 Workbench 模板/Mechanical Model 内创建多个独立 Analysis，共享 Geometry/Engineering Data/Model(Mesh)，Mesh 只生成一次，各分析独立 setup/solve；禁止并检查 `Imported*` 与 Modal 结果链接（`result_transfer_detected=false`），按分析块汇总结果；新增 `ansys/shared_model.py` 与 `planning/shared_model_resolver.py`。
+- **热应力预留链（planned，不执行）**：`transient_thermal_static_structural`、`transient_thermal_transient_structural`、`steady_thermal_static_structural_modal` 保留目录/可行性判定，`plan`/`run-case` 显式拒绝。
+- **文档**：`docs/ADDING_CHAIN.md`（接新链 8 步标准工作流/检查表）、`docs/ROADMAP.md`（v1.3.1 范围后续与全流程独立 UI 阶段）、`GLOSSARY.md`、`docs/adr/0001-chain-selection-gate-and-link-types.md`、`docs/adr/0002-shared-model-group-v131.md`；同步 `docs/WORKFLOW_CHAINS.md` §8、`docs/USER_INPUT_GUIDE.md`、`README.md`、`SKILL.md`、`docs/VERIFIED_MATRIX.md`。
+
+### Fixed — 独立审查发现与真机暴露问题
+
+- `steady_thermal → transient_thermal` 真机初温链接：v252 的导入初温不是 `Imported Body Temperature` 对象，而是 Transient Thermal `InitialCondition.InitialEnvironment` 指向稳态分析 + `InitialTemperature=NonUniform`；setup/readback 改用该真实链接判定（递归扫描 InitialConditions 包装、按类型/名称稳健匹配稳态分析），并在稳态求解后回读 `Solved`。链路指标摘要 `material_mode` 改从 setup `results.json` 读取（真机成功但 validation 失败的 bug）。
+- 预应力 SRS setup 漏调 `set_rs_acceleration(rs, DATA["fixed"])`（P0）；补齐后 `r_srs_01` 真机通过。
+- 显式 `analysis_chain` + `workflow` 同时存在时 `run_case` 绕过步骤一致性校验；`run_case`/`classify_case` 现统一调用 `plan_workflow` 校验并在求解前拒绝不一致。
+- `run_case` legacy workflow 路径链门审计未传 `workflow_kinds`、`selection_source` 与 `preview` 不一致且无 legacy 告警；现统一传入并追加 `legacy_chain_compat` warning。
+- `steady_thermal_transient_thermal` 的 readback consistency 原为空比较；`MetricSpec` 增加显式 `readback_only` 语义，6 个指标按 readback-only 验证并计入 `readback_only_count`，避免伪初始比较。
+- `shared_model` 结果验证/模态：每类分析必需结果键（含 `transient_temperature_maximum_over_time`、modal 频率）在 setup/readback 与 pipeline 均 fail-closed；`_shared_model_specs` 补 `transient_temperature_max_over_time_C`；缺失/键漂移不再静默 `unverified`；`solve_out_*` 新命名加入 manifest 证据候选；共享 setup `validate` 增加 steady/transient 空间热边界一致性与 static/transient 材料与共享材料一致性检查。
+- 瞬态热材料与初温：`_find_variable` 删除索引 fallback（必须按变量名精确匹配）；Engineering Data 覆盖前/后校验密度/导热/比热单位（`kg m^-3`/`W m^-1 K^-1`/`J kg^-1 K^-1`）；`InitialCondition` 非 `Uniform`/读取失败 fail-closed；纯热不再强制 CTE 存在（仅当 before 存在时校验 preserved）；单瞬态/纯热链 readback 补 `StepEndTime`/`TimeStep` 与初始温度回读核对及 `transient_thermal_initial_condition_link_present`。
+- 其它：`plan_workflow`/`classify_case`/`_build_workflow_resolved` 透传 `allow_model_default_material`（preview 与 run_case 对纯热默认材料一致）；`shared_model` 材质库解析仅请求所选分析所需的并集字段（结构-only 牌号不再被错误拒绝）；未知重复 shared 类型先判未知为 `infeasible`；显式 `static_transient_structural` 无 workflow 时也记录 shortcut assumption；`case.mesh.use_adaptive_sizing=true` 在 `run_case` 预检显式拒绝（求解模板统一回读 `UseAdaptiveSizing=False`，避免 preview 可运行而 setup 必失败）；链目录 required_inputs 补 `thermal`。
+
+### 离线验证（2026-12-24）
+
+- `PYTHONPATH=src python -m pytest tests/unit -q` → **3647 passed, 1 skipped, 2 warnings**（含质量尾补测试）（1 skip 为 Windows 无符号链接特权；2 warning 为第三方 `ansys-mapdl-reader` PyVista deprecation）。
+- 新增/扩展测试：`test_chain_gate.py`、`test_transient_thermal.py`、`test_thermal_transient_chain.py`、`test_prestressed_modal_harmonic.py`、`test_prestressed_modal_transient.py`、`test_prestressed_modal_shock.py`、`test_shared_model.py`；覆盖链目录/链门/自定义可行性、shared_model 多组合与校验边界、回读一致性/readback_only、材料并集/默认材料、自适应尺寸拒绝、run_case 链门/一致性、模态频率/缺失结果键 fail-closed 等。
+
+### 真机验证（v252，2026-12-24，工作区 `G:/AI/04_tests/v131_validation/`）
+
+- 单瞬态热 `transient_thermal/r_tt_05`：`succeeded`、manifest_verified、transport_ok；初温 25 C、最大/平均温度 25.983/25.877 C；readback 时间步/初温/单位检查通过；只读派生时间步 warning 如实记录。
+- 瞬态热时间表 `transient_thermal_hist/r_tt_hist_01`（`source_history` 5→15 W + `sink_temperature_history`）：`succeeded`、manifest_verified；最大/平均温度 26.271/26.141 C（与无时间表 case 不同）。
+- 稳态热 → 瞬态热 `steady_transient_thermal/r_stt_05`：`succeeded`、manifest_verified；InitialCondition.InitialEnvironment 链接实测；稳态/瞬态温度 53.696/44.061/25 C，两场 Solved；role 只读派生时间步 warning 记录。
+- 静力 → 模态 → 谐响应 `static_modal_harmonic/r_smh_01`：`succeeded`、manifest_verified；三分析 Solved；谐响应 8.995e-6 m / 1.014e7 Pa / 峰值 200 Hz。
+- 静力 → 模态 → SRS `static_modal_srs/r_srs_01`：`succeeded`、manifest_verified；三分析 Solved；SRS 1.306e-7 m / 0.1314 Pa。
+- 静力 → 模态 → 瞬态 `static_modal_transient/r_smt_01` 与快捷 `static_transient_direct/r_std_01`：`succeeded`、manifest_verified；三分析 Solved；瞬态最大 8.878e-6 m / 1.0015e7 Pa。
+- `shared_model` 真机四组均 `succeeded`、manifest_verified、transport_ok、无结果传递：`shared_static_steady/r_sh_ss_01`、`shared_steady_transient/r_sh_st_01`、`shared_static_modal/r_sh_sm_01`、`shared_modal_transient/r_sh_mt_01`（指标与证据路径见 `docs/VERIFIED_MATRIX.md`）。
+- 证据详情与矩阵回填见 `docs/VERIFIED_MATRIX.md`；本轮未 commit/tag/push（等待用户授权）。版本字符串在真机运行后统一 bump 至 1.3.1，运行 manifest 保留执行时 `tool_version=1.3.0` 原值（已在 VERIFIED_MATRIX 注明）。
+
+### 质量尾补完（2026-12-24，v1.3.1 最终状态）
+
+- **release_check 原有旧流程回归**：`scripts/release_check.py --workspace G:/AI/04_tests/v131_release_existing_20261224 --flows static_cantilever, static_bolts, multimaterial, thermal_material, thermal_coupled, prestressed_rv, rv, shock_srs, mesh_structural` **9/9 passed**（`package_version=1.3.1`；矩阵 `G:/AI/04_tests/v131_release_existing_20261224/release_matrix/verified_matrix_2026-12-24_031933.md` / `G:/AI/04_tests/v131_release_existing_20261224/release_matrix/verified_matrix_2026-12-24_031933.json`），确认 legacy workflow/单族兼容路径与旧 benchmark 未回归。
+- **release_check 新增链回归**：`scripts/release_check.py` 新增 11 个 flow（`transient_thermal`、`transient_thermal_hist`、`steady_transient_thermal`、`static_transient_structural`、`static_modal_harmonic`、`static_modal_srs`、`static_modal_transient`、`shared_static_steady`、`shared_steady_transient`、`shared_static_modal`、`shared_modal_transient`），对应 benchmark 复制到 `cases/_benchmarks/<name>/`（case/inventory/input 完整，模型哈希一致）；`scripts/precheck_gate.py` 预检矩阵同步覆盖 11 个新 benchmark（22 checks passed）。真机回归 `scripts/release_check.py --workspace G:/AI/04_tests/v131_release_20261224 --flows <11 新 flows>`：**11/11 passed**，`package_version=1.3.1`；矩阵 `G:/AI/04_tests/v131_release_20261224/release_matrix/verified_matrix_2026-12-24_030030.md` / `G:/AI/04_tests/v131_release_20261224/release_matrix/verified_matrix_2026-12-24_030030.json`。
+- **shared_model 边界全量回读**：readback 重新扫描每个分析的边界对象并按 `_location_ids` 逐项核对：静力 gravity/Force/Pressure 面归属；steady/transient 的 Temperature、HeatFlow、InternalHeatGeneration（body heat）、Convection、PerfectlyInsulated 面归属；输出 `boundary_snapshot`（kind/name/location_ids）。任一面归属变化 fail-closed。
+- **时间表热边界 update 后回读**：`transient_thermal` / `steady_thermal_transient_thermal` / `shared_model` readback 读取 setup `results.json` 中已即时验证的时间表（times/values/value_unit）并与 Update 重开后的实际字段 DiscreteValues 逐点解析比对；输出 `history_fields`/`history_probe_*` 与 `*_persisted` checks。真机 `transient_thermal_hist`、带时间表的 `steady_transient_thermal`、`shared_steady_transient` 均 `succeeded` 且 `*_persisted=true`。
+- **模板与基准入库**：新增 7 份 v1.3.1 模板（`transient_thermal`、`steady_thermal_transient_thermal`、`static_modal_harmonic_response`、`static_modal_response_spectrum_srs`、`static_modal_transient_structural`、`static_transient_structural`、`shared_model`，契约校验通过并登记到 `docs/WORKFLOW_CHAINS.md`/`docs/USER_INPUT_GUIDE.md`/`README.md`/`SKILL.md`）；11 个 benchmark 离线 `preview_case` 全部 `run_once`。
+- **测试补强**：新增 `tests/unit/test_v131_pipeline_mock.py`（7 个 run_case 级 mock 正反例：shared_model 成功/缺结果键/transfer detected；transient_thermal 成功/回读不一致；steady→transient readback-only 成功/缺回读键）；`test_v131_artifacts.py` 校验模板/benchmark/release_check flows；`test_shared_model.py` 与 `test_thermal_transient_chain.py` 新增边界/历史回读脚本断言。全量 `pytest tests/unit -q` → **3647 passed, 1 skipped, 2 warnings**；`scripts/precheck_gate.py` → `passed`（preflight 22 checks）；`doctor` → `14/14 ok`。
+
 ## [1.3.0] - 2026-12-23
 
 ### Added / Fixed — v1.2.0 评审整改 Batch 1–3 + Batch 5（离线代码与门禁 + Batch 4 真机验证）

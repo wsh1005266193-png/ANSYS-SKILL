@@ -1,6 +1,6 @@
-# 多任务块链路（Workflow Chains）— v0.7.0（9 条已接入链）
+# 多任务块链路（Workflow Chains）— v1.3.1（链选择门 + 14 条结果链 + shared_model）
 
-> v0.6.0 引入、v0.6.1 校验加固、v0.7.0 扩展为 9 条线性链（均已真机验证，证据见 `CHANGELOG.md` `[0.7.0]` 与 `[0.6.1]`）。旧单族输入（不写 `workflow`）行为不变。
+> v0.6.0 引入、v0.6.1 校验加固、v0.7.0 扩展为 9 条线性链（均已真机验证，证据见 `CHANGELOG.md` `[0.7.0]` 与 `[0.6.1]`）。v1.3.1 新增显式 `analysis_chain` 链选择门、5 条结果传递链、单分析 `transient_thermal` 与 `shared_model` 共享模型组（详见 §8）；旧 `workflow`-only 输入仍兼容但会记录 `legacy_chain_compat` 告警。
 
 ## 1. 当前支持的链（v0.7.0）
 
@@ -61,6 +61,13 @@ workflow:
 | `templates/static_fatigue_template.yaml` | #8 `static_structural → fatigue` | StressLife；用户 S-N 曲线 ≥2 点；`loading_type` 仅 `fully_reversed`/`zero_based`/`ratio`（`history` 被 static 上游拒绝） |
 | `templates/static_topology_optimization_template.yaml` | #9 `static_structural → topology_optimization` | 真机仅验证 `minimize_compliance` + `volume_fraction_percent`；`design_region` 必须为唯一活动体；`exclude_regions` 仅面选择器；`smoothing`/`export_stl` 当前 WARN-only |
 | `templates/thermal_static_chain_template.yaml` | #7 `steady_thermal → static_structural` | 统一材料卡 E/ν/ρ/k/cp；恰好 1 个热源 + `ambient_C` + 至少一个机械载荷；单一 fixed 同时为热定温面与结构固定面 |
+| `templates/transient_thermal_template.yaml` | 单分析 `transient_thermal` | 线性瞬态热；`thermal` 空间边界 + `transient_thermal` 时间步/初温/可选时间表注释示例 |
+| `templates/steady_thermal_transient_thermal_template.yaml` | `steady_thermal_transient_thermal` | 稳态→瞬态初温经 Workbench `InitialCondition.InitialEnvironment` 链接；链内 `initial_temperature_C` 必须缺省 |
+| `templates/static_modal_harmonic_response_template.yaml` | `static_modal_harmonic_response` | PreStressEnvironmentModalIC + MSUP 谐响应 |
+| `templates/static_modal_response_spectrum_srs_template.yaml` | `static_modal_response_spectrum_srs` | PreStressEnvironmentModalIC + ModalEnvironmentRSIC |
+| `templates/static_modal_transient_structural_template.yaml` | `static_modal_transient_structural` | PreStressEnvironmentModalIC + ModalEnvironmentTransientMSUPIC |
+| `templates/static_transient_structural_template.yaml` | `static_transient_structural` | MSUP 两步快捷，内部展开 static→modal→transient 三分析 |
+| `templates/shared_model_template.yaml` | `shared_model` | `{type: shared_model, analyses: [...]}` 共享模型组（默认示例 static+steady；注释列 4 类允许分析与对应顶层块） |
 | `templates/mesh_structural_template.yaml`、`templates/mesh_thermal_solid_template.yaml` | `mesh-structural` / `mesh-thermal` | 独立网格 spec（非 CaseSpec，不走 `run_case`） |
 
 - 新增模板的 `selection_rules` 均为占位别名（`REPLACE_WITH_REAL_BODY_NAME` / face ID 1、2 等），运行前必须 `inventory` 并用真实 body/face ID 替换；`plan` 可先把缺失规则/范围问题列出来。
@@ -121,16 +128,70 @@ workflow:
   - `static_structural → fatigue`（route `static_fatigue`）
   - `static_structural → topology_optimization`（route `static_topology_optimization`）
 - **输入契约**：顶层新增 `harmonic_response`、`transient_structural`、`fatigue`、`topology_optimization` 严格模型；`workflow` 顶层输入覆盖校验对未编排字段报错；v0.13.0 起 `bolts` 仅在 `static_structural → modal → random_vibration` 链开放，其它 workflow 链显式拒绝；`requested_metrics`/`coupling` 在 workflow 模式显式拒绝。
-- **限制**：未接入 `static→modal→SRS`、预应力 harmonic/transient、热-结构下游动力学链（`steady_thermal→static→modal/RV/SRS/harmonic/transient`）、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则链与 Design Validation 下游链；transient `direct`、harmonic `full`、压力谐波非零相位、多材料动态、接触/非线性等不在本轮。详见 `CHANGELOG.md` `[0.7.0]`。
+- **限制（v0.7.0 基线；v1.3.1 已新增的链见 §8）**：v0.7.0 当时未接入的预应力 SRS、预应力 harmonic/transient 已在 v1.3.1 接入；仍不支持热-结构下游动力学链（热应力 `transient_thermal→static/transient` 等保留 `planned`）、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则链与 Design Validation 下游链；transient `direct`、harmonic `full`、压力谐波非零相位、多材料动态、接触/非线性等不在本轮。详见 `CHANGELOG.md` `[0.7.0]` 与 `[1.3.1]`。
 
 ## 7. 后续扩展点
 
-`planning/workflow.py` 负责图校验与 route 分派；新链只需增加子图规则、`ansys/` 下对应 Mechanical 脚本生成器、resolver 与真实基准。后续可加：
+`planning/workflow.py` 负责图校验与 route 分派；新链接入统一按 `docs/ADDING_CHAIN.md`。v1.3.1 已接入的结果链/单分析见 §8；后续可加：
 
-- `static → modal → response_spectrum_srs`（预应力 SRS）；
-- 预应力 harmonic/transient 组合；
-- 热 → 静力 → 模态/随机振动/谐响应/瞬态；
+- 热应力相关链（当前仅登记目录并标 `planned`）：`transient_thermal → static_structural`、`transient_thermal → transient_structural`、`steady_thermal → static_structural → modal`；
 - 疲劳的 harmonic/transient/random_vibration 上游；
 - 拓扑优化的 modal/harmonic/thermal 准则链与 Design Validation 几何/模型下游验证链；
 - 多材料/多活动体/接触、螺栓预紧、参数化阻尼、更多模态、输出指标选择；
 - 独立网格交接与统一 study 编排：v0.9.1 已落地——求解阶段的网格设置经门 2 的 `case.mesh`（`explicit`）交给 `run-case`（15 个求解模板网格段统一由 `ansys/mesh_script.py` 生成），网格收敛研究用 `mesh-convergence`；study 目录由 `start-case` 建立，`run-case --study` 登记运行、`study-status` 查过期（见 `docs/GEOMETRY_OPTIMIZATION.md`、`docs/MESHING.md`）。`mesh-structural` / `mesh-thermal` 保留为独立预览/评估命令（不消费 `case.yaml`）。
+
+
+## 8. v1.3.1：显式 `analysis_chain` 链选择门、新增结果链与 `shared_model`
+
+### 8.1 链选择门与输入
+
+- `case.yaml` 新增顶层 `analysis_chain`：
+  - 字符串简写：`analysis_chain: static_modal_response_spectrum_srs`（也可用 `{id: ...}`），或
+  - 对象形式：`analysis_chain: {type: shared_model, analyses: [static_structural, steady_thermal]}`（共享模型组），或
+  - 自定义结果链：`analysis_chain: {steps: [static_structural, modal, harmonic_response]}`（按步骤序列在目录/已知能力中判定；未知/非法序列由链门显式拒绝/报告 `planned`）。
+- `cae-auto chains` 输出链目录 JSON；`--json`、`--supported-only`、`--check <step1,step2,...>`、`--check-shared <kind1,kind2,...>` 可离线检查可行性而不启动求解。
+- 链接类型：
+  - `result_coupled`：上游结果作为下游输入（预应力、模态基、温度/初温等）；
+  - `shared_model`：多个分析**传不了结果**，只能共享 Geometry/Engineering Data/Model(Mesh)，各分析独立求解、无结果传递；
+  - `single`：单分析链。
+- 状态：`supported`（实现 + v252 真机通过）、`implemented_unverified`（实现但未真机通过）、`planned`（可成链未实现）、`infeasible`（物理/语义不可成立）。
+- 链门行为：
+  - 没有 `analysis_chain` 且 case 含歧义多块输入（或 `transient_thermal`）时，`plan` 返回 `confirm_required` + `required_confirmations` 含 `chain_selection`，`run-case` 在任何求解器启动前拒绝并提示先选链；
+  - 显式选择 `planned`/`infeasible`/未知链时 `plan`/`run-case` 报对应 `chain_not_implemented` / `chain_infeasible` / `chain_unknown` 并拒绝；
+  - 显式 `analysis_chain` 与 `workflow` 同时存在时必须一致，否则拒绝；
+  - 旧 `workflow`-only / 旧单族输入仍兼容，链审计 `selection_source=legacy_workflow|legacy_single` 且 warnings 含 `legacy_chain_compat`。
+
+### 8.2 v1.3.1 结果传递链与单分析
+
+| 链/单分析 | `analysis_chain` id | 说明 |
+|---|---|---|
+| 单瞬态热 | `transient_thermal` | 线性瞬态热；`end_time_s`、`time_step_s`、`initial_temperature_C`、可选时间表热边界（source/sink temp/convection ambient/coefficient histories）；不含辐射/相变/非线性材料；setup/readback 校验时间步、初始温度 Uniform 与材料单位 |
+| 稳态热 → 瞬态热 | `steady_thermal_transient_thermal` | Workbench `CreateSystemFromTemplateAndSystem` 链接系统；实测 v252 用 Transient Thermal 的 `InitialCondition.InitialEnvironment` 指向稳态分析且初温模式 `NonUniform` 实现结果传递（不是 Imported Body Temperature 对象）；setup/readback 校验该链接且稳态先求解 |
+| 静力 → 瞬态（快捷） | `static_transient_structural` | v252 Transient Structural 为 MSUP，内部展开为 static → modal(预应力) → transient 三个分析；workflow 可写两步快捷或三步完整链 |
+| 静力 → 模态 → 响应谱 | `static_modal_response_spectrum_srs` | `PreStressEnvironmentModalIC` + `ModalEnvironmentRSIC`；SRS 激励通过真机修复后实际创建 |
+| 静力 → 模态 → 谐响应 | `static_modal_harmonic_response` | `PreStressEnvironmentModalIC` + MSUP modal 基；setup/readback 读回静态/模态/谐响应状态与指标 |
+| 静力 → 模态 → 瞬态结构 | `static_modal_transient_structural` | `PreStressEnvironmentModalIC` + `ModalEnvironmentTransientMSUPIC`；MSUP 三分析 |
+
+删除的用户举例链：`static_structural → modal → transient_structural → topology_optimization` 不合法，目录中不存在。
+
+### 8.3 `shared_model` 共享模型组
+
+- `analysis_chain: {type: shared_model, analyses: [...]}`；v1.3.1 要求 ≥2 个**不同类型**的基础分析，允许集合：`static_structural`、`steady_thermal`、`transient_thermal`、`modal`（同类型多工况/复杂动态分析列 `docs/ROADMAP.md`，当前判 `planned`）。
+- 执行语义：一个 Workbench 模板/Mechanical Model 内创建多个独立 Analysis；共享 Geometry / Engineering Data / Model(Mesh)；Mesh 只生成一次；禁止任何 `Imported*` 或 Modal 结果链接（setup/readback 校验 `result_transfer_detected=false`）；求解后各分析独立 `Solved`，结果按分析块分别汇总。
+- 结果传递（`result_coupled`）与共享模型（`shared_model`）互斥：若两个分析之间存在结果传递（如 static→modal 预应力、thermal→transient 初温），必须走对应结果链，不能标成共享模型组。
+- 每个共享分析块使用其顶层输入块（如 static 用 `loads`/`gravity`，thermal 用 `thermal`，transient 用 `thermal` + `transient_thermal` + 初温，modal 用 `supports`/`materials`）。
+
+### 8.4 热应力预留链（planned）
+
+以下链保留目录条目与可行性判定，v1.3.1 不执行（`plan`/`run-case` 拒绝并报告 `chain_not_implemented`）：
+
+- `transient_thermal → static_structural`
+- `transient_thermal → transient_structural`
+- `steady_thermal → static_structural → modal`
+
+### 8.5 模板、基准与真机回归
+
+- 模板：`templates/transient_thermal_template.yaml`、`steady_thermal_transient_thermal_template.yaml`、`static_modal_harmonic_response_template.yaml`、`static_modal_response_spectrum_srs_template.yaml`、`static_modal_transient_structural_template.yaml`、`static_transient_structural_template.yaml`、`shared_model_template.yaml`（占位 `selection_rules`，契约校验通过）。
+- 基准：`cases/_benchmarks/` 下同名 11 个 benchmark（case.yaml + input + observed_inventory.json；`preview_case` 均 `run_once`）；`scripts/release_check.py` 新增 11 个 flow，`scripts/precheck_gate.py` 预检矩阵扩大到 22 checks。
+- 真机回归：`scripts/release_check.py --workspace G:/AI/04_tests/v131_release_20261224 --flows transient_thermal, transient_thermal_hist, steady_transient_thermal, static_transient_structural, static_modal_harmonic, static_modal_srs, static_modal_transient, shared_static_steady, shared_steady_transient, shared_static_modal, shared_modal_transient` 11/11 passed（矩阵 `G:/AI/04_tests/v131_release_20261224/release_matrix/verified_matrix_2026-12-24_030030.md` / `G:/AI/04_tests/v131_release_20261224/release_matrix/verified_matrix_2026-12-24_030030.json`）。
+- 旧流程回归：`scripts/release_check.py --workspace G:/AI/04_tests/v131_release_existing_20261224 --flows static_cantilever, static_bolts, multimaterial, thermal_material, thermal_coupled, prestressed_rv, rv, shock_srs, mesh_structural` 9/9 passed（矩阵 `G:/AI/04_tests/v131_release_existing_20261224/release_matrix/verified_matrix_2026-12-24_031933.md` / `G:/AI/04_tests/v131_release_existing_20261224/release_matrix/verified_matrix_2026-12-24_031933.json`），legacy 兼容路径通过。

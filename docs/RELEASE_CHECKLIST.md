@@ -26,6 +26,7 @@ $py = "G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL\.venv\Scripts\python.ex
 
 - 脚本必须检测 `AWP_ROOT252` 与 `Framework\bin\Win64\RunWB2.exe`；缺失时退出码 2、`status=unavailable`，不执行任何流程，不写“通过”矩阵。
 - 默认流程：`static_cantilever`、`static_bolts`、`multimaterial`、`thermal_material`、`thermal_coupled`、`prestressed_rv`、`rv`、`shock_srs`、`mesh_structural`（可用 `--flows` 选择子集，`--list` 查看）。
+- v1.3.1 新增流程（默认矩阵共 20 条）：`transient_thermal`、`transient_thermal_hist`、`steady_transient_thermal`、`static_transient_structural`、`static_modal_harmonic`、`static_modal_srs`、`static_modal_transient`、`shared_static_steady`、`shared_steady_transient`、`shared_static_modal`、`shared_modal_transient`；对应 benchmark 在 `cases/_benchmarks/<flow 名>/`，`precheck_gate.py` 预检矩阵同步覆盖 11 个新 benchmark（22 checks）。
 - 产物：`<workspace>\release_matrix\verified_matrix_<date>_<time>.json/.md`（flow / status / last_pass_version / commit / date / evidence path / notes）。任一流程失败或超时退出码 1。
 - 真机专项（手册另记在 `G:\AI\04_tests\dz097_remediation_20261223\README.md`）：热静力链 `unit_sync.py`/`StandardNMM`、N1 `balanced`/`AspectRatio` 探针、DZ097 T1 增加模态阶数、T2 仅盖板 R1.7 孔面局部加密三档；结论按实际结果写入，不追阈值造假。
 - 将真机通过记录同步到 `docs/VERIFIED_MATRIX.md`（只写有证据的版本/commit/日期/路径）。

@@ -34,6 +34,17 @@ _PREFLIGHT_EXPECTATIONS: tuple[tuple[str, str], ...] = (
     ("coupled_thermal_case", "confirm_required"),
     ("two_bar_multimaterial", "run_once"),
     ("thermal_material_case", "run_once"),
+    ("transient_thermal", "run_once"),
+    ("transient_thermal_hist", "run_once"),
+    ("steady_transient_thermal", "run_once"),
+    ("static_transient_direct", "run_once"),
+    ("static_modal_harmonic", "run_once"),
+    ("static_modal_srs", "run_once"),
+    ("static_modal_transient", "run_once"),
+    ("shared_static_steady", "run_once"),
+    ("shared_steady_transient", "run_once"),
+    ("shared_static_modal", "run_once"),
+    ("shared_modal_transient", "run_once"),
 )
 
 _ENTRY_MODULES = (

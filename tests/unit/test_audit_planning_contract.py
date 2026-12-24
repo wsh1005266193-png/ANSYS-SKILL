@@ -136,7 +136,7 @@ child:
 # ---------------------------------------------------------------- routes / scope
 
 
-def test_supported_routes_covers_all_nine_routes() -> None:
+def test_supported_routes_covers_all_workflow_routes() -> None:
     expected = {
         "static_prestressed_modal",
         "static_prestressed_modal_random_vibration",
@@ -147,9 +147,14 @@ def test_supported_routes_covers_all_nine_routes() -> None:
         "harmonic_response",
         "transient_structural",
         "static_topology_optimization",
+        "steady_thermal_transient_thermal",
+        "static_transient_structural",
+        "static_prestressed_modal_response_spectrum_srs",
+        "static_prestressed_modal_harmonic_response",
+        "static_prestressed_modal_transient_structural",
     }
     assert set(SUPPORTED_ROUTES) == expected
-    assert len(SUPPORTED_ROUTES) == 9
+    assert len(SUPPORTED_ROUTES) == 14
 
 
 def test_scope_guard_reports_unconsumed_analysis_blocks() -> None:
@@ -157,6 +162,7 @@ def test_scope_guard_reports_unconsumed_analysis_blocks() -> None:
     assert unsupported_top_level_fields(case, {"loads", "gravity"}) == []
     for name in (
         "thermal",
+        "transient_thermal",
         "random_vibration",
         "shock",
         "coupling",

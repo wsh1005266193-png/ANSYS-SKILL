@@ -104,7 +104,7 @@ reports/mesh_structural.md, reports/mesh_thermal_solid.md
 | `size_strategy` | 可选 `legacy`（默认，现行 `min(bbox_diag/divisor, min_body_extent/3)`）/ `auto_v2`（opt-in：per-body `t_body/3`、薄体门控 `2V/A`、`L_max/14`、节点预算反推 `h_budget`；审计同时记录 `sizing_v2_suggestion` 供参考） |
 | `method` / `methods` | `method` 默认 `program_controlled`，可选 `automatic/sweep/hex_dominant/multi_zone/tetra_patch_conforming/tetra_patch_independent`；`methods: [{target: body, body_indices: [...], method: ...}]` 按 body 控制，重复 body 拒绝 |
 | `gate_mode` | `strict`（默认，现行 6 键最坏单元门槛 + L1 原生 error=0 硬门）/ `balanced`（原生 error=0 + 原生 warning 占比≤1% + 工程阈值超限占比≤1%；不要求最坏单单元达标） |
-| `use_adaptive_sizing` / `mesh_optimization` / `target_quality` | 显式 opt-in 开关，默认 false / false / 不设；开启后模板设置并回读，assumptions 记录风险（v252 自适应尺寸可能忽略显式 ElementSize） |
+| `use_adaptive_sizing` / `mesh_optimization` / `target_quality` | 显式 opt-in 开关，默认 false / false / 不设；v1.3.1 起 `case.mesh.use_adaptive_sizing=true` 在 `run_case` 预检显式拒绝（求解模板统一要求回读 `UseAdaptiveSizing=False`，v252 自适应尺寸可能忽略显式 ElementSize）；独立 mesh 预览仍可探索 |
 | `auto_refine` / `face_selectors` | `auto_refine` 默认 false：自动薄体/圆柱/圆角候选与 `face_selectors` 规则解析只在 audit/报告显示；为 true 才注入规划（显式 refinements 优先）；`face_selectors` 规则：`cylinder_radius_le/ge`、`face_area_le`、`centroid_axis_le/ge`、`surface_type_contains`（可选 `size_mm`/`behavior`/`axis`） |
 | `refinements` | 局部 sizing 列表：`target: body` + `body_indices`（0-based，inventory bodies 顺序）或 `target: face` + `face_ids`；`size_mm`>0（medium 档尺寸）；`behavior: soft`(默认)/`hard`。同一 body/face 重复、越界 body index、未知 face id 启动前拒绝 |
 | `quality_gates` | 可部分覆盖，与本域默认合并后完整校验 |
