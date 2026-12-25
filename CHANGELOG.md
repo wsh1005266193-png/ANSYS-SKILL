@@ -8,7 +8,7 @@ All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
 - **P1-5 Mechanical 脚本单一来源**：新增 `meshing/backends/mechanical_script_shared.py` 生成共享 IronPython 2.7 片段；`_SETUP_TEMPLATE`/`_STUDY_TEMPLATE` 通过 `@SHARED_IRONPYTHON_LIBRARY@` 嵌入统一的 helper、方法/加密控制创建、回读（含 before-mesh location）、指标/原生质量统计与 custom warning threshold 逻辑；`ansys/mesh_script._quality_lines` 复用同一 helper/指标/阈值生成器，保留 `_mesh_cm_*` 输出与失败回滚校验、`_mesh_location_before_ids`、`MESH_CONTROLS_MARKER` 和既有 JSON schema。消除三套脚本对同一行为分别维护的漂移风险。
 - **P1-6 structural/thermal-solid 去重**：新增 `common/refinements.py`、`common/contract_core.py`、`common/planner_core.py`、`common/runner_core.py`，统一 `_parse_refinements`、spec 通用字段校验、inventory 绑定/refinement/method 预检/autosizing 规划、runner 的输入快照/批量运行/回读/质量门/manifest/report 流程；domain 通过 `PlannerDomainMeta`/`RunnerDomainMeta` 参数化（template、stage、assumptions、报告文案），保留各模块原公开类/函数/兼容别名与 CLI 导入路径。移除结构 runner 未使用的 `controls_section` 死分支，双域单档产物/audit schema 对齐并加回归测试。
-- **测试**：新增 `tests/unit/mesh/test_mechanical_script_shared.py` 与 `tests/unit/mesh/test_mesh_shared_core.py`；全量单测 `3830 passed, 1 skipped, 2 warnings`（skip 为 Windows 目录符号链接权限）。
+- **测试与真机验证**：新增 `tests/unit/mesh/test_mechanical_script_shared.py` 与 `tests/unit/mesh/test_mesh_shared_core.py`；全量单测 `3830 passed, 1 skipped, 2 warnings`（skip 为 Windows 目录符号链接权限）。v252 真机回归：`doctor` 14/14 ok、`precheck_gate --skip-tests` passed；`release_check --flows static_cantilever,static_bolts,mesh_structural` **3/3 passed**（证据 `G:/AI/04_tests/v136_validation_20261225/release_matrix/verified_matrix_2026-12-25_113733.json`）；另 `mesh-thermal --all-levels` thermal-solid 三档 `succeeded`、`manifest_verified=true`、质量单调/门限 `ok=true`（证据 `mesh_runs/mesh_thermal_solid_beam/rel_v136_mesh_thermal/mesh_study_outcome.json`）。
 
 ## [1.3.5] - 2026-12-25
 
