@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -44,9 +45,53 @@ _MAX_RUN_ID_LENGTH = 48
 _NOTE = (
     "网格收敛研究只对比各档成功运行中公共的有限数值指标"
     "（mesh_ 前缀的网格统计/质量指标不参与对比）："
+    "相对变化定义为 |b-a| / max(|a|,|b|,1e-300)（对称最大绝对值基准，"
+    "相对细档/粗档的直觉略有不同）；"
     "以最细相邻两档的最大相对变化是否不超过 tolerance 作为 converged 判定；"
     "不构成物理模型、边界条件或工程验收结论。"
 )
+
+
+def _fsync_directory(directory: Path) -> None:
+    """Best-effort fsync of a directory after atomic replace (POSIX only)."""
+    if os.name == "nt":
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        fd = os.open(str(directory), flags)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Same-directory temp + fsync + os.replace; clean temp on any failure."""
+    parent = path.parent
+    if not parent.is_dir():
+        raise FileNotFoundError(f"目标目录不存在（拒绝创建）: {parent}")
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(parent)
+    )
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(temp_path, 0o644)
+        except OSError:
+            pass
+        os.replace(temp_path, path)
+        _fsync_directory(parent)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
 
 
 def _validate_run_id(run_id: Any) -> str:
@@ -182,12 +227,20 @@ def _solver_tool_identity() -> dict[str, Any]:
 
 def _route_identity(case: Any, raw_case_data: Mapping[str, Any]) -> dict[str, Any]:
     route: str | None = None
+    route_error: str | None = None
     try:
         route = pipeline.classify_case(case)
-    except Exception:
+    except Exception as exc:
+        # P2-8: never swallow the failure silently; surface it in the audit
+        # record.  The fingerprint only hashes route/workflow so adding the
+        # error text does not change reuse matching.
         route = None
+        route_error = f"{type(exc).__name__}: {exc}"
     workflow = raw_case_data.get("workflow")
-    return {"route": route, "workflow": workflow}
+    identity: dict[str, Any] = {"route": route, "workflow": workflow}
+    if route_error is not None:
+        identity["route_error"] = route_error
+    return identity
 
 
 def _level_fingerprint(
@@ -249,10 +302,11 @@ def _write_level_fingerprint_marker(
     level: int,
     size_mm: float,
     case_id: str,
-) -> None:
+) -> str | None:
+    """Write the reuse marker; return a failure reason instead of swallowing it."""
     directory = Path(level_run_dir)
     if not directory.is_dir():
-        return
+        return f"level_run_dir_missing:{directory}"
     try:
         atomic_write_json(
             directory / LEVEL_FINGERPRINT_FILE,
@@ -271,9 +325,11 @@ def _write_level_fingerprint_marker(
                 ),
             },
         )
-    except OSError:
-        # Marker is an optimization for reuse; the run result remains authoritative.
-        pass
+    except OSError as exc:
+        # Marker is an optimization for reuse; the run result remains
+        # authoritative, but the write failure is recorded by the caller.
+        return f"{type(exc).__name__}: {exc}"
+    return None
 
 
 def _read_json_mapping(path: Path) -> Mapping[str, Any] | None:
@@ -482,15 +538,56 @@ def _common_numeric_metric_names(runs: list[dict[str, Any]]) -> list[str]:
     return sorted(common or set())
 
 
+def _ordered_runs_coarse_to_fine(
+    runs: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Sort runs by level and assert strictly decreasing size_mm.
+
+    P2-6: the finest-pair/comparison logic must not silently depend on the
+    caller's input order.  ``level`` is assigned coarse->fine and sizes must
+    strictly decrease; a corrupt/reordered sequence fails explicitly.
+    """
+    ordered = sorted(
+        runs,
+        key=lambda run: (int(run.get("level", 0)), -float(run.get("size_mm", 0.0))),
+    )
+    for previous, current in zip(ordered, ordered[1:]):
+        previous_level = previous.get("level")
+        current_level = current.get("level")
+        if (
+            isinstance(previous_level, bool)
+            or not isinstance(previous_level, int)
+            or isinstance(current_level, bool)
+            or not isinstance(current_level, int)
+            or current_level <= previous_level
+        ):
+            raise ValueError(
+                f"runs level 必须为严格递增整数（coarse -> fine）："
+                f"{previous_level!r} -> {current_level!r}"
+            )
+        previous_size = float(previous.get("size_mm", 0.0))
+        current_size = float(current.get("size_mm", 0.0))
+        if not current_size < previous_size:
+            raise ValueError(
+                "runs size_mm 必须随 level 严格递减（coarse -> fine）："
+                f"L{previous_level}={previous_size!r}, L{current_level}={current_size!r}"
+            )
+    return ordered
+
+
 def _build_comparisons(
     runs: list[dict[str, Any]], metric_names: list[str]
 ) -> list[dict[str, Any]]:
     comparisons: list[dict[str, Any]] = []
-    for previous, current in zip(runs, runs[1:]):
+    ordered = _ordered_runs_coarse_to_fine(runs)
+    for previous, current in zip(ordered, ordered[1:]):
         between = f"L{previous['level']}-L{current['level']}"
         for name in metric_names:
             a = float(previous["metrics"][name])
             b = float(current["metrics"][name])
+            # P2-5: fixed legacy semantics — denominator is the symmetric
+            # maximum |a|/|b| with a tiny floor, NOT relative to fine/coarse
+            # alone (existing docs/tests rely on this boundary behavior).
             relative = abs(b - a) / max(abs(a), abs(b), 1e-300)
             comparisons.append(
                 {
@@ -509,7 +606,8 @@ def _finest_pair_summary(
 ) -> tuple[str | None, float | None]:
     if len(runs) < 2:
         return None, None
-    finest_pair = f"L{runs[-2]['level']}-L{runs[-1]['level']}"
+    ordered = _ordered_runs_coarse_to_fine(runs)
+    finest_pair = f"L{ordered[-2]['level']}-L{ordered[-1]['level']}"
     relative_changes = [
         item["relative_change"]
         for item in comparisons
@@ -771,7 +869,16 @@ def _read_unit_system_after(run_dir: Path) -> str | None:
     return values.get("after")
 
 
-def _find_level_static_rst(run_dir: Path, results: Mapping[str, Any] | None) -> Path | None:
+def _find_level_static_rst(
+    run_dir: Path, results: Mapping[str, Any] | None
+) -> tuple[Path | None, str | None]:
+    """Locate the static RST for this run; never guess among multiple systems.
+
+    P2-9: results.json solver-directory keys bind the RST to the current run's
+    recorded static/structural system.  The project glob is only accepted when
+    it resolves to exactly one file; multiple residual/stale system RSTs fail
+    explicitly instead of silently preferring SYS-1/first.
+    """
     if isinstance(results, Mapping):
         for key in (
             "static_solver_files_directory",
@@ -782,20 +889,18 @@ def _find_level_static_rst(run_dir: Path, results: Mapping[str, Any] | None) -> 
             if isinstance(raw, str) and raw.strip():
                 candidate = Path(raw) / "file.rst"
                 if candidate.is_file():
-                    return candidate
+                    return candidate, f"results.{key}"
     try:
         candidates = sorted(run_dir.glob("proj/proj_files/dp0/*/MECH/file.rst"))
-    except OSError:
-        return None
+    except OSError as exc:
+        return None, f"proj_glob_error:{type(exc).__name__}"
     candidates = [path for path in candidates if path.is_file()]
     if len(candidates) == 1:
-        return candidates[0]
-    if candidates:
-        for path in candidates:
-            if "SYS-1" in path.parts:
-                return path
-        return candidates[0]
-    return None
+        return candidates[0], "proj_glob_unique"
+    if len(candidates) > 1:
+        systems = ",".join(sorted({path.parent.parent.name for path in candidates}))
+        return None, f"ambiguous_multiple_rst_systems:{systems}"
+    return None, "no_rst_found"
 
 
 def _peak_for_run(
@@ -827,12 +932,18 @@ def _peak_for_run(
         "distance_to_previous": None,
         "distance_to_previous_level": None,
         "distance_unit": coord_unit,
+        "informational": True,
+        "gate_affected": False,
     }
     if run.get("status") != "succeeded":
         result["reason"] = f"level_status={run.get('status')!r}"
         return result
     results_json = _read_json_mapping(run_dir / "results.json") if run_dir.is_dir() else None
-    rst_path = _find_level_static_rst(run_dir, results_json) if run_dir.is_dir() else None
+    rst_path: Path | None = None
+    rst_selection: str | None = "run_dir_missing"
+    if run_dir.is_dir():
+        rst_path, rst_selection = _find_level_static_rst(run_dir, results_json)
+    result["rst_selection"] = rst_selection
     if rst_path is not None:
         try:
             from cae_auto.post.rst_reader import locate_top_peak_nodes
@@ -859,13 +970,19 @@ def _peak_for_run(
                 return result
             result["reason"] = "rst_no_peaks"
             result["rst_path"] = str(rst_path)
+    elif rst_selection and rst_selection.startswith("ambiguous"):
+        # P2-9: make the ambiguity explicit even when we fall back to metrics.
+        result["reason"] = f"rst_selection_failed:{rst_selection}"
     # Fallback: read the reported stress maximum from pipeline metrics.
+    seen_keys: set[str] = set()
     for key in (
         "static_equivalent_stress_max_Pa",
         "max_equivalent_stress_Pa",
         "structural_equivalent_stress_max_Pa",
-        "static_equivalent_stress_max_Pa",
     ):
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
         value = metrics.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             result.update(
@@ -882,32 +999,69 @@ def _peak_for_run(
     return result
 
 
+def _peak_coord(peak: Mapping[str, Any]) -> list[float] | None:
+    coord = peak.get("coord")
+    if not isinstance(coord, (list, tuple)) or len(coord) < 3:
+        return None
+    try:
+        values = [float(v) for v in coord[:3]]
+    except (TypeError, ValueError):
+        return None
+    return values if all(math.isfinite(v) for v in values) else None
+
+
 def _attach_peak_distances(peaks: list[dict[str, Any]]) -> None:
+    """Attach informational only peak-to-peak distances (never gates convergence).
+
+    P2-7: missing coordinates on an intermediate level are not skipped over —
+    a distance is only computed between immediately adjacent levels that both
+    have valid coordinates; otherwise ``distance_note`` records why it was
+    omitted.  All peaks are marked ``informational=True``/``gate_affected=False``.
+    """
     previous: dict[str, Any] | None = None
     for peak in peaks:
-        coord = peak.get("coord")
-        current_coord = (
-            [float(v) for v in coord[:3]]
-            if isinstance(coord, (list, tuple)) and len(coord) >= 3
-            else None
-        )
-        if previous is not None and current_coord is not None:
-            prev_coord = previous.get("coord")
-            if isinstance(prev_coord, (list, tuple)) and len(prev_coord) >= 3:
+        peak["informational"] = True
+        peak["gate_affected"] = False
+        peak.setdefault("distance_to_previous", None)
+        peak.setdefault("distance_to_previous_level", None)
+        current_coord = _peak_coord(peak)
+        if previous is not None:
+            prev_coord = _peak_coord(previous)
+            prev_level = previous.get("level")
+            level = peak.get("level")
+            adjacent = (
+                isinstance(prev_level, int)
+                and not isinstance(prev_level, bool)
+                and isinstance(level, int)
+                and not isinstance(level, bool)
+                and level == prev_level + 1
+            )
+            if current_coord is not None and prev_coord is not None and adjacent:
                 distance = math.sqrt(
                     sum(
-                        (current_coord[i] - float(prev_coord[i])) ** 2
+                        (current_coord[i] - prev_coord[i]) ** 2
                         for i in range(3)
                     )
                 )
                 peak["distance_to_previous"] = distance
-                peak["distance_to_previous_level"] = previous.get("level")
-        if current_coord is not None:
-            previous = peak
+                peak["distance_to_previous_level"] = prev_level
+            elif current_coord is not None:
+                if prev_coord is None:
+                    peak["distance_note"] = (
+                        f"skipped_previous_level_coordinate_missing:L{prev_level}"
+                    )
+                elif not adjacent:
+                    peak["distance_note"] = (
+                        f"skipped_non_adjacent_levels:L{prev_level}->L{level}"
+                    )
+        previous = peak
 
 
 def _render_report(result: dict[str, Any]) -> str:
     metric_names = result["metric_names"]
+    factor_text = _format_number(result["factor"])
+    if result.get("factor_used") is False:
+        factor_text += "（explicit sizes 模式：factor 未参与尺寸推导）"
     lines = [
         "# Mesh Convergence Report",
         "",
@@ -917,8 +1071,10 @@ def _render_report(result: dict[str, Any]) -> str:
         f"- completion: `{result.get('completion', 'complete')}`",
         "- sizes_mm (coarse -> fine): "
         + ", ".join(_format_number(size) for size in result["sizes_mm"]),
+        f"- sizes_source: `{result.get('sizes_source', 'unknown')}`",
         f"- tolerance: {_format_number(result['tolerance'])}",
-        f"- factor: {_format_number(result['factor'])}",
+        f"- factor: {factor_text}",
+        f"- factor_used: `{result.get('factor_used')}`",
         f"- levels_requested: {result['levels_requested']}",
         "",
         "## Level summary",
@@ -953,6 +1109,11 @@ def _render_report(result: dict[str, Any]) -> str:
 
     peaks = result.get("peaks") if isinstance(result.get("peaks"), list) else []
     lines.extend(["", "## Peak locations (static equivalent stress, nodal)", ""])
+    lines.append(
+        "信息性数据：峰值位置/距离不参与 convergence 判定（gate_affected=false）；"
+        "缺失坐标或非相邻档位不计算距离（见 distance_note）。"
+    )
+    lines.append("")
     if peaks:
         lines.append(
             "| Level | Size (mm) | Value | Unit | Node | Element | Coord | Distance to previous | Source |"
@@ -975,6 +1136,8 @@ def _render_report(result: dict[str, Any]) -> str:
                         else ""
                     )
                 )
+            elif peak.get("distance_note"):
+                distance_text = f"-（{peak.get('distance_note')}）"
             else:
                 distance_text = "-"
             node_text = (
@@ -1116,6 +1279,12 @@ def _render_report(result: dict[str, Any]) -> str:
     )
     if result["error"]:
         lines.append(f"- error: {result['error']}")
+    warnings = (
+        result.get("warnings") if isinstance(result.get("warnings"), list) else []
+    )
+    if warnings:
+        lines.extend(["", "## Warnings", ""])
+        lines.extend(f"- {item}" for item in warnings)
     lines.append("")
     return "\n".join(lines)
 
@@ -1191,6 +1360,8 @@ def run_mesh_convergence(
             "本命令只用于用户选择网格收敛研究（mesh.decision: convergence）的 case"
         )
     inv_path = _resolve_inventory_path(bundle.source_path, inventory_path)
+    sizes_source = "explicit" if sizes is not None else "derived_from_factor"
+    factor_used = sizes is None
     levels_requested = len(resolved_sizes) if sizes is not None else levels
 
     _check_suffixed_run_ids(run_id, len(resolved_sizes))
@@ -1223,6 +1394,11 @@ def run_mesh_convergence(
     model_sha256 = sha256_file(bundle.model_path)
     inventory_sha256 = sha256_file(inv_path)
     route_identity = _route_identity(case, raw_case_data)
+    warnings: list[str] = []
+    if route_identity.get("route_error"):
+        warnings.append(
+            "route_identity_failed: " + str(route_identity.get("route_error"))
+        )
 
     runs: list[dict[str, Any]] = []
     error: str | None = None
@@ -1248,12 +1424,10 @@ def run_mesh_convergence(
                 # 改写为解析后的绝对路径，确保仍指向原 case 的模型文件。
                 model_section["file"] = str(bundle.model_path)
         level_case_path = level_cases_dir / f"level_{level}.yaml"
-        level_case_tmp = level_case_path.with_suffix(".yaml.tmp")
-        level_case_tmp.write_text(
+        _atomic_write_text(
+            level_case_path,
             yaml.safe_dump(level_data, allow_unicode=True, sort_keys=False),
-            encoding="utf-8",
         )
-        level_case_tmp.replace(level_case_path)
         fingerprint = _level_fingerprint(
             level_data=level_data,
             level_mesh=level_mesh,
@@ -1352,7 +1526,7 @@ def run_mesh_convergence(
             if outcome.error:
                 error = f"{error}; {outcome.error}"
             break
-        _write_level_fingerprint_marker(
+        marker_error = _write_level_fingerprint_marker(
             outcome_run_dir or expected_level_dir,
             fingerprint=fingerprint,
             run_id=level_run_id,
@@ -1360,6 +1534,11 @@ def run_mesh_convergence(
             size_mm=size,
             case_id=case.case_id,
         )
+        if marker_error is not None:
+            entry["fingerprint_marker_error"] = marker_error
+            warnings.append(
+                f"L{level} level_fingerprint_marker_write_failed: {marker_error}"
+            )
 
     expected_level_count = len(resolved_sizes)
     complete = len(runs) == expected_level_count and all(
@@ -1423,11 +1602,14 @@ def run_mesh_convergence(
         "run_id": run_id,
         "run_dir": str(run_dir),
         "sizes_mm": resolved_sizes,
+        "sizes_source": sizes_source,
         "tolerance": tolerance,
         "factor": factor,
+        "factor_used": factor_used,
         "levels_requested": levels_requested,
         "runs": runs,
         "peaks": peaks,
+        "peaks_informational": True,
         "metric_names": metric_names,
         "comparisons": comparisons if complete else [],
         "partial_comparisons": [] if complete else comparisons,
@@ -1453,6 +1635,8 @@ def run_mesh_convergence(
         "case_sha256": case_sha256,
         "model_sha256": model_sha256,
         "inventory_sha256": inventory_sha256,
+        "route_identity": route_identity,
+        "warnings": warnings,
         "level_mesh_settings": {
             "base_element_size_mm": element_size_mm,
             "refinements_rule": "scheme_A: local refinement sizes scale by size_mm / base_element_size_mm",
@@ -1485,9 +1669,7 @@ def run_mesh_convergence(
                 for run in runs
             ],
         }
-    report_tmp = report_path.with_suffix(".md.tmp")
-    report_tmp.write_text(_render_report(result), encoding="utf-8")
-    report_tmp.replace(report_path)
+    _atomic_write_text(report_path, _render_report(result))
     atomic_write_json(result_path, result)
     if study_path is not None:
         from cae_auto.study import register_convergence

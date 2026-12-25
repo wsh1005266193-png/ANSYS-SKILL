@@ -24,6 +24,13 @@ RAW_LENGTH_UNITS_TO_MM: dict[str, float] = {
     "ft": 304.8,
 }
 
+BBOX_SOURCE = "topology_vertices_raw"
+BBOX_LIMITATION_NOTE = (
+    "包围盒仅由拓扑顶点 vertices_raw 计算；球/圆锥/旋转体等曲面的极值点未必是拓扑顶点，"
+    "这类几何的 bbox 可能偏小或退化（本工具不记录 Mechanical 精确 BBox 或曲面采样点）。"
+    "若模型含此类曲面，请在解读自动尺寸/最小特征尺寸时保留该限制。"
+)
+
 
 def validate_raw_length_unit(unit: Any) -> str:
     if not isinstance(unit, str) or unit not in RAW_LENGTH_UNITS_TO_MM:
@@ -46,6 +53,8 @@ class GeometrySummary:
     total_surface_area_mm2: float | None
     raw_length_unit: str = "mm"
     raw_to_mm: float = 1.0
+    bbox_source: str = BBOX_SOURCE
+    bbox_limitation: str = BBOX_LIMITATION_NOTE
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -60,6 +69,8 @@ class GeometrySummary:
             "total_surface_area_mm2": self.total_surface_area_mm2,
             "raw_length_unit": self.raw_length_unit,
             "raw_to_mm": self.raw_to_mm,
+            "bbox_source": self.bbox_source,
+            "bbox_limitation": self.bbox_limitation,
         }
 
 
@@ -242,8 +253,13 @@ def check_inventory_model_binding(inventory: Mapping[str, Any], model_sha256: st
     """Verify inventory-to-model integrity when the inventory carries a hash.
 
     Legacy inventories produced before this feature have no hash field; they
-    are accepted but explicitly marked as unverified in the audit.
+    are accepted but explicitly marked as unverified in the audit.  The
+    provided model hash is normalized (strip/lower) as well, so surrounding
+    whitespace or uppercase hex never causes a false mismatch.
     """
+    if not isinstance(model_sha256, str) or not model_sha256.strip():
+        raise ValueError(f"model_sha256 必须是非空字符串，实际 {model_sha256!r}")
+    actual_hash = model_sha256.strip().lower()
     expected = None
     for key in ("model_sha256", "source_model_sha256"):
         value = inventory.get(key) if isinstance(inventory, Mapping) else None
@@ -254,12 +270,12 @@ def check_inventory_model_binding(inventory: Mapping[str, Any], model_sha256: st
         return {
             "bound": False,
             "verified": False,
-            "model_sha256": model_sha256,
+            "model_sha256": actual_hash,
             "reason": "inventory 没有 model_sha256 字段（旧版盘点）；无法核对盘点与当前模型是否同一文件，请模型变更后重新盘点",
         }
-    if expected != model_sha256.lower():
+    if expected != actual_hash:
         raise ValueError(
             "inventory.model_sha256 与当前模型文件 SHA-256 不一致："
-            f"inventory={expected} model={model_sha256}；请对当前模型重新运行 inventory 后再生成网格"
+            f"inventory={expected} model={actual_hash}；请对当前模型重新运行 inventory 后再生成网格"
         )
-    return {"bound": True, "verified": True, "model_sha256": model_sha256, "reason": "inventory.model_sha256 与模型一致"}
+    return {"bound": True, "verified": True, "model_sha256": actual_hash, "reason": "inventory.model_sha256 与模型一致"}

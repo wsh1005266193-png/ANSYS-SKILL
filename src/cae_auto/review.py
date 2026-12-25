@@ -41,8 +41,18 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+_MAX_JSON_BYTES = 64 * 1024 * 1024
+
+
 def _read_json(path: Path) -> Any:
     if not path.is_file():
+        return None
+    try:
+        if path.stat().st_size > _MAX_JSON_BYTES:
+            # P2-16: refuse oversized evidence files instead of loading them
+            # into memory; callers treat the result as missing/corrupt.
+            return None
+    except OSError:
         return None
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -65,7 +75,24 @@ def _read_pipeline_outcome(directory: Path) -> tuple[dict[str, Any], str | None]
     return result, None
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
+def _fsync_directory(directory: Path) -> None:
+    """Best-effort parent-directory fsync after replace (POSIX only)."""
+    if os.name == "nt":
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        fd = os.open(str(directory), flags)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _stage_temp_file(path: Path, data: bytes) -> Path:
     if not path.parent.is_dir():
         raise FileNotFoundError(f"目标目录不存在（拒绝创建）: {path.parent}")
     fd, temp_name = tempfile.mkstemp(
@@ -73,14 +100,76 @@ def _atomic_write_text(path: Path, text: str) -> None:
     )
     temp_path = Path(temp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_path, path)
+        try:
+            # mkstemp defaults to 0600; artifacts should use regular file perms.
+            os.chmod(temp_path, 0o644)
+        except OSError:
+            pass
     except BaseException:
         temp_path.unlink(missing_ok=True)
         raise
+    return temp_path
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    temp_path = _stage_temp_file(path, text.encode("utf-8"))
+    try:
+        os.replace(temp_path, path)
+        _fsync_directory(path.parent)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    temp_path = _stage_temp_file(path, data)
+    try:
+        os.replace(temp_path, path)
+        _fsync_directory(path.parent)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+
+
+def _write_files_transactionally(entries: Sequence[tuple[Path, str]]) -> None:
+    """Write multiple files with all-or-nothing replace semantics (P2-18).
+
+    Every temp file is fsynced before any target is replaced.  If a later
+    replace fails, already-replaced targets are restored to their previous
+    bytes (or removed when they did not exist) and remaining temps are cleaned.
+    """
+    staged: list[tuple[Path, Path]] = []
+    replaced: list[tuple[Path, bytes | None]] = []
+    try:
+        for path, text in entries:
+            staged.append((_stage_temp_file(path, text.encode("utf-8")), path))
+        try:
+            for temp_path, path in staged:
+                previous = path.read_bytes() if path.is_file() else None
+                os.replace(temp_path, path)
+                replaced.append((path, previous))
+        except BaseException:
+            for path, previous in reversed(replaced):
+                try:
+                    if previous is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        _atomic_write_bytes(path, previous)
+                except OSError:
+                    pass
+            raise
+        for directory in {path.parent for _, path in staged}:
+            _fsync_directory(directory)
+    finally:
+        for temp_path, _ in staged:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
@@ -123,6 +212,117 @@ def _structural_reference_gates() -> dict[str, Any]:
             "max_jacobian_ratio": 10.0,
             "require_mesh_nonempty": True,
         }
+
+
+def _reference_gates_for_profile(profile: str) -> tuple[dict[str, Any], str]:
+    """P2-19: pick the reference gate defaults for the actual mesh profile."""
+    if profile == "thermal_solid":
+        try:
+            from cae_auto.meshing.common.defaults import thermal_solid_defaults
+
+            gates = dict(thermal_solid_defaults().get("quality_gates") or {})
+            if gates:
+                return gates, "thermal_solid_defaults"
+        except Exception:
+            pass
+    return _structural_reference_gates(), "structural_defaults"
+
+
+def _normalized_quality_metrics(quality: Mapping[str, Any]) -> dict[str, dict[str, float]]:
+    normalized: dict[str, dict[str, float]] = {}
+    for metric in ("ElementQuality", "Skewness", "AspectRatio", "JacobianRatio"):
+        record = quality.get(metric)
+        if not isinstance(record, Mapping):
+            continue
+        fields: dict[str, float] = {}
+        for field in ("minimum", "average", "maximum"):
+            value = _as_float(record.get(field))
+            if value is not None:
+                fields[field] = value
+        normalized[metric] = fields
+    return normalized
+
+
+def _balanced_quality_checks(
+    extra: Mapping[str, Any],
+    quality: Mapping[str, Any],
+    gates: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Evaluate balanced-mode gates with the same engine as pipeline mesh gates.
+
+    P2-19: balanced mode replaces the worst-element checks with native error=0
+    + native warning fraction + custom-threshold exceedance.  Missing native
+    stats fail closed exactly like the pipeline.
+    """
+    try:
+        from cae_auto.meshing.common.quality import evaluate_quality_gates
+    except Exception as exc:  # pragma: no cover - defensive offline summary
+        return [
+            {
+                "name": "balanced_gate_engine_unavailable",
+                "metric": "quality_gates",
+                "field": "",
+                "value": None,
+                "limit": None,
+                "rule": "balanced",
+                "passed": False,
+                "detail": f"{type(exc).__name__}: {exc}",
+            }
+        ]
+    mesh_stats = extra.get("mesh_stats")
+    if not isinstance(mesh_stats, Mapping):
+        mesh_stats = {}
+    try:
+        result = evaluate_quality_gates(
+            gates,
+            _normalized_quality_metrics(quality),
+            mesh_stats,
+            native_stats=extra.get("ansys_quality_stats"),
+            custom_exceedance=extra.get("custom_exceedance"),
+            gate_mode="balanced",
+        )
+    except Exception as exc:
+        return [
+            {
+                "name": "balanced_gate_evaluation",
+                "metric": "quality_gates",
+                "field": "",
+                "value": None,
+                "limit": None,
+                "rule": "balanced",
+                "passed": False,
+                "detail": f"{type(exc).__name__}: {exc}",
+            }
+        ]
+    checks: list[dict[str, Any]] = []
+    for item in result.get("checks") or []:
+        if not isinstance(item, Mapping):
+            checks.append(
+                {
+                    "name": "invalid_check",
+                    "metric": "quality_gates",
+                    "field": "",
+                    "value": None,
+                    "limit": None,
+                    "rule": "balanced",
+                    "passed": None,
+                }
+            )
+            continue
+        passed = item.get("passed")
+        checks.append(
+            {
+                "name": item.get("name"),
+                "metric": "quality_gates",
+                "field": item.get("name"),
+                "value": item.get("actual"),
+                "limit": item.get("threshold"),
+                "rule": item.get("comparator"),
+                "passed": passed if isinstance(passed, bool) else None,
+                "detail": item.get("detail", ""),
+            }
+        )
+    return checks
 
 
 def _quality_checks(
@@ -171,10 +371,17 @@ def _summarize_mesh_quality(
     extra = _read_json(run_dir / "mesh_extra.json")
     metrics = outcome.get("metrics") if isinstance(outcome.get("metrics"), Mapping) else {}
     mesh_cfg = case_snapshot.get("mesh") if isinstance(case_snapshot.get("mesh"), Mapping) else {}
-    reference_gates = _structural_reference_gates()
+    raw_profile = mesh_cfg.get("quality_profile")
+    profile = (
+        raw_profile
+        if isinstance(raw_profile, str) and raw_profile in ("structural", "thermal_solid")
+        else "structural"
+    )
+    reference_gates, reference_profile_label = _reference_gates_for_profile(profile)
+    raw_gate_mode = mesh_cfg.get("gate_mode")
     gate_mode = (
-        str(mesh_cfg.get("gate_mode") or "strict")
-        if isinstance(mesh_cfg.get("gate_mode"), str)
+        raw_gate_mode
+        if isinstance(raw_gate_mode, str) and raw_gate_mode in ("strict", "balanced")
         else "strict"
     )
     case_gates = mesh_cfg.get("quality_gates") if isinstance(mesh_cfg.get("quality_gates"), Mapping) else {}
@@ -185,6 +392,7 @@ def _summarize_mesh_quality(
         "enabled": False,
         "advisory_only": True,
         "gate_mode": gate_mode,
+        "quality_profile": profile,
         "case_mesh_decision": mesh_cfg.get("decision"),
         "case_quality_gates": dict(case_gates),
         "mesh_stats": None,
@@ -198,8 +406,9 @@ def _summarize_mesh_quality(
         checks_reference = _quality_checks(quality, reference_gates)
         failed_reference = [item["name"] for item in checks_reference if item["passed"] is False]
         reference_comparison = {
-            "profile": "structural_defaults",
+            "profile": reference_profile_label,
             "gate_mode_reference": "strict",
+            "gate_mode_active": gate_mode,
             "checks": checks_reference,
             "failed_count": len(failed_reference),
             "failed_names": failed_reference,
@@ -215,7 +424,10 @@ def _summarize_mesh_quality(
     gate_result_present = "mesh_quality_gates_passed" in metrics
     gates_enabled = gate_result_present or bool(case_gates)
     if gates_enabled:
-        active_checks = _quality_checks(quality, active_gates)
+        if gate_mode == "balanced":
+            active_checks = _balanced_quality_checks(extra_map, quality, active_gates)
+        else:
+            active_checks = _quality_checks(quality, active_gates)
         if gate_result_present:
             # A stored boolean is not enough evidence by itself: require an
             # actual bool True plus quality data and every active gate True.
@@ -269,15 +481,29 @@ def _modal_coverage_from_snapshot(
         points.append(SimpleNamespace(frequency_Hz=frequency))
     if not points:
         return None
+    # P2-15: snapshot values are untrusted input; explicit null / non-numeric
+    # coverage_factor, target or modes must yield unverified (None), never a
+    # raw TypeError from float(None)/int("bad").
+    raw_coverage_factor = rv.get("coverage_factor", 1.5)
+    try:
+        coverage_factor = float(raw_coverage_factor)
+    except (TypeError, ValueError):
+        return None
+    if (
+        not math.isfinite(coverage_factor)
+        or coverage_factor <= 1.0
+        or coverage_factor > 5.0
+    ):
+        return None
     try:
         rv_spec = SimpleNamespace(
             psd=points,
-            coverage_factor=rv.get("coverage_factor", 1.5),
+            coverage_factor=coverage_factor,
             target_frequency_hz=rv.get("target_frequency_hz"),
             maximum_modes=rv.get("maximum_modes"),
         )
         plan = resolve_rv_modal_plan(rv_spec)
-    except ValueError:
+    except (TypeError, ValueError, OverflowError):
         return None
     metrics = outcome.get("metrics") if isinstance(outcome.get("metrics"), Mapping) else {}
     return evaluate_modal_coverage(
@@ -325,6 +551,32 @@ def _normalize_readback_status(summary: Mapping[str, Any]) -> dict[str, Any]:
         resolved_status = "not_available"
     normalized["status"] = resolved_status
     return normalized
+
+
+def _readback_allowed_mismatch(
+    readback: Mapping[str, Any], outcome: Mapping[str, Any]
+) -> bool:
+    """P2-17: materialize allowed_readback_mismatch in the review contract.
+
+    Prefer the stored verification flag (set by pipeline when
+    --allow-readback-mismatch was used); fall back to the outcome warnings /
+    assumptions for older or partial records that only kept the text notes.
+    """
+    if readback.get("allowed_readback_mismatch") is True:
+        return True
+    for key in ("warnings", "assumptions"):
+        values = outcome.get(key)
+        if not isinstance(values, (list, tuple)):
+            continue
+        for item in values:
+            text = str(item)
+            if (
+                "readback_consistency_mismatch_allowed" in text
+                or "readback_consistency_unverified_allowed" in text
+                or "--allow-readback-mismatch" in text
+            ):
+                return True
+    return False
 
 
 def _normalized_sha256(value: Any) -> str | None:
@@ -574,6 +826,13 @@ def _summarize_convergence(
         ),
         "gci_grade": convergence_result.get("gci_grade"),
         "gci_converged": convergence_result.get("gci_converged"),
+        "gci_complete": convergence_result.get("gci_complete"),
+        "observed_order_p": convergence_result.get("observed_order_p"),
+        "gci_fine_pct": convergence_result.get("gci_fine_pct"),
+        "gci_mid_pct": convergence_result.get("gci_mid_pct"),
+        "asymptotic_ratio": convergence_result.get("asymptotic_ratio"),
+        "monotonic": convergence_result.get("monotonic"),
+        "extrapolated_value": convergence_result.get("extrapolated_value"),
         "linkage_verified": None if run_dir is None else not linkage_issues,
         "linkage_issues": linkage_issues,
         "error": convergence_result.get("error"),
@@ -590,6 +849,13 @@ def _summarize_convergence(
                 "finest_pair_max_relative_change": None,
                 "gci_grade": None,
                 "gci_converged": None,
+                "gci_complete": None,
+                "observed_order_p": None,
+                "gci_fine_pct": None,
+                "gci_mid_pct": None,
+                "asymptotic_ratio": None,
+                "monotonic": None,
+                "extrapolated_value": None,
                 "error": "convergence linkage mismatch: " + "; ".join(linkage_issues),
             }
         )
@@ -599,7 +865,6 @@ def _summarize_convergence(
 def _unresolved_flags(
     *,
     outcome: Mapping[str, Any],
-    verification: Mapping[str, Any],
     numerical_checks: Mapping[str, Any],
     mesh_quality: Mapping[str, Any],
     outcome_error: str | None = None,
@@ -745,6 +1010,9 @@ def build_review_summary(
     if not isinstance(readback_summary, Mapping):
         readback_summary = {"ok": None, "status": "not_available", "mismatches": []}
     readback_summary = _normalize_readback_status(readback_summary)
+    readback_summary["allowed_readback_mismatch"] = _readback_allowed_mismatch(
+        readback_summary, outcome
+    )
 
     linearity_summary = stored_checks.get("linearity_4x")
     if not isinstance(linearity_summary, Mapping):
@@ -792,7 +1060,6 @@ def build_review_summary(
 
     unresolved = _unresolved_flags(
         outcome=outcome,
-        verification=stored_verification,
         numerical_checks=numerical_checks,
         mesh_quality=mesh_quality,
         outcome_error=outcome_error,
@@ -833,6 +1100,16 @@ def _fmt(value: Any) -> str:
     return str(value)
 
 
+def _mapping_or_empty(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _sequence_or_empty(value: Any) -> list[Any]:
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return []
+
+
 def render_review_markdown(summary: Mapping[str, Any]) -> str:
     lines: list[str] = [
         f"# Review Summary — {summary.get('run_id')}",
@@ -844,7 +1121,7 @@ def render_review_markdown(summary: Mapping[str, Any]) -> str:
         "## 1. solver_execution",
         "",
     ]
-    execution = summary.get("solver_execution") or {}
+    execution = _mapping_or_empty(summary.get("solver_execution"))
     lines.extend(
         [
             f"- status: `{_fmt(execution.get('status'))}`",
@@ -858,14 +1135,14 @@ def render_review_markdown(summary: Mapping[str, Any]) -> str:
             "| --- | --- |",
         ]
     )
-    metrics = execution.get("metrics_1x") or {}
+    metrics = _mapping_or_empty(execution.get("metrics_1x"))
     if metrics:
         for key in sorted(metrics):
             lines.append(f"| `{key}` | {_fmt(metrics[key])} |")
     else:
         lines.append("| - | - |")
-    assumptions = execution.get("assumptions") or []
-    warnings = execution.get("warnings") or []
+    assumptions = _sequence_or_empty(execution.get("assumptions"))
+    warnings = _sequence_or_empty(execution.get("warnings"))
     if assumptions:
         lines.extend(["", "### assumptions", ""])
         lines.extend(f"- {item}" for item in assumptions)
@@ -873,7 +1150,7 @@ def render_review_markdown(summary: Mapping[str, Any]) -> str:
         lines.extend(["", "### warnings", ""])
         lines.extend(f"- {item}" for item in warnings)
 
-    mesh = summary.get("mesh_quality") or {}
+    mesh = _mapping_or_empty(summary.get("mesh_quality"))
     lines.extend(
         [
             "",
@@ -887,7 +1164,7 @@ def render_review_markdown(summary: Mapping[str, Any]) -> str:
             f"- failed_names: {_fmt(mesh.get('failed_names'))}",
         ]
     )
-    checks = mesh.get("checks") or []
+    checks = _sequence_or_empty(mesh.get("checks"))
     if checks:
         lines.extend(
             [
@@ -897,6 +1174,10 @@ def render_review_markdown(summary: Mapping[str, Any]) -> str:
             ]
         )
         for item in checks:
+            if not isinstance(item, Mapping):
+                # P2-20: corrupt/legacy stored check entries must not crash rendering.
+                lines.append("| `-` | - | - | - | unverified（无效项已跳过） |")
+                continue
             lines.append(
                 f"| `{item.get('name')}` | {_fmt(item.get('value'))} | "
                 f"{_fmt(item.get('rule'))} | {_fmt(item.get('limit'))} | "
@@ -905,25 +1186,29 @@ def render_review_markdown(summary: Mapping[str, Any]) -> str:
     else:
         lines.extend(["", "无网格质量数据（not_available）。"])
 
-    numerical = summary.get("numerical_checks") or {}
+    numerical = _mapping_or_empty(summary.get("numerical_checks"))
     lines.extend(["", "## 3. numerical_checks", "", "### readback_consistency", ""])
-    readback = numerical.get("readback_consistency") or {}
+    readback = _mapping_or_empty(numerical.get("readback_consistency"))
     lines.extend(
         [
+            f"- status: `{_fmt(readback.get('status'))}`",
             f"- ok: `{_fmt(readback.get('ok'))}`",
             f"- compared_count: `{_fmt(readback.get('compared_count'))}`",
             f"- allowed_readback_mismatch: `{_fmt(readback.get('allowed_readback_mismatch'))}`",
         ]
     )
-    mismatches = readback.get("mismatches") or []
+    mismatches = _sequence_or_empty(readback.get("mismatches"))
     if mismatches:
         lines.extend(["", "| Metric | Initial | Readback | Rel Diff |", "| --- | --- | --- | --- |"])
         for item in mismatches:
+            if not isinstance(item, Mapping):
+                lines.append("| `-` | - | - | unverified（无效项已跳过） |")
+                continue
             lines.append(
                 f"| `{item.get('metric')}` | {_fmt(item.get('initial_raw'))} | "
                 f"{_fmt(item.get('readback_raw'))} | {_fmt(item.get('rel_diff'))} |"
             )
-    linearity = numerical.get("linearity_4x") or {}
+    linearity = _mapping_or_empty(numerical.get("linearity_4x"))
     lines.extend(
         [
             "",
@@ -939,30 +1224,46 @@ def render_review_markdown(summary: Mapping[str, Any]) -> str:
             "",
             "### modal_coverage",
             "",
-            f"- sufficient: `{_fmt((numerical.get('modal_coverage') or {}).get('sufficient'))}`",
-            f"- severity: `{_fmt((numerical.get('modal_coverage') or {}).get('severity'))}`",
-            f"- highest_extracted_hz: `{_fmt((numerical.get('modal_coverage') or {}).get('highest_extracted_hz'))}`",
-            f"- required_hz: `{_fmt((numerical.get('modal_coverage') or {}).get('required_hz'))}`",
+        ]
+    )
+    modal = _mapping_or_empty(numerical.get("modal_coverage"))
+    lines.extend(
+        [
+            f"- sufficient: `{_fmt(modal.get('sufficient'))}`",
+            f"- severity: `{_fmt(modal.get('severity'))}`",
+            f"- highest_extracted_hz: `{_fmt(modal.get('highest_extracted_hz'))}`",
+            f"- required_hz: `{_fmt(modal.get('required_hz'))}`",
             "",
             "### convergence",
             "",
         ]
     )
-    convergence = numerical.get("convergence") or {}
+    convergence = _mapping_or_empty(numerical.get("convergence"))
     lines.extend(
         [
             f"- linked: `{_fmt(convergence.get('linked'))}`",
             f"- status: `{_fmt(convergence.get('status'))}`",
+            f"- completion: `{_fmt(convergence.get('completion'))}`",
             f"- converged: `{_fmt(convergence.get('converged'))}`",
             f"- finest_pair: `{_fmt(convergence.get('finest_pair'))}`",
             f"- finest_pair_max_relative_change: `{_fmt(convergence.get('finest_pair_max_relative_change'))}`",
             f"- sizes_mm: `{_fmt(convergence.get('sizes_mm'))}`",
+            f"- gci_grade: `{_fmt(convergence.get('gci_grade'))}`",
+            f"- gci_converged: `{_fmt(convergence.get('gci_converged'))}`",
+            f"- observed_order_p: `{_fmt(convergence.get('observed_order_p'))}`",
+            f"- gci_fine_pct: `{_fmt(convergence.get('gci_fine_pct'))}`",
+            f"- gci_mid_pct: `{_fmt(convergence.get('gci_mid_pct'))}`",
+            f"- asymptotic_ratio: `{_fmt(convergence.get('asymptotic_ratio'))}`",
+            f"- monotonic: `{_fmt(convergence.get('monotonic'))}`",
+            f"- extrapolated_value: `{_fmt(convergence.get('extrapolated_value'))}`",
+            f"- linkage_verified: `{_fmt(convergence.get('linkage_verified'))}`",
+            f"- linkage_issues: {_fmt(convergence.get('linkage_issues'))}",
             "",
             "## 4. adoption",
             "",
         ]
     )
-    adoption = summary.get("adoption") or {}
+    adoption = _mapping_or_empty(summary.get("adoption"))
     lines.extend(
         [
             f"- decision: `{_fmt(adoption.get('decision'))}`",
@@ -1000,8 +1301,9 @@ def write_review_summary(
     )
     json_path = directory / "review_summary.json"
     md_path = directory / "review_summary.md"
-    _atomic_write_json(json_path, summary)
-    _atomic_write_text(md_path, render_review_markdown(summary))
+    json_text = json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    md_text = render_review_markdown(summary)
+    _write_files_transactionally([(json_path, json_text), (md_path, md_text)])
     return json_path, md_path
 
 
@@ -1137,13 +1439,30 @@ def record_adoption(
         raise ValueError("adoption 校验失败: " + "; ".join(errors))
 
     adoption_path = directory / "adoption.json"
-    _atomic_write_json(adoption_path, payload)
-    json_path, md_path = write_review_summary(
-        directory, convergence_result=convergence_result
+    previous_adoption = (
+        adoption_path.read_bytes() if adoption_path.is_file() else None
     )
+    _atomic_write_json(adoption_path, payload)
+    try:
+        json_path, md_path = write_review_summary(
+            directory, convergence_result=convergence_result
+        )
+    except BaseException:
+        # P2-18: never leave adoption recorded while the summary is stale;
+        # restore the previous adoption record (or remove the new one).
+        try:
+            if previous_adoption is None:
+                adoption_path.unlink(missing_ok=True)
+            else:
+                _atomic_write_bytes(adoption_path, previous_adoption)
+        except OSError:
+            pass
+        raise
 
     study_dir = _study_dir_for_run(directory)
+    study_update: dict[str, Any] = {"status": "not_applicable", "study_dir": None}
     if study_dir is not None:
+        study_update["study_dir"] = str(study_dir)
         try:
             from cae_auto.study import load_study, save_study
 
@@ -1170,13 +1489,17 @@ def record_adoption(
             index.append(entry)
             data["adoptions"] = index
             save_study(study_dir, data)
-        except Exception:
-            # Study index is a convenience; the authoritative record is adoption.json.
-            pass
+            study_update["status"] = "updated"
+        except Exception as exc:
+            # Study index is a convenience (adoption.json is authoritative), but
+            # a failed index update is surfaced explicitly rather than swallowed.
+            study_update["status"] = "failed"
+            study_update["error"] = f"{type(exc).__name__}: {exc}"
     return {
         "status": "recorded",
         "adoption": payload,
         "adoption_path": str(adoption_path),
         "review_summary_json": str(json_path),
         "review_summary_md": str(md_path),
+        "study_index": study_update,
     }

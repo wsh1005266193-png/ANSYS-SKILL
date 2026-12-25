@@ -1072,6 +1072,8 @@ def test_to_dict_is_json_serializable_with_documented_keys() -> None:
         "total_surface_area_mm2",
         "raw_length_unit",
         "raw_to_mm",
+        "bbox_source",
+        "bbox_limitation",
     }
     assert d["raw_length_unit"] == "mm"
     assert d["raw_to_mm"] == 1.0
@@ -1700,13 +1702,17 @@ def test_scale_sizes_for_level_scales_global_and_all_refinements(
     assert "coarse" in audit["rule"] and "fine" in audit["rule"]
 
 
-def test_scale_sizes_for_level_accepts_mapping_and_preserves_value_order() -> None:
+def test_scale_sizes_for_level_accepts_mapping_and_preserves_keys() -> None:
     sizes = {"face": 1.5, "body": 0.75}
     scaled_global, scaled_refinements, audit = scale_sizes_for_level(
         2.0, sizes, level="coarse", refinement_factor=1.4
     )
     assert scaled_global == pytest.approx(2.8)
-    assert scaled_refinements == pytest.approx([1.5 * 1.4, 0.75 * 1.4])
+    assert list(scaled_refinements) == ["face", "body"]
+    assert scaled_refinements == {
+        "face": pytest.approx(1.5 * 1.4),
+        "body": pytest.approx(0.75 * 1.4),
+    }
     assert audit["size_factor"] == pytest.approx(1.4)
 
 
@@ -3904,3 +3910,123 @@ def test_normalized_mesh_stats_handles_missing_or_invalid_mesh(result: dict[str,
         "solid_elements": None,
         "shell_elements": None,
     }
+
+
+# ===========================================================================
+# P2 regression tests (2026-12-25 review cleanup)
+# ===========================================================================
+
+
+def test_scale_sizes_for_level_mapping_rejects_invalid_value_with_key() -> None:
+    with pytest.raises(ValueError) as exc_info:
+        scale_sizes_for_level(4.0, {"face": 0.0}, level="coarse", refinement_factor=1.4)
+    assert "face" in str(exc_info.value)
+    assert "refinement_sizes_mm" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("raw", ["0,98", "1,5", "1,234"])
+def test_parse_metric_value_rejects_comma_decimals_fail_closed(raw: str) -> None:
+    assert parse_metric_value(raw) is None
+
+
+@pytest.mark.parametrize("key", ["model_sha256", "source_model_sha256"])
+def test_check_inventory_model_binding_normalizes_provided_hash(key: str) -> None:
+    result = check_inventory_model_binding({key: _HASH_A}, f"  {_HASH_A.upper()}  ")
+    assert result["bound"] is True
+    assert result["verified"] is True
+    assert result["model_sha256"] == _HASH_A
+    legacy = check_inventory_model_binding({"bodies": []}, f"\t{_HASH_A.upper()}\n")
+    assert legacy["model_sha256"] == _HASH_A
+    with pytest.raises(ValueError, match="model_sha256"):
+        check_inventory_model_binding({key: _HASH_A}, "   ")
+
+
+def test_summarize_bbox_limitation_annotation() -> None:
+    from cae_auto.meshing.common.geometry import BBOX_LIMITATION_NOTE
+
+    d = summarize_inventory(_inventory(_body("Beam"))).to_dict()
+    assert d["bbox_source"] == "topology_vertices_raw"
+    assert d["bbox_limitation"] == BBOX_LIMITATION_NOTE
+    assert "vertices_raw" in d["bbox_limitation"]
+    assert "极值点" in d["bbox_limitation"]
+
+
+def test_defaults_gate_validation_reuses_shared_quality_validator(
+    monkeypatch: pytest.MonkeyPatch, raw_defaults: dict[str, Any]
+) -> None:
+    from cae_auto.meshing.common import defaults as defaults_module
+    from cae_auto.meshing.common import quality as quality_module
+
+    calls: list[str] = []
+    real = quality_module.validate_quality_gates
+
+    def spy(gates: Any, *, label: str = "quality_gates") -> dict[str, Any]:
+        calls.append(label)
+        return real(gates, label=label)
+
+    monkeypatch.setattr(defaults_module, "validate_quality_gates", spy)
+    validated = defaults_module._validate_gates(
+        raw_defaults["structural"]["quality_gates"], "structural.quality_gates"
+    )
+    assert calls == ["structural.quality_gates"]
+    assert set(validated) == set(GATE_KEYS)
+    with pytest.raises(MeshDefaultsError) as exc_info:
+        defaults_module._validate_gates({}, "structural.quality_gates")
+    assert "键不完整" in str(exc_info.value)
+
+
+def test_mechanical_parse_helpers_shared_between_backend_and_case_controls() -> None:
+    from cae_auto.meshing.backends import mechanical_mesh
+    from cae_auto.meshing.common import case_controls, mechanical_parse
+
+    assert case_controls.parse_length_mm is mechanical_parse.parse_length_mm
+    assert case_controls.parse_number is mechanical_parse.parse_number
+    assert case_controls._close is mechanical_parse.close_enough
+    assert case_controls._ORDER_DISPLAY is mechanical_parse.ORDER_DISPLAY
+    assert case_controls._SIZING_NAMES is mechanical_parse.SIZING_NAMES
+    assert mechanical_mesh._as_number is mechanical_parse.parse_number
+    assert mechanical_mesh._close is mechanical_parse.close_enough
+    assert mechanical_mesh._ORDER_DISPLAY is mechanical_parse.ORDER_DISPLAY
+    assert mechanical_mesh._SIZING_NAMES is mechanical_parse.SIZING_NAMES
+
+
+def test_empty_controls_schema_matches_applied_control_checks() -> None:
+    from cae_auto.meshing.common.runner_core import empty_controls
+
+    plan = _controlled_plan()
+    checks = applied_control_checks(plan, _good_mechanical_result(plan))
+    empty = empty_controls(plan)
+    assert set(empty) == set(checks)
+    for key in (
+        "mesh_optimization_ok",
+        "target_quality_ok",
+        "methods_ok",
+        "method_details",
+    ):
+        assert key in empty
+    assert empty["all_ok"] is False
+    assert empty["refinement_details"] == []
+    assert empty["method_details"] == []
+
+
+def test_applied_control_checks_bool_readbacks_are_case_insensitive() -> None:
+    plan = _plan(
+        mesh_optimization=True,
+        target_quality=0.5,
+        refinements=(
+            RefinementPlan(kind="face", size_mm=0.25, behavior="hard", face_ids=(10, 11)),
+        ),
+    )
+    result = _good_mechanical_result(plan)
+    result["applied_global"]["use_adaptive_sizing"] = "false"
+    result["applied_global"]["capture_curvature"] = "true"
+    result["applied_global"]["mesh_optimization"] = "true"
+    result["applied_global"]["target_quality"] = "0.5"
+    result["controls"][0]["readback"]["suppressed"] = "false"
+    checks = applied_control_checks(plan, result)
+    assert checks["use_adaptive_sizing_ok"] is True
+    assert checks["capture_curvature_ok"] is True
+    assert checks["mesh_optimization_ok"] is True
+    assert checks["target_quality_ok"] is True
+    assert checks["refinements_ok"] is True
+    assert checks["all_ok"] is True

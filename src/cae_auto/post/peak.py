@@ -13,8 +13,6 @@ import re
 from pathlib import Path
 from typing import Any, Mapping
 
-import yaml
-
 from cae_auto.post.rst_reader import RstReadError, locate_top_peak_nodes
 from cae_auto.quantity import parse_quantity
 
@@ -38,55 +36,116 @@ _LENGTH_UNIT_SYSTEMS: dict[str, tuple[str, float]] = {
 }
 
 
-def _read_json_mapping(path: Path) -> Mapping[str, Any] | None:
+def _note_error(errors: list[str] | None, message: str) -> None:
+    if errors is not None:
+        errors.append(message)
+
+
+def _read_json_mapping(
+    path: Path, errors: list[str] | None = None
+) -> Mapping[str, Any] | None:
     if not path.is_file():
         return None
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        # UnicodeDecodeError/JSONDecodeError are ValueError subclasses; keep the
+        # explicit JSONDecodeError for readability.  Programming errors from
+        # other code paths are not caught here.
+        _note_error(errors, f"{path.name} 读取/解析失败: {type(exc).__name__}: {exc}")
         return None
-    return loaded if isinstance(loaded, Mapping) else None
+    if not isinstance(loaded, Mapping):
+        _note_error(
+            errors,
+            f"{path.name} 顶层不是 JSON 对象（got {type(loaded).__name__}），已忽略",
+        )
+        return None
+    return loaded
 
 
-def _read_case_snapshot(run_dir: Path) -> Mapping[str, Any]:
+def _read_case_snapshot(
+    run_dir: Path, errors: list[str] | None = None
+) -> Mapping[str, Any]:
     path = run_dir / "input" / "case_snapshot.yaml"
     if not path.is_file():
         return {}
+    import yaml
+
     try:
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        _note_error(
+            errors, f"case_snapshot.yaml 读取/解析失败: {type(exc).__name__}: {exc}"
+        )
         return {}
-    return loaded if isinstance(loaded, Mapping) else {}
+    if not isinstance(loaded, Mapping):
+        _note_error(
+            errors,
+            f"case_snapshot.yaml 顶层不是映射（got {type(loaded).__name__}），已忽略",
+        )
+        return {}
+    return loaded
 
 
-def _read_inventory(run_dir: Path) -> Mapping[str, Any] | None:
+def _read_inventory(
+    run_dir: Path, errors: list[str] | None = None
+) -> Mapping[str, Any] | None:
     for relative in (
         Path("input") / "inventory_snapshot.json",
         Path("input") / "observed_inventory.json",
         Path("observed_inventory.json"),
     ):
-        loaded = _read_json_mapping(run_dir / relative)
+        loaded = _read_json_mapping(run_dir / relative, errors)
         if loaded is not None:
             return loaded
     return None
 
 
-def _read_unit_system(run_dir: Path) -> dict[str, str]:
+def _read_unit_system(
+    run_dir: Path, errors: list[str] | None = None
+) -> dict[str, str]:
     path = run_dir / "unit_system.txt"
     info: dict[str, str] = {}
     if not path.is_file():
         return info
     try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            if "=" in line:
-                key, value = line.split("=", 1)
-                info[key.strip()] = value.strip()
-    except OSError:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        _note_error(errors, f"unit_system.txt 读取失败: {type(exc).__name__}: {exc}")
         return {}
+    for line in text.splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            info[key.strip()] = value.strip()
     return info
 
 
-def _find_rst(run_dir: Path, results: Mapping[str, Any] | None) -> tuple[Path | None, str]:
+def _is_within_path(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def _find_rst(
+    run_dir: Path,
+    results: Mapping[str, Any] | None,
+    *,
+    warnings: list[str] | None = None,
+    candidates_out: list[str] | None = None,
+) -> tuple[Path | None, str]:
+    """Locate the run's RST under ``run_dir``.
+
+    Relative ``results.json`` solver directories are resolved against
+    ``run_dir`` (never the process CWD), and every candidate must resolve
+    inside ``run_dir``; out-of-tree paths are ignored with a warning.  When
+    multiple systems match, SYS-1 is preferred and every choice is recorded
+    in ``warnings``/``candidates_out``.
+    """
+    root = Path(run_dir).expanduser().resolve()
+    if candidates_out is not None:
+        candidates_out.clear()
     if isinstance(results, Mapping):
         for key in (
             "static_solver_files_directory",
@@ -94,22 +153,59 @@ def _find_rst(run_dir: Path, results: Mapping[str, Any] | None) -> tuple[Path | 
             "solver_files_directory",
         ):
             raw = results.get(key)
-            if isinstance(raw, str) and raw.strip():
-                candidate = Path(raw) / "file.rst"
-                if candidate.is_file():
-                    return candidate.resolve(), f"results.{key}"
-    candidates = sorted(
+            if not (isinstance(raw, str) and raw.strip()):
+                continue
+            raw_path = Path(raw.strip())
+            base = raw_path if raw_path.is_absolute() else root / raw_path
+            candidate = (base / "file.rst").resolve()
+            if not _is_within_path(candidate, root):
+                if warnings is not None:
+                    warnings.append(
+                        f"results.json {key}={raw!r} 解析到 run 目录之外，已忽略: {candidate}"
+                    )
+                continue
+            if candidate.is_file():
+                if candidates_out is not None:
+                    candidates_out.append(str(candidate))
+                return candidate, f"results.{key}"
+    raw_candidates = sorted(
         path
-        for path in run_dir.glob("proj/proj_files/dp0/*/MECH/file.rst")
+        for path in root.glob("proj/proj_files/dp0/*/MECH/file.rst")
         if path.is_file()
     )
+    candidates: list[Path] = []
+    for path in raw_candidates:
+        resolved = path.resolve()
+        if not _is_within_path(resolved, root):
+            if warnings is not None:
+                warnings.append(f"run 目录之外的 RST 候选已忽略: {path}")
+            continue
+        if resolved not in candidates:
+            candidates.append(resolved)
+    if candidates_out is not None:
+        candidates_out.extend(str(path) for path in candidates)
     if len(candidates) == 1:
-        return candidates[0].resolve(), "proj_glob"
+        return candidates[0], "proj_glob"
     if len(candidates) > 1:
-        for path in candidates:
-            if "SYS-1" in path.parts:
-                return path.resolve(), "proj_glob_prefer_SYS-1"
-        return candidates[0].resolve(), "proj_glob_first_of_multiple"
+        selected = next(
+            (path for path in candidates if "SYS-1" in path.parts), None
+        )
+        if selected is not None:
+            selection = "proj_glob_prefer_SYS-1"
+            message = (
+                f"发现 {len(candidates)} 个系统 RST 候选，优先选择 SYS-1: {selected}；"
+                f"全部候选: {', '.join(str(path) for path in candidates)}"
+            )
+        else:
+            selected = candidates[0]
+            selection = "proj_glob_first_of_multiple"
+            message = (
+                f"发现 {len(candidates)} 个系统 RST 候选且无 SYS-1，按路径排序选择第一个: "
+                f"{selected}；全部候选: {', '.join(str(path) for path in candidates)}"
+            )
+        if warnings is not None:
+            warnings.append(message)
+        return selected, selection
     return None, "no_rst_found"
 
 
@@ -330,6 +426,9 @@ def _locate_face(
     bodies = inventory.get("bodies")
     if not isinstance(bodies, list):
         return {"located": False, "reason": "inventory_bodies_unavailable"}
+    raw_tol_mm = float(tol_mm)
+    if not math.isfinite(raw_tol_mm) or raw_tol_mm <= 0.0:
+        raise ValueError(f"tol_mm 必须为正的有限数: {tol_mm!r}")
     if not math.isfinite(float(coord_scale_mm)) or float(coord_scale_mm) <= 0.0:
         raise ValueError(f"coord_scale_mm 必须为正的有限数: {coord_scale_mm!r}")
     scale = float(coord_scale_mm)
@@ -362,10 +461,12 @@ def _locate_face(
                 or not math.isfinite(float(radius))
                 or axis_point is None
                 or axis_dir is None
+                or not all(math.isfinite(value) for value in axis_point)
+                or not all(math.isfinite(value) for value in axis_dir)
             ):
                 continue
             axis_len = _norm(axis_dir)
-            if axis_len <= 0.0:
+            if not math.isfinite(axis_len) or axis_len <= 0.0:
                 continue
             unit_axis = (
                 axis_dir[0] / axis_len,
@@ -399,7 +500,7 @@ def _locate_face(
                 hi_mm = axial_range_raw[1] * scale
                 axial_range_mm = [lo_mm, hi_mm]
                 axial_tol = max(
-                    float(tol_mm),
+                    raw_tol_mm,
                     1e-6 * max(abs(lo_mm), abs(hi_mm), 1.0),
                 )
                 axial_within_range = bool(
@@ -467,7 +568,7 @@ def _locate_face(
     candidates.sort(key=_sort_key)
     nearest = candidates[0]
     located = (
-        float(nearest["distance_mm"]) <= float(tol_mm)
+        float(nearest["distance_mm"]) <= raw_tol_mm
         and nearest.get("axial_within_range") is not False
     )
     result: dict[str, Any] = {
@@ -475,7 +576,7 @@ def _locate_face(
         "peak_coord": list(peak_coord),
         "peak_coord_mm": list(peak_coord_mm),
         "length_unit_scale_to_mm": scale,
-        "tol_mm": float(tol_mm),
+        "tol_mm": raw_tol_mm,
         "nearest_cylindrical_face": nearest,
         "nearest_candidates": candidates[:5],
     }
@@ -520,7 +621,17 @@ def _matching_radius_faces(
     if not isinstance(bodies, list):
         return []
     scale = float(coord_scale_mm)
-    tol = max(float(tol_mm), 1e-6 * max(abs(float(radius_mm)), 1.0))
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise ValueError(f"coord_scale_mm 必须为正的有限数: {coord_scale_mm!r}")
+    target_radius = float(radius_mm)
+    if not math.isfinite(target_radius) or target_radius <= 0.0:
+        return []
+    raw_tol = float(tol_mm)
+    if not math.isfinite(raw_tol) or raw_tol < 0.0:
+        raise ValueError(f"tol_mm 必须为非负有限数: {tol_mm!r}")
+    # Relative tolerance: serialized geometry radii can differ by ~1e-5 relative
+    # from the RST coordinate radius; an absolute 1e-6 mm was too tight.
+    tol = max(raw_tol, 1e-5 * max(abs(target_radius), 1.0))
     face_ids: list[int] = []
     for body_pos, body in enumerate(bodies):
         if not isinstance(body, Mapping):
@@ -543,7 +654,8 @@ def _matching_radius_faces(
                 and not isinstance(radius, bool)
                 and math.isfinite(float(radius))
                 and isinstance(face_id, int)
-                and abs(float(radius) * scale - float(radius_mm)) <= tol
+                and not isinstance(face_id, bool)
+                and abs(float(radius) * scale - target_radius) <= tol
             ):
                 face_ids.append(int(face_id))
     return sorted(set(face_ids))
@@ -573,7 +685,7 @@ def _suggest_refinements(
     )
     if isinstance(face_id, int) and face_id not in face_ids:
         face_ids = sorted(set(face_ids + [face_id]))
-    if radius_mm <= 0.0 or not face_ids:
+    if not math.isfinite(radius_mm) or radius_mm <= 0.0 or not face_ids:
         return {
             "suggested_refinements": [],
             "suggested_refinements_yaml": "",
@@ -592,10 +704,16 @@ def _suggest_refinements(
         "size_mm": base_size_mm,
         "behavior": "soft",
     }
+    import yaml
+
     yaml_text = yaml.safe_dump(
         {"mesh": {"refinements": [refinement]}},
         allow_unicode=True,
         sort_keys=False,
+    )
+    tier_note = (
+        f"按方案建议 ~0.67x 递减三档（R={radius_mm:g} mm 基准 {tier_sizes[0]:g} mm，"
+        f"三档 {tier_sizes[0]:g}/{tier_sizes[1]:g}/{tier_sizes[2]:g} mm）"
     )
     return {
         "suggested_refinements": [refinement],
@@ -604,7 +722,7 @@ def _suggest_refinements(
             "base_size_mm": base_size_mm,
             "formula": "2*pi*radius/12",
             "tier_sizes_mm": tier_sizes,
-            "note": "按方案建议 ~0.67x 递减三档（0.89/0.60/0.42 对应 R=1.7 mm）",
+            "note": tier_note,
         },
         "reason": None,
     }
@@ -623,14 +741,23 @@ def locate_stress_peak(
     directory = Path(run_dir).expanduser().resolve()
     if not directory.is_dir():
         raise FileNotFoundError(f"run_dir 不存在: {directory}")
-    if face_tol_mm <= 0.0 or not math.isfinite(float(face_tol_mm)):
+    try:
+        face_tol_value = float(face_tol_mm)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"face_tol_mm 必须为正的有限数: {face_tol_mm!r}") from exc
+    if face_tol_value <= 0.0 or not math.isfinite(face_tol_value):
         raise ValueError("face_tol_mm 必须为正的有限数")
-    results = _read_json_mapping(directory / "results.json")
-    outcome = _read_json_mapping(directory / "pipeline_result.json")
-    case_snapshot = _read_case_snapshot(directory)
-    inventory = _read_inventory(directory)
-    unit_system = _read_unit_system(directory)
-    rst_path, rst_selection = _find_rst(directory, results)
+
+    warnings: list[str] = []
+    results = _read_json_mapping(directory / "results.json", warnings)
+    outcome = _read_json_mapping(directory / "pipeline_result.json", warnings)
+    case_snapshot = _read_case_snapshot(directory, warnings)
+    inventory = _read_inventory(directory, warnings)
+    unit_system = _read_unit_system(directory, warnings)
+    rst_candidates: list[str] = []
+    rst_path, rst_selection = _find_rst(
+        directory, results, warnings=warnings, candidates_out=rst_candidates
+    )
 
     base: dict[str, Any] = {
         "status": "unavailable",
@@ -640,6 +767,7 @@ def locate_stress_peak(
         "set_index": int(set_index),
         "rst_path": str(rst_path) if rst_path is not None else None,
         "rst_selection": rst_selection,
+        "rst_candidates": rst_candidates,
         "unit_system": unit_system,
         "length_unit": None,
         "length_unit_scale_to_mm": None,
@@ -653,14 +781,13 @@ def locate_stress_peak(
         "suggested_refinements": [],
         "suggested_refinements_yaml": "",
         "tier_suggestion": None,
-        "warnings": [],
+        "warnings": warnings,
         "case_mesh": (
             dict(case_snapshot.get("mesh"))
             if isinstance(case_snapshot.get("mesh"), Mapping)
             else {}
         ),
     }
-    warnings: list[str] = base["warnings"]
     if rst_path is None:
         fallback = _result_peak_fallback(directory, results, outcome, warnings)
         base["reason"] = "no_rst_found"
@@ -681,23 +808,30 @@ def locate_stress_peak(
         base["reason"] = f"rst_read_error: {type(exc).__name__}: {exc}"
         base["results_fallback"] = fallback
         return base
-    except Exception as exc:
+    except (OSError, ValueError, IndexError) as exc:
+        # Expected reader/input failures fall back to results.json.  Do not
+        # catch bare Exception/TypeError/AttributeError: programming errors must
+        # surface instead of masquerading as "unavailable".
         fallback = _result_peak_fallback(directory, results, outcome, warnings)
         base["reason"] = f"peak_locate_error: {type(exc).__name__}: {exc}"
         base["results_fallback"] = fallback
         return base
 
+    value_units = peak_result.get("value_units")
+    coord_units = peak_result.get("coord_units")
     final_peaks = []
     for entry in peak_result.get("peaks") or []:
         item = dict(entry)
-        item.setdefault("values_unit", peak_result.get("value_units"))
-        item.setdefault("coord_unit", peak_result.get("coord_units"))
+        item.setdefault("value_units", value_units)
+        item.setdefault("values_unit", value_units)
+        item.setdefault("coord_units", coord_units)
+        item.setdefault("coord_unit", coord_units)
         final_peaks.append(item)
     top_peak = final_peaks[0] if final_peaks else None
     face_location = _locate_face(
         top_peak.get("coord") if top_peak else None,
         inventory,
-        tol_mm=face_tol_mm,
+        tol_mm=face_tol_value,
         coord_scale_mm=scale_to_mm,
     )
     if face_location.get("located") and face_location.get("warning"):
@@ -711,13 +845,19 @@ def locate_stress_peak(
             "reason": None,
             "reader_version": peak_result.get("reader_version"),
             "result_set": peak_result.get("result_set"),
-            "value_units": peak_result.get("value_units"),
-            "coord_units": peak_result.get("coord_units"),
+            "component_order": peak_result.get("component_order"),
+            "value_units": value_units,
+            "values_unit": value_units,
+            "coord_units": coord_units,
+            "coord_unit": coord_units,
             "peaks": final_peaks,
             "top_peak": top_peak,
             "valid_samples": peak_result.get("valid_samples"),
             "skipped_nonfinite_samples": peak_result.get(
                 "skipped_nonfinite_samples"
+            ),
+            "skipped_nonfinite_samples_estimated": peak_result.get(
+                "skipped_nonfinite_samples_estimated"
             ),
             "total_samples": peak_result.get("total_samples"),
             "elements_total": peak_result.get("elements_total"),

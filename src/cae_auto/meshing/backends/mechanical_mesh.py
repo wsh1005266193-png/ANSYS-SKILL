@@ -18,7 +18,14 @@ from typing import Any, Mapping, Sequence
 
 from ..common.quality import QUALITY_METRICS
 
-from ..common.case_controls import parse_length_mm as _parse_length_mm
+from ..common.mechanical_parse import (
+    ORDER_DISPLAY as _ORDER_DISPLAY,
+    SIZING_NAMES as _SIZING_NAMES,
+    close_enough as _close,
+    parse_bool_text,
+    parse_length_mm,
+    parse_number as _as_number,
+)
 from ..common.methods import METHOD_ENUMS, METHOD_NAMES
 from .mechanical_script_shared import SHARED_LIBRARY_PLACEHOLDER, render_ironpython_library
 
@@ -417,9 +424,11 @@ try:
     out["body_count"] = len(bodies)
     out["body_names"] = [clean(getattr(b, "Name", "")) for b in bodies]
 
-    # Disable adaptive sizing once for the session: with it on, v252 ignores
-    # the explicit global ElementSize (verified on the DZ097 part).
-    mesh.UseAdaptiveSizing = @USE_ADAPTIVE_SIZING@
+    _initial_target_quality = None
+    try:
+        _initial_target_quality = mesh.TargetQuality
+    except Exception:
+        pass
     control_objects = []
     method_objects = []
     t_session = time.time()
@@ -462,10 +471,16 @@ try:
         if spec["capture_curvature"]:
             mesh.CurvatureNormalAngle = Quantity(float(spec["curvature_normal_angle_deg"]), "deg")
         mesh.GrowthRate = float(spec["growth_rate"])
+
+        # Re-apply per-level switches explicitly: earlier levels may have set
+        # adaptive sizing / MeshOptimization / TargetQuality differently.
+        mesh.UseAdaptiveSizing = bool(spec.get("use_adaptive_sizing", False))
         mesh.MeshOptimization = bool(spec.get("mesh_optimization", False))
         _target_quality = spec.get("target_quality")
         if _target_quality is not None:
             mesh.TargetQuality = float(_target_quality)
+        elif _initial_target_quality is not None:
+            mesh.TargetQuality = _initial_target_quality
 
         method_specs = build_method_specs(
             bodies, spec.get("method", "program_controlled"), spec.get("methods", [])
@@ -670,7 +685,6 @@ def render_mechanical_mesh_study_setup(plans: Sequence[tuple[str, MechanicalMesh
         "@DOMAIN@": json.dumps(str(domain)),
         "@TEMPLATE_NAME@": json.dumps(next(iter(templates))),
         "@PLANS@": repr(payloads),
-        "@USE_ADAPTIVE_SIZING@": "True" if any(p.get("use_adaptive_sizing") for p in payloads) else "False",
         SHARED_LIBRARY_PLACEHOLDER: render_ironpython_library(),
     }
     script = _STUDY_TEMPLATE
@@ -756,29 +770,11 @@ def read_mechanical_mesh_result(run_dir: str | Path) -> dict[str, Any]:
 def parse_mechanical_length_mm(text: Any) -> float | None:
     """Parse a Mechanical Quantity readback such as '0.002 [m]' into mm.
 
-    Delegates to :func:`common.case_controls.parse_length_mm` so the mesh-only
-    backend and ``case.mesh explicit`` share one fail-closed parser (missing
-    units, comma decimals and unknown units return ``None``).
+    Delegates to the shared :mod:`common.mechanical_parse` parser (also used
+    by ``case.mesh explicit``): missing units, comma decimals and unknown units
+    fail closed by returning ``None``.
     """
-    return _parse_length_mm(text)
-
-
-def _as_number(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-        return number if math.isfinite(number) else None
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return None
-        try:
-            number = float(text.split()[0])
-        except (ValueError, IndexError):
-            return None
-        return number if math.isfinite(number) else None
-    return None
+    return parse_length_mm(text)
 
 
 def _as_int(value: Any) -> int | None:
@@ -786,17 +782,6 @@ def _as_int(value: Any) -> int | None:
     if number is None or not number.is_integer():
         return None
     return int(number)
-
-
-def _close(actual: float | None, expected: float, *, rel: float = 1e-4, abs_floor: float = 1e-9) -> bool:
-    return actual is not None and abs(actual - expected) <= max(abs_floor, rel * abs(expected))
-
-
-_ORDER_DISPLAY = {"quadratic": "Quadratic", "linear": "Linear", "program_controlled": "ProgramControlled"}
-_SIZING_NAMES = {
-    "body": ("Body Sizing", "几何体尺寸调整"),
-    "face": ("Face Sizing", "面尺寸调整"),
-}
 
 
 def applied_control_checks(plan: MechanicalMeshPlan, result: Mapping[str, Any]) -> dict[str, Any]:
@@ -826,9 +811,8 @@ def applied_control_checks(plan: MechanicalMeshPlan, result: Mapping[str, Any]) 
     order_ok = setting_ok and mesh_ok
 
     adaptive_raw = applied.get("use_adaptive_sizing")
-    adaptive_expected = "True" if plan.use_adaptive_sizing else "False"
-    adaptive_ok = adaptive_raw is not None and str(adaptive_raw).strip() == adaptive_expected
-    curvature_ok = str(applied.get("capture_curvature", "")).strip() == str(bool(plan.capture_curvature))
+    adaptive_ok = parse_bool_text(adaptive_raw) is bool(plan.use_adaptive_sizing)
+    curvature_ok = parse_bool_text(applied.get("capture_curvature")) is bool(plan.capture_curvature)
     actual_angle = _as_number(applied.get("curvature_normal_angle")) if plan.capture_curvature else None
     angle_ok = True if not plan.capture_curvature else _close(actual_angle, float(plan.curvature_normal_angle_deg), rel=1e-4, abs_floor=1e-3)
     actual_growth = _as_number(applied.get("growth_rate"))
@@ -836,9 +820,10 @@ def applied_control_checks(plan: MechanicalMeshPlan, result: Mapping[str, Any]) 
 
     mesh_optimization_ok = True
     readback_mesh_optimization = applied.get("mesh_optimization")
+    readback_mesh_optimization_bool = parse_bool_text(readback_mesh_optimization)
     if plan.mesh_optimization:
-        mesh_optimization_ok = str(readback_mesh_optimization).strip() == "True"
-    elif readback_mesh_optimization is not None and str(readback_mesh_optimization).strip() == "True":
+        mesh_optimization_ok = readback_mesh_optimization_bool is True
+    elif readback_mesh_optimization_bool is True:
         mesh_optimization_ok = False
     target_quality_ok = True
     actual_target_quality = _as_number(applied.get("target_quality"))
@@ -873,8 +858,8 @@ def applied_control_checks(plan: MechanicalMeshPlan, result: Mapping[str, Any]) 
                 algorithm_ok = actual_algorithm == algorithm_member or actual_algorithm.endswith("." + str(algorithm_member))
             else:
                 algorithm_ok = True
-            suppressed_ok = str(rb.get("suppressed", "")).strip() == "False"
-            active_ok = str(rb.get("active", "")).strip() == "True"
+            suppressed_ok = parse_bool_text(rb.get("suppressed")) is False
+            active_ok = parse_bool_text(rb.get("active")) is True
             selected = observed_m.get("selected_entity_ids")
             location = rb.get("location_ids")
             selected_valid = (
@@ -1004,7 +989,7 @@ def applied_control_checks(plan: MechanicalMeshPlan, result: Mapping[str, Any]) 
             # Mechanical may localize object names (observed zh-CN: 几何体尺寸调整/面尺寸调整).
             name_ok = name_actual in _SIZING_NAMES[expected.kind]
             type_ok = str(rb.get("type", "")).strip() == "ElementSize"
-            suppressed_ok = str(rb.get("suppressed", "")).strip() == "False"
+            suppressed_ok = parse_bool_text(rb.get("suppressed")) is False
             before_rb = (
                 observed.get("readback_before_mesh")
                 if isinstance(observed.get("readback_before_mesh"), Mapping)

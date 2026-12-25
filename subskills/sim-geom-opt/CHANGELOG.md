@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.5] - 2026-12-25
+
+### Fixed（评审剩余 P2）
+
+- 拒绝覆盖已存在的输出 STEP；`optimize` 导出回读逐 solid 体积/包围盒对账；`inspect --output` 仅允许 `.json`；CLI 顶层异常与 argparse 错误统一输出 rejected JSON（partial 仍 rc=3）；启动/写前清理合法命名的陈旧 `.simgeom_*` 临时文件。
+- 全圈间隙阈值收紧为 0.06 rad；`_unify_same_domain` 使用 `ConcatBSplines=False` 并在合并后复核保护面/包围盒/体积；healing 辅助小平面遵守 `planar_slivers`/`sliver_faces` 且 `chamfers=false` 不删倒角类；被拒组几何变化后最多重试 1 次；摘要增加 `face_ids`。
+- 显式设置/校验 STEP 单位 MM；统计并告警输入中非 solid 拓扑；清理配置死分支/未使用符号，拒绝空 YAML，校验 region name 与 `--part` 边界，热模式 `protected_solids` 全覆盖不再误报；文档与实现对齐（DESIGN/USER_GUIDE/SKILL/README 130 条测试）。
+- Regression tests: `tests/test_p2_regressions.py` + updated audit/healing/p1 tests; dev suite now 130 passed.
+
 ## [0.1.4] - 2026-12-25
 
 ### Fixed

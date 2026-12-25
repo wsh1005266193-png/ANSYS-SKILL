@@ -67,6 +67,31 @@ def _iron_string(value: str | Path) -> str:
     return json.dumps(text)
 
 
+def substitute_run_tokens(
+    text: str,
+    *,
+    round_dir: str | Path,
+    geometry_file: str | Path,
+) -> str:
+    """Substitute ``@ROUND_DIR@`` / ``@GEOM_FILE@`` with safe IronPython literals.
+
+    Uses :func:`_iron_string` (JSON string literal) so quotes, newlines and
+    backslashes are escaped uniformly.  Legacy templates wrapping the token in
+    ``r"..."`` are supported by replacing the whole literal; bare tokens are
+    replaced with the quoted literal as well.
+    """
+    tokens = {
+        "@ROUND_DIR@": _iron_string(round_dir),
+        "@GEOM_FILE@": _iron_string(geometry_file),
+    }
+    result = text
+    for token, literal in tokens.items():
+        for quoted in (f'r"{token}"', f"r'{token}'", f'"{token}"', f"'{token}'"):
+            result = result.replace(quoted, literal)
+        result = result.replace(token, literal)
+    return result
+
+
 UNIT_SYNC_MARKER = "CAE-AUTO unit-system sync"
 TARGET_UNIT_SYSTEM = "StandardNMM"  # mm, kg, N, s, mV, mA (user-preferred mm/kg/s UMS)
 
@@ -85,7 +110,7 @@ def render_unit_sync_script(round_dir: str | Path) -> str:
     script = '''"""CAE-AUTO unit-system sync (IronPython 2.7)."""
 import os
 
-ROUND_DIR = r"@ROUND_DIR@"
+ROUND_DIR = @ROUND_DIR@
 OUT_PATH = os.path.join(ROUND_DIR, "unit_system.txt")
 try:
     proj = ExtAPI.DataModel.Project
@@ -102,7 +127,7 @@ try:
 finally:
     fh.close()
 '''
-    return script.replace("@ROUND_DIR@", str(path))
+    return script.replace("@ROUND_DIR@", _iron_string(path))
 
 
 def render_workbench_journal(
@@ -334,9 +359,8 @@ def run_workbench_mechanical_batch(
         staged_geometry = input_dir / staged_name
         shutil.copy2(geometry, staged_geometry)
     def _substitute_tokens(text: str) -> str:
-        return (
-            text.replace("@ROUND_DIR@", str(run_dir).replace("\\", "\\\\"))
-            .replace("@GEOM_FILE@", str(staged_geometry).replace("\\", "\\\\"))
+        return substitute_run_tokens(
+            text, round_dir=run_dir, geometry_file=staged_geometry
         )
 
     journal = render_workbench_journal(

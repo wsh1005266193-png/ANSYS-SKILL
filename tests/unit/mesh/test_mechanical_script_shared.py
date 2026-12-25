@@ -798,7 +798,7 @@ def _fake_exec_namespace(mesh: _FakeMesh) -> dict[str, Any]:
 
 def _execute_rendered_script(script: str, run_dir: Path) -> Path:
     run_dir.mkdir(parents=True, exist_ok=True)
-    rendered = script.replace("@ROUND_DIR@", str(run_dir))
+    rendered = script.replace('r"@ROUND_DIR@"', json.dumps(str(run_dir))).replace("@ROUND_DIR@", json.dumps(str(run_dir)))
     assert rendered.isascii()
     compile(rendered, "<rendered_mechanical>", "exec")
     mesh = _FakeMesh()
@@ -1050,3 +1050,34 @@ def test_setup_study_and_mesh_block_compile_under_ironpython_27(tmp_path: Path) 
         f"IronPython 2.7 compile failed rc={proc.returncode}\n"
         f"stdout={proc.stdout}\nstderr={proc.stderr}"
     )
+
+
+
+
+def test_rendered_study_resets_adaptive_sizing_and_target_quality_per_level(
+    tmp_path: Path,
+) -> None:
+    coarse = _plan(
+        global_size_mm=3.0,
+        use_adaptive_sizing=True,
+        mesh_optimization=True,
+        target_quality=0.3,
+    )
+    fine = _plan(
+        global_size_mm=1.0,
+        use_adaptive_sizing=False,
+        mesh_optimization=False,
+        target_quality=None,
+    )
+    script = render_mechanical_mesh_study_setup([("coarse", coarse), ("fine", fine)])
+    assert 'mesh.UseAdaptiveSizing = bool(spec.get("use_adaptive_sizing", False))' in script
+    assert "_initial_target_quality" in script
+    run_dir = _execute_rendered_script(script, tmp_path / "study_reset")
+    data = json.loads((run_dir / "mesh_study_mechanical.json").read_text(encoding="utf-8"))
+    coarse_rec, fine_rec = data["plans"]
+    assert coarse_rec["applied_global"]["use_adaptive_sizing"] == "True"
+    assert coarse_rec["applied_global"]["mesh_optimization"] == "True"
+    assert coarse_rec["applied_global"]["target_quality"] == "0.3"
+    assert fine_rec["applied_global"]["use_adaptive_sizing"] == "False"
+    assert fine_rec["applied_global"]["mesh_optimization"] == "False"
+    assert fine_rec["applied_global"]["target_quality"] == "0.0"

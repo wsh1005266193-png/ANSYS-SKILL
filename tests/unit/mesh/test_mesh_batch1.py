@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -214,3 +215,89 @@ def test_size_strategy_auto_v2_changes_only_when_requested(tmp_path: Path) -> No
     )
     # v2 thin-plate feature term t/3 (~0.327) vs legacy t_box/3 (0.333)
     assert v2.mechanical.global_size_mm == pytest.approx(legacy.mechanical.global_size_mm, rel=0.1)
+
+
+@pytest.mark.parametrize(
+    "bad_source",
+    [
+        "demo/run\nmesh: {injected: true}",
+        "demo/run\rmesh: {injected: true}",
+        "demo/run\u2028mesh: {injected: true}",
+    ],
+)
+def test_format_case_mesh_block_yaml_rejects_multiline_source(
+    tmp_path: Path, bad_source: str
+) -> None:
+    mesh = case_mesh_dict_from_plan(_plan())
+    with pytest.raises(ValueError, match="单行"):
+        format_case_mesh_block_yaml(mesh, source=bad_source)
+    target = tmp_path / "case_mesh_block.yaml"
+    with pytest.raises(ValueError, match="单行"):
+        write_case_mesh_block(target, mesh, source=bad_source)
+    assert not target.exists()
+
+
+def test_snapshot_inputs_uses_atomic_temp_and_exact_bytes(tmp_path: Path) -> None:
+    from cae_auto.meshing.common import run_support
+
+    spec = tmp_path / "spec.yaml"
+    spec.write_text("original: spec\n", encoding="utf-8")
+    inv = tmp_path / "inv.json"
+    inv.write_text("{\"original\": true}\n", encoding="utf-8")
+    run_dir = tmp_path / "run"
+    run_support.snapshot_inputs(
+        run_dir,
+        spec_source=spec,
+        inventory_path=inv,
+        spec_bytes=b"captured spec bytes\n",
+        inventory_bytes=b"{\"captured\": true}\n",
+    )
+    assert (run_dir / "input" / "mesh_spec_snapshot.yaml").read_bytes() == b"captured spec bytes\n"
+    assert (run_dir / "input" / "inventory_snapshot.json").read_bytes() == b"{\"captured\": true}\n"
+    assert sorted(p.name for p in (run_dir / "input").iterdir()) == [
+        "inventory_snapshot.json",
+        "mesh_spec_snapshot.yaml",
+    ]
+
+
+def test_snapshot_inputs_cleans_temp_on_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cae_auto.meshing.common import run_support
+
+    spec = tmp_path / "spec.yaml"
+    spec.write_text("original: spec\n", encoding="utf-8")
+    run_dir = tmp_path / "run"
+    real_replace = run_support.os.replace
+
+    def failing_replace(src: Any, dst: Any) -> None:
+        if Path(dst).name == "mesh_spec_snapshot.yaml":
+            raise OSError("replace boom")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(run_support.os, "replace", failing_replace)
+    with pytest.raises(OSError, match="replace boom"):
+        run_support.snapshot_inputs(run_dir, spec_source=spec)
+    assert not (run_dir / "input" / "mesh_spec_snapshot.yaml").exists()
+    assert list((run_dir / "input").iterdir()) == []
+
+
+def test_write_case_mesh_block_cleans_temp_on_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cae_auto.meshing.common import run_support
+
+    mesh = case_mesh_dict_from_plan(_plan())
+    target = tmp_path / "case_mesh_block.yaml"
+    real_replace = run_support.os.replace
+
+    def failing_replace(src: Any, dst: Any) -> None:
+        if Path(dst).name == "case_mesh_block.yaml":
+            raise OSError("replace boom")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(run_support.os, "replace", failing_replace)
+    with pytest.raises(OSError, match="replace boom"):
+        write_case_mesh_block(target, mesh, source="demo/run")
+    assert not target.exists()
+    assert list(tmp_path.iterdir()) == []

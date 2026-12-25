@@ -6,6 +6,16 @@ import math
 from typing import Any, Mapping, Sequence
 
 
+def _escape_cell(text: str) -> str:
+    """Escape Markdown table cell content: pipes and line breaks break tables."""
+    return (
+        text.replace("|", "\\|")
+        .replace("\r\n", " ")
+        .replace("\r", " ")
+        .replace("\n", " ")
+    )
+
+
 def _fmt(value: Any) -> str:
     if value is None:
         return "—"
@@ -18,8 +28,25 @@ def _fmt(value: Any) -> str:
     if isinstance(value, (list, tuple)):
         return ", ".join(_fmt(v) for v in value) if value else "—"
     if isinstance(value, Mapping):
-        return "; ".join(f"{k}={_fmt(v)}" for k, v in value.items())
-    return str(value)
+        return (
+            "; ".join(f"{_escape_cell(str(k))}={_fmt(v)}" for k, v in value.items())
+            if value
+            else "—"
+        )
+    if isinstance(value, str):
+        return _escape_cell(value)
+    return _escape_cell(str(value))
+
+
+def _as_bool(value: Any) -> bool:
+    """Explicit boolean conversion; string ``"False"`` must never be truthy."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes", "pass", "ok")
+    if isinstance(value, (int, float)):
+        return value != 0
+    return False
 
 
 def _control_rows(applied: Mapping[str, Any]) -> list[tuple[str, str, str, bool | None]]:
@@ -30,7 +57,7 @@ def _control_rows(applied: Mapping[str, Any]) -> list[tuple[str, str, str, bool 
                 "全局单元尺寸 (mm)",
                 _fmt(applied.get("requested_global_size_mm")),
                 _fmt(applied.get("readback_global_size_mm")),
-                bool(applied.get("global_size_ok")),
+                _as_bool(applied.get("global_size_ok")),
             )
         )
     if "use_adaptive_sizing_ok" in applied or "readback_use_adaptive_sizing" in applied:
@@ -39,7 +66,7 @@ def _control_rows(applied: Mapping[str, Any]) -> list[tuple[str, str, str, bool 
                 "UseAdaptiveSizing",
                 "False",
                 _fmt(applied.get("readback_use_adaptive_sizing")),
-                bool(applied.get("use_adaptive_sizing_ok")),
+                _as_bool(applied.get("use_adaptive_sizing_ok")),
             )
         )
     if "element_order_ok" in applied:
@@ -50,7 +77,7 @@ def _control_rows(applied: Mapping[str, Any]) -> list[tuple[str, str, str, bool 
                 "单元阶次（设置回读）",
                 _fmt(applied.get("requested_element_order")),
                 _fmt(applied.get("readback_element_order")),
-                bool(setting_ok),
+                _as_bool(setting_ok),
             )
         )
         rows.append(
@@ -58,7 +85,7 @@ def _control_rows(applied: Mapping[str, Any]) -> list[tuple[str, str, str, bool 
                 "单元阶次（GenerateMesh 后）",
                 _fmt(applied.get("requested_element_order")),
                 _fmt(applied.get("readback_mesh_element_order")),
-                bool(mesh_ok),
+                _as_bool(mesh_ok),
             )
         )
     if "capture_curvature_ok" in applied:
@@ -67,7 +94,7 @@ def _control_rows(applied: Mapping[str, Any]) -> list[tuple[str, str, str, bool 
                 "CaptureCurvature",
                 _fmt(applied.get("requested_capture_curvature")),
                 _fmt(applied.get("readback_capture_curvature")),
-                bool(applied.get("capture_curvature_ok")),
+                _as_bool(applied.get("capture_curvature_ok")),
             )
         )
     if "curvature_angle_ok" in applied:
@@ -76,7 +103,7 @@ def _control_rows(applied: Mapping[str, Any]) -> list[tuple[str, str, str, bool 
                 "CurvatureNormalAngle (deg)",
                 _fmt(applied.get("requested_curvature_normal_angle_deg")),
                 _fmt(applied.get("readback_curvature_normal_angle_deg")),
-                bool(applied.get("curvature_angle_ok")),
+                _as_bool(applied.get("curvature_angle_ok")),
             )
         )
     if "growth_rate_ok" in applied:
@@ -85,7 +112,7 @@ def _control_rows(applied: Mapping[str, Any]) -> list[tuple[str, str, str, bool 
                 "GrowthRate",
                 _fmt(applied.get("requested_growth_rate")),
                 _fmt(applied.get("readback_growth_rate")),
-                bool(applied.get("growth_rate_ok")),
+                _as_bool(applied.get("growth_rate_ok")),
             )
         )
     if "refinements_ok" in applied:
@@ -95,11 +122,11 @@ def _control_rows(applied: Mapping[str, Any]) -> list[tuple[str, str, str, bool 
                 "局部 sizing 控制数量",
                 f"{len(details) if isinstance(details, list) else '—'} 项",
                 "见下表",
-                bool(applied.get("refinements_ok")),
+                _as_bool(applied.get("refinements_ok")),
             )
         )
     if "all_ok" in applied:
-        rows.append(("全部控制项回读", "—", "—", bool(applied.get("all_ok"))))
+        rows.append(("全部控制项回读", "—", "—", _as_bool(applied.get("all_ok"))))
     return rows
 
 
@@ -126,7 +153,7 @@ def _refinement_rows(details: Any) -> list[str]:
                 gb=_fmt(d.get("readback_behavior")),
                 nt=name_type,
                 loc=_fmt(d.get("readback_location_ids")),
-                ok="PASS" if d.get("ok") else "FAIL",
+                ok="PASS" if _as_bool(d.get("ok")) else "FAIL",
             )
         )
     return lines
@@ -232,7 +259,7 @@ def render_mesh_report(
     lines.append("")
 
     heading("质量门槛判定")
-    passed = quality.get("passed")
+    passed = _as_bool(quality.get("passed"))
     lines.append(f"**总体结论：{'PASS' if passed else 'FAIL'}**（未通过项 {quality.get('failed_count', '—')}）")
     lines.append("")
     checks = quality.get("checks") if isinstance(quality.get("checks"), list) else []
@@ -250,7 +277,7 @@ def render_mesh_report(
                     actual=actual_text,
                     comp=_fmt(check.get("comparator")),
                     thr=_fmt(check.get("threshold")),
-                    res="PASS" if check.get("passed") else "FAIL",
+                    res="PASS" if _as_bool(check.get("passed")) else "FAIL",
                     detail=_fmt(check.get("detail") or ""),
                 )
             )

@@ -387,7 +387,7 @@ def test_render_study_setup_ascii_tokens_plans_and_retained_controls() -> None:
     assert 'RD = os.path.normpath(r"@ROUND_DIR@")' in script
 
     # Retained hardening / evidence hooks.
-    assert "UseAdaptiveSizing = False" in script
+    assert 'mesh.UseAdaptiveSizing = bool(spec.get("use_adaptive_sizing", False))' in script
     assert "ClearGeneratedData()" in script
     assert "GetVolumeMeshQualityCountFailed" in script
     assert "mesh_preview_%s.png" in script

@@ -15,10 +15,12 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from html import escape
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 import time
@@ -37,7 +39,6 @@ from cae_auto.materials import (
     reset_material_library_cache,
 )
 
-ENGINEERING_DATA_SCHEMA_VERSION = "1.0"
 DEFAULT_ENGINEERING_DATA_DIR = (
     Path(__file__).resolve().parents[2] / "materials" / "engineering_data"
 )
@@ -45,6 +46,26 @@ DEFAULT_ENGINEERING_DATA_XML = (
     DEFAULT_ENGINEERING_DATA_DIR / "ANSYS-SKILL-Materials.xml"
 )
 ENV_LIBRARY_XML_PATH = "CAE_AUTO_ENGINEERING_DATA_XML"
+
+# MatML document header verified against ANSYS 2025 R2 (v252) user-library
+# import; keep version/date stable unless a new target release is validated.
+_MATML_VERSION = "25.2.0.233"
+_MATML_VERSION_DATE = "2025/6/12 11:41:00"
+_DEFAULT_MATERIAL_CLASS = "Alloy"
+# Mirror ansys/materials_import.py name constraints so both MatML generators
+# accept/reject the same Engineering Data material names.  Keeping the
+# patterns explicit here avoids importing the Mechanical script generator.
+_MATERIAL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_. -]{0,63}$")
+_RESERVED_MATERIAL_NAMES = frozenset({"structural steel"})
+_LIBRARY_SHA256_MARKER = "cae_auto.library_sha256"
+_LIBRARY_SHA256_RE = re.compile(
+    rf"{re.escape(_LIBRARY_SHA256_MARKER)}\s*[:=]\s*([0-9a-fA-F]{{64}})"
+)
+
+# NOTE: this metadata intentionally uses the compact ``<Units name="..."/>``
+# form verified on v252 instead of the explicit ``<Unit><Name>Pa</Name></Unit>``
+# tree in ansys/materials_import.py; keep the two generators aligned when
+# touching unit declarations (P2-1).
 
 _MATML_METADATA = """      <Metadata>
         <ParameterDetails id="pa0">
@@ -152,6 +173,7 @@ class EngineeringDataMaterial:
     specific_heat_J_kgK: float | None = None
     yield_strength_Pa: float | None = None
     ultimate_strength_Pa: float | None = None
+    material_class: str = _DEFAULT_MATERIAL_CLASS
 
 
 def _num(value: float) -> str:
@@ -192,20 +214,69 @@ def _validate_matml_xml(xml: str) -> None:
         raise MaterialLibraryError(f"生成的 Engineering Data XML 非法（非 well-formed）: {exc}") from exc
 
 
+def _positive_finite(value: Any, *, field: str, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise MaterialLibraryError(
+            f"材料 {name!r} 的 {field} 必须为数值，实际为 {value!r}"
+        )
+    number = float(value)
+    if not math.isfinite(number) or number <= 0.0:
+        raise MaterialLibraryError(f"材料 {name!r} 的 {field} 必须为正有限数")
+    return number
+
+
 def _validate_material(material: EngineeringDataMaterial) -> None:
     name = material.name
+    if not isinstance(name, str):
+        raise MaterialLibraryError(
+            f"Engineering Data 材料名必须为字符串，实际为 {type(name).__name__}"
+        )
+    # Check XML-illegal chars before pattern checks so the failure names the
+    # root cause (and stays stable for existing diagnostics).
+    _require_xml_safe_text(name, field="材料名")
     if not name or not name.isascii() or len(name) > 64:
         raise MaterialLibraryError(
             f"Engineering Data 材料名必须为 1-64 字符 ASCII: {name!r}"
         )
-    _require_xml_safe_text(name, field="材料名")
+    if not _MATERIAL_NAME_PATTERN.fullmatch(name):
+        raise MaterialLibraryError(
+            "Engineering Data 材料名必须以字母数字开头，后续仅允许字母数字/下划线/点/空格/连字符: "
+            f"{name!r}"
+        )
+    if name != name.strip():
+        raise MaterialLibraryError(
+            f"Engineering Data 材料名不能包含首尾空白: {name!r}"
+        )
+    if name.casefold() in _RESERVED_MATERIAL_NAMES:
+        raise MaterialLibraryError(
+            f"Engineering Data 材料名不能使用模板自带保留名称: {name!r}"
+        )
     _require_xml_safe_text(material.description or "", field="description")
-    if not math.isfinite(material.youngs_modulus_Pa) or material.youngs_modulus_Pa <= 0:
-        raise MaterialLibraryError(f"材料 {name!r} 的 E 必须为正有限数")
-    if not (-1.0 < material.poisson_ratio < 0.5):
+    material_class = material.material_class
+    if (
+        not isinstance(material_class, str)
+        or not material_class.strip()
+        or len(material_class) > 64
+        or not material_class.isascii()
+    ):
+        raise MaterialLibraryError(
+            f"材料 {name!r} 的 material_class 必须为 1-64 字符 ASCII: {material_class!r}"
+        )
+    _require_xml_safe_text(material_class, field="material_class")
+
+    _positive_finite(material.youngs_modulus_Pa, field="youngs_modulus_Pa", name=name)
+    if isinstance(material.poisson_ratio, bool) or not isinstance(
+        material.poisson_ratio, (int, float)
+    ):
+        raise MaterialLibraryError(
+            f"材料 {name!r} 的 poisson_ratio 必须为数值，实际为 {material.poisson_ratio!r}"
+        )
+    nu = float(material.poisson_ratio)
+    if not math.isfinite(nu) or not (-1.0 < nu < 0.5):
         raise MaterialLibraryError(f"材料 {name!r} 的 nu 必须在 (-1, 0.5)")
-    if not math.isfinite(material.density_kg_m3) or material.density_kg_m3 <= 0:
-        raise MaterialLibraryError(f"材料 {name!r} 的 rho 必须为正有限数")
+    _positive_finite(material.density_kg_m3, field="density_kg_m3", name=name)
+
+    optional_values: dict[str, float | None] = {}
     for field in (
         "thermal_conductivity_W_mK",
         "specific_heat_J_kgK",
@@ -213,8 +284,20 @@ def _validate_material(material: EngineeringDataMaterial) -> None:
         "ultimate_strength_Pa",
     ):
         value = getattr(material, field)
-        if value is not None and (not math.isfinite(value) or value <= 0):
-            raise MaterialLibraryError(f"材料 {name!r} 的 {field} 必须为正有限数")
+        optional_values[field] = (
+            None if value is None else _positive_finite(value, field=field, name=name)
+        )
+    yield_strength = optional_values["yield_strength_Pa"]
+    ultimate_strength = optional_values["ultimate_strength_Pa"]
+    if (
+        yield_strength is not None
+        and ultimate_strength is not None
+        and ultimate_strength < yield_strength
+    ):
+        # Aligned with contract.models.StructuralProperties.validate_strengths.
+        raise MaterialLibraryError(
+            f"材料 {name!r} 的 ultimate_strength_Pa 不能小于 yield_strength_Pa"
+        )
 
 
 def _render_temperature_property(
@@ -239,18 +322,28 @@ def _render_material_block(material: EngineeringDataMaterial) -> str:
     _validate_material(material)
     name = escape(material.name)
     description = escape(material.description or "CAE-AUTO Engineering Data material")
+    material_class = escape(material.material_class)
     guid = str(uuid.uuid5(uuid.NAMESPACE_URL, "cae-auto-material/" + material.name))
     e_value = float(material.youngs_modulus_Pa)
     nu_value = float(material.poisson_ratio)
     bulk = e_value / (3.0 * (1.0 - 2.0 * nu_value))
     shear = e_value / (2.0 * (1.0 + nu_value))
+    if not (
+        math.isfinite(bulk)
+        and math.isfinite(shear)
+        and bulk > 0.0
+        and shear > 0.0
+    ):
+        raise MaterialLibraryError(
+            f"材料 {material.name!r} 推导的 K/G 非物理: K={bulk!r}, G={shear!r}"
+        )
     blocks = [
         f"""      <Material>
         <BulkDetails>
           <Name>{name}</Name>
           <Description>{description}</Description>
           <Class>
-            <Name>Alloy</Name>
+            <Name>{material_class}</Name>
           </Class>
           <PropertyData property="pr0">
             <Data format="string">-</Data>
@@ -356,12 +449,19 @@ def _render_material_block(material: EngineeringDataMaterial) -> str:
     return "\n".join(blocks)
 
 
-def build_materials_xml(materials: Sequence[EngineeringDataMaterial]) -> str:
+def build_materials_xml(
+    materials: Sequence[EngineeringDataMaterial], *, library_sha256: str | None = None
+) -> str:
     """Build one Engineering Data MatML XML document for the given materials."""
     if not materials:
         raise MaterialLibraryError("至少需要一个材料才能生成 Engineering Data XML")
     names: set[str] = set()
     for material in materials:
+        if not isinstance(material.name, str):
+            raise MaterialLibraryError(
+                "Engineering Data 材料名必须为字符串，实际为 "
+                f"{type(material.name).__name__}"
+            )
         key = material.name.casefold()
         if key in names:
             raise MaterialLibraryError(
@@ -369,9 +469,17 @@ def build_materials_xml(materials: Sequence[EngineeringDataMaterial]) -> str:
             )
         names.add(key)
     blocks = "\n".join(_render_material_block(m) for m in materials)
+    notes_hash = ""
+    if library_sha256 is not None:
+        digest = library_sha256.strip().lower() if isinstance(library_sha256, str) else ""
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise MaterialLibraryError(
+                f"library_sha256 必须为 64 位十六进制 SHA-256: {library_sha256!r}"
+            )
+        notes_hash = f"\n    <!-- {_LIBRARY_SHA256_MARKER}: {digest} -->"
     xml = f"""<?xml version="1.0" encoding="UTF-8"?>
-<EngineeringData version="25.2.0.233" versiondate="2025/6/12 11:41:00">
-  <Notes>
+<EngineeringData version="{_MATML_VERSION}" versiondate="{_MATML_VERSION_DATE}">
+  <Notes>{notes_hash}
   </Notes>
   <Materials>
     <MatML_Doc>
@@ -412,9 +520,64 @@ def material_from_library_entry(entry: LibraryMaterial) -> EngineeringDataMateri
     )
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _library_source_sha256(library: MaterialLibrary) -> str:
+    source_path = Path(library.source_path)
+    if not source_path.is_file():
+        raise MaterialLibraryError(
+            f"材质库源文件不存在，无法计算 SHA-256: {source_path}"
+        )
+    try:
+        return _sha256_file(source_path)
+    except OSError as exc:
+        raise MaterialLibraryError(
+            f"材质库源文件无法读取，无法计算 SHA-256: {source_path}: {exc}"
+        ) from exc
+
+
+def _recorded_library_sha256(xml_path: Path) -> str | None:
+    try:
+        text = xml_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    match = _LIBRARY_SHA256_RE.search(text)
+    if match is None:
+        return None
+    return match.group(1).lower()
+
+
+def _fsync_directory(directory: Path) -> None:
+    """Best-effort parent-directory fsync after os.replace (POSIX only)."""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(str(directory), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def build_library_xml(library: MaterialLibrary | None = None) -> str:
     active = library if library is not None else default_material_library()
-    return build_materials_xml([material_from_library_entry(e) for e in active.entries])
+    return build_materials_xml(
+        [material_from_library_entry(e) for e in active.entries],
+        library_sha256=_library_source_sha256(active),
+    )
 
 
 def engineering_data_xml_path() -> Path:
@@ -441,6 +604,10 @@ def sync_engineering_data_library(
     )
     temp_path = Path(temp_name)
     try:
+        if os.name != "nt":
+            # mkstemp defaults to 0600; the shared Engineering Data library must
+            # remain readable by other Workbench accounts.
+            os.chmod(temp_path, 0o644)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(xml)
             handle.flush()
@@ -449,10 +616,45 @@ def sync_engineering_data_library(
         # 在 os.replace 之前抛出，原用户库文件保持不变。
         _validate_matml_xml(temp_path.read_text(encoding="utf-8"))
         os.replace(temp_path, target)
+        _fsync_directory(target.parent)
     except BaseException:
         temp_path.unlink(missing_ok=True)
         raise
     return target
+
+
+def _override_float(
+    material: Any, field: str, *, required: bool
+) -> float | None:
+    """Read a finite numeric override field with a clear library-level error."""
+    if not hasattr(material, field):
+        if required:
+            raise MaterialLibraryError(
+                f"材料 override 缺少必填字段 {field}: {type(material).__name__}"
+            )
+        return None
+    raw = getattr(material, field)
+    if raw is None:
+        if required:
+            raise MaterialLibraryError(
+                f"材料 override 的必填字段 {field} 不能为 None: {type(material).__name__}"
+            )
+        return None
+    if isinstance(raw, bool):
+        raise MaterialLibraryError(
+            f"材料 override 的 {field} 必须为有限数值，实际为 {raw!r}"
+        )
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise MaterialLibraryError(
+            f"材料 override 的 {field} 必须为有限数值，实际为 {raw!r}"
+        ) from exc
+    if not math.isfinite(value):
+        raise MaterialLibraryError(
+            f"材料 override 的 {field} 必须为有限数值，实际为 {raw!r}"
+        )
+    return value
 
 
 def material_xml_for_override(material: Any) -> str:
@@ -460,25 +662,35 @@ def material_xml_for_override(material: Any) -> str:
 
     ``material`` 可为 ``SingleMaterialOverride`` / ``UnifiedMaterialOverride``（至少有
     label / youngs_modulus_Pa / poisson_ratio / density_kg_m3）；若该 label 命中材质库且
-    E/nu/rho 与库值一致，则附带库里的 k/cp/屈服/抗拉字段。
+    E/nu/rho 与库值一致，则对调用方未提供的 k/cp/屈服/抗拉字段逐个回填库值，调用方
+    显式给出的字段（含强度覆盖）不会被库值静默覆盖。
     """
     if material is None:
         return ""
-    label = str(getattr(material, "label", "") or "")
+    raw_label = getattr(material, "label", "")
+    if raw_label is None:
+        raw_label = ""
+    if not isinstance(raw_label, str):
+        raise MaterialLibraryError(
+            f"材料 override 的 label 必须为字符串，实际为 {type(raw_label).__name__}"
+        )
+    label = raw_label
     if not label:
         return ""
-    e_value = float(getattr(material, "youngs_modulus_Pa"))
-    nu_value = float(getattr(material, "poisson_ratio"))
-    rho_value = float(getattr(material, "density_kg_m3"))
-    k_value = getattr(material, "thermal_conductivity_W_mK", None)
-    cp_value = getattr(material, "specific_heat_J_kgK", None)
-    yield_value = getattr(material, "yield_strength_Pa", None)
-    uts_value = getattr(material, "ultimate_strength_Pa", None)
+    e_value = _override_float(material, "youngs_modulus_Pa", required=True)
+    nu_value = _override_float(material, "poisson_ratio", required=True)
+    rho_value = _override_float(material, "density_kg_m3", required=True)
+    if e_value is None or nu_value is None or rho_value is None:  # pragma: no cover
+        raise MaterialLibraryError("材料 override 缺少 E/nu/rho 必填字段")
+    k_value = _override_float(material, "thermal_conductivity_W_mK", required=False)
+    cp_value = _override_float(material, "specific_heat_J_kgK", required=False)
+    yield_value = _override_float(material, "yield_strength_Pa", required=False)
+    uts_value = _override_float(material, "ultimate_strength_Pa", required=False)
     try:
         entry = default_material_library().get(label)
     except MaterialLibraryError:
         entry = None
-    if entry is not None and k_value is None and cp_value is None:
+    if entry is not None:
         lib_props = entry.properties
         if (
             abs(float(lib_props.youngs_modulus_Pa) - e_value)
@@ -487,20 +699,26 @@ def material_xml_for_override(material: Any) -> str:
             and abs(float(lib_props.density_kg_m3) - rho_value)
             <= 1e-9 * max(1.0, abs(rho_value))
         ):
-            k_value = lib_props.thermal_conductivity_W_mK
-            cp_value = lib_props.specific_heat_J_kgK
-            yield_value = lib_props.yield_strength_Pa
-            uts_value = lib_props.ultimate_strength_Pa
+            # Fill only fields the caller left unspecified; explicit overrides
+            # (including strength fields) always win.
+            if k_value is None:
+                k_value = lib_props.thermal_conductivity_W_mK
+            if cp_value is None:
+                cp_value = lib_props.specific_heat_J_kgK
+            if yield_value is None:
+                yield_value = lib_props.yield_strength_Pa
+            if uts_value is None:
+                uts_value = lib_props.ultimate_strength_Pa
     material_entry = EngineeringDataMaterial(
         name=label,
         description=f"CAE-AUTO material override {label} (from case material resolution)",
         youngs_modulus_Pa=e_value,
         poisson_ratio=nu_value,
         density_kg_m3=rho_value,
-        thermal_conductivity_W_mK=None if k_value is None else float(k_value),
-        specific_heat_J_kgK=None if cp_value is None else float(cp_value),
-        yield_strength_Pa=None if yield_value is None else float(yield_value),
-        ultimate_strength_Pa=None if uts_value is None else float(uts_value),
+        thermal_conductivity_W_mK=k_value,
+        specific_heat_J_kgK=cp_value,
+        yield_strength_Pa=yield_value,
+        ultimate_strength_Pa=uts_value,
     )
     return build_materials_xml([material_entry])
 
@@ -508,19 +726,63 @@ def material_xml_for_override(material: Any) -> str:
 def ensure_engineering_data_synced(
     *, force: bool = False, library: MaterialLibrary | None = None
 ) -> Path:
-    """若 XML 不存在或比材质库 YAML 旧则重建；否则直接返回已有 XML 路径。"""
+    """确保 XML 与材质库 YAML 内容一致；XML 内嵌 ``library_sha256`` 优先，旧 XML 按 mtime 降级。"""
     target = engineering_data_xml_path()
+    if library is not None:
+        source_path = Path(library.source_path)
+    else:
+        source_path = Path(
+            os.environ.get(ENV_MATERIAL_LIBRARY_PATH, DEFAULT_LIBRARY_PATH)
+        ).expanduser().resolve()
+    if not source_path.is_file():
+        raise MaterialLibraryError(f"材质库源文件不存在: {source_path}")
+    if library is not None:
+        source_sha256 = _library_source_sha256(library)
+    else:
+        try:
+            source_sha256 = _sha256_file(source_path)
+        except OSError as exc:
+            raise MaterialLibraryError(
+                f"材质库源文件无法读取，无法计算 SHA-256: {source_path}: {exc}"
+            ) from exc
     if not force and target.is_file():
-        if library is not None:
-            source_mtime = library.source_path.stat().st_mtime
+        recorded = _recorded_library_sha256(target)
+        if recorded is not None:
+            if recorded == source_sha256:
+                return target
         else:
-            raw_path = Path(
-                os.environ.get(ENV_MATERIAL_LIBRARY_PATH, DEFAULT_LIBRARY_PATH)
-            ).expanduser().resolve()
-            source_mtime = raw_path.stat().st_mtime if raw_path.is_file() else 0.0
-        if target.stat().st_mtime >= source_mtime:
-            return target
+            # Legacy XML generated before content hashes were embedded: fall
+            # back to the previous mtime rule (safe degrade; next sync embeds hash).
+            try:
+                if target.stat().st_mtime >= source_path.stat().st_mtime:
+                    return target
+            except OSError:
+                pass
     return sync_engineering_data_library(library=library, output_path=target)
+
+
+def _format_yaml_float(value: Any, *, field: str) -> str:
+    """Format a finite float as a YAML 1.1 float scalar (always with a dot).
+
+    PyYAML parses bare ``1e-05`` as a *string* because YAML 1.1 requires a
+    decimal point before the exponent; non-finite values are rejected so
+    ``inf``/``nan`` never leak into the library text.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise MaterialLibraryError(f"材质属性 {field} 必须为数值，实际为 {value!r}")
+    number = float(value)
+    if not math.isfinite(number):
+        raise MaterialLibraryError(f"材质属性 {field} 必须为有限数，拒绝写入: {value!r}")
+    text = repr(number)
+    lower = text.lower()
+    if "e" in lower:
+        mantissa, exponent = lower.split("e", 1)
+        if "." not in mantissa:
+            mantissa += ".0"
+        text = f"{mantissa}e{exponent}"
+    elif "." not in text:
+        text += ".0"
+    return text
 
 
 def format_library_entry_yaml(entry: dict[str, Any]) -> str:
@@ -547,7 +809,9 @@ def format_library_entry_yaml(entry: dict[str, Any]) -> str:
         "ultimate_strength_Pa",
     ):
         if key in props and props[key] is not None:
-            lines.append(f"      {key}: {repr(float(props[key]))}")
+            lines.append(
+                f"      {key}: {_format_yaml_float(props[key], field=key)}"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -584,6 +848,7 @@ def _atomic_replace_bytes(target: Path, data: bytes) -> None:
     temp_path = _write_temp_bytes(target, data)
     try:
         os.replace(temp_path, target)
+        _fsync_directory(target.parent)
     except BaseException:
         temp_path.unlink(missing_ok=True)
         raise

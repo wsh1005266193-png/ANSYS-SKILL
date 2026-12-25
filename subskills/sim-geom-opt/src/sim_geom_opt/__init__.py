@@ -12,7 +12,7 @@ from .config import (
 )
 from .optimizer import AssemblyResult, OptimizationResult, assemble_files, optimize_file
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 __all__ = [
     "MODES",

@@ -12,10 +12,12 @@ QUANTITY_RE = re.compile(
     r"^\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?)\s*"
     r"(?:\[\s*([^\]]+?)\s*\])?\s*$"
 )
-# Case-sensitive exact unit table (Mechanical convention: MN = mega-newton,
-# mN = milli-newton; both would collide after .lower()).  Keys are matched
-# against the unit text with spaces removed, preserving case.
-UNIT_FACTORS: dict[str, dict[str, tuple[float, float]]] = {
+# Single source of truth for unit conversion.  Case-sensitive exact table
+# (Mechanical convention: MN = mega-newton, mN = milli-newton; both would
+# collide after .lower()).  Keys are matched against the unit text with spaces
+# removed, preserving case.  Micro aliases accept ASCII "u", U+00B5 (MICRO SIGN)
+# and U+03BC (GREEK SMALL LETTER MU).
+_UNIT_FACTORS_EXACT: dict[str, dict[str, tuple[float, float]]] = {
     "length_m": {
         "m": (1.0, 0.0),
         "mm": (1e-3, 0.0),
@@ -30,6 +32,9 @@ UNIT_FACTORS: dict[str, dict[str, tuple[float, float]]] = {
         "kPa": (1e3, 0.0),
         "MPa": (1e6, 0.0),
         "GPa": (1e9, 0.0),
+        "uPa": (1e-6, 0.0),
+        "µPa": (1e-6, 0.0),
+        "μPa": (1e-6, 0.0),
         "N/m^2": (1.0, 0.0),
         "N/mm^2": (1e6, 0.0),
         "Nmm^-2": (1e6, 0.0),
@@ -40,6 +45,8 @@ UNIT_FACTORS: dict[str, dict[str, tuple[float, float]]] = {
         "MN": (1e6, 0.0),
         "mN": (1e-3, 0.0),
         "uN": (1e-6, 0.0),
+        "µN": (1e-6, 0.0),
+        "μN": (1e-6, 0.0),
     },
     "temperature_c": {
         "C": (1.0, 0.0),
@@ -73,61 +80,42 @@ UNIT_FACTORS: dict[str, dict[str, tuple[float, float]]] = {
     },
 }
 
-# Case-insensitive fallback only for unambiguous spellings.  Deliberately
-# excludes force "mn" (ambiguous MN vs mN); users must write "MN" or "mN".
-UNIT_FACTORS_SAFE_LOWER: dict[str, dict[str, tuple[float, float]]] = {
-    "length_m": {
-        "m": (1.0, 0.0),
-        "mm": (1e-3, 0.0),
-        "cm": (1e-2, 0.0),
-        "um": (1e-6, 0.0),
-        "µm": (1e-6, 0.0),
-        "μm": (1e-6, 0.0),
-        "in": (0.0254, 0.0),
-    },
-    "stress_pa": {
-        "pa": (1.0, 0.0),
-        "kpa": (1e3, 0.0),
-        "mpa": (1e6, 0.0),
-        "gpa": (1e9, 0.0),
-        "n/m^2": (1.0, 0.0),
-        "n/mm^2": (1e6, 0.0),
-        "nmm^-2": (1e6, 0.0),
-    },
-    "force_n": {
-        "n": (1.0, 0.0),
-        "kn": (1e3, 0.0),
-        "un": (1e-6, 0.0),
-    },
-    "temperature_c": {
-        "c": (1.0, 0.0),
-        "°c": (1.0, 0.0),
-        "degc": (1.0, 0.0),
-        "k": (1.0, -273.15),
-    },
-    "frequency_hz": {
-        "hz": (1.0, 0.0),
-        "khz": (1e3, 0.0),
-    },
-    "volume_m3": {
-        "mmm": (1.0, 0.0),
-        "mmmmmm": (1e-9, 0.0),
-        "m^3": (1.0, 0.0),
-        "mm^3": (1e-9, 0.0),
-        "mm3": (1e-9, 0.0),
-        "cm^3": (1e-6, 0.0),
-        "cm3": (1e-6, 0.0),
-    },
-    "mass_kg": {
-        "kg": (1.0, 0.0),
-        "g": (1e-3, 0.0),
-        "mg": (1e-6, 0.0),
-    },
-    "percent": {
-        "%": (1.0, 0.0),
-        "percent": (1.0, 0.0),
-    },
+# Lowercased keys that are ambiguous between distinct exact-case units.  Force
+# "mn" is excluded from the fallback because it could mean either MN or mN;
+# callers must write the exact case.  Any other unexpected lowercase collision
+# fails fast at import time instead of silently picking one factor.
+_SAFE_LOWER_EXCLUDED: dict[str, frozenset[str]] = {
+    "force_n": frozenset({"mn"}),
 }
+
+
+def _build_safe_lower_table() -> dict[str, dict[str, tuple[float, float]]]:
+    safe: dict[str, dict[str, tuple[float, float]]] = {}
+    for family, entries in _UNIT_FACTORS_EXACT.items():
+        excluded = _SAFE_LOWER_EXCLUDED.get(family, frozenset())
+        lowered: dict[str, tuple[float, float]] = {}
+        for key, spec in entries.items():
+            lower_key = key.lower()
+            if lower_key in excluded:
+                continue
+            previous = lowered.get(lower_key)
+            if previous is not None and previous != spec:
+                raise RuntimeError(
+                    f"ambiguous case-insensitive unit {key!r} in family {family!r}"
+                )
+            lowered[lower_key] = spec
+        safe[family] = lowered
+    return safe
+
+
+# Exact-case table and case-insensitive fallback view are both derived from
+# the single table above so they cannot drift apart.
+UNIT_FACTORS: dict[str, dict[str, tuple[float, float]]] = {
+    family: dict(entries) for family, entries in _UNIT_FACTORS_EXACT.items()
+}
+UNIT_FACTORS_SAFE_LOWER: dict[str, dict[str, tuple[float, float]]] = (
+    _build_safe_lower_table()
+)
 
 
 def parse_quantity(value: Any, unit_family: str) -> float | None:

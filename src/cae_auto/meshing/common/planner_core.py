@@ -15,6 +15,7 @@ from typing import Any, Callable, Mapping
 
 from .autosizing import suggest_refinements
 from .geometry import (
+    BBOX_LIMITATION_NOTE,
     check_inventory_model_binding,
     file_sha256,
     summarize_inventory,
@@ -239,6 +240,7 @@ def build_mechanical_plan(
         "node_budget": int(cfg["node_budget"]),
         "raw_length_unit": spec.raw_length_unit,
         "inventory_model_binding": binding,
+        "bbox_limitation": BBOX_LIMITATION_NOTE,
         "element_order": spec.element_order,
         "growth_rate": spec.growth_rate,
         "capture_curvature": spec.capture_curvature,

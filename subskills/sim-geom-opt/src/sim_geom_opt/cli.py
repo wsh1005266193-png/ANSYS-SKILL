@@ -6,11 +6,12 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 
 from . import __version__
-from .geometry import suppress_native_stdout
+from .geometry import cleanup_stale_temp_files, suppress_native_stdout
 from .optimizer import assemble_files, inspect_file, optimize_file
 
 try:  # OCP 仅在子技能依赖环境可用；缺失时不影响纯参数/路径校验测试
@@ -37,6 +38,7 @@ def _same_file(a: Path, b: Path) -> bool:
 
 def _atomic_write_text(target: Path, text: str) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
+    cleanup_stale_temp_files(target.parent, exclude=(target,))
     fd, temp_name = tempfile.mkstemp(
         prefix=".simgeom_inspect_", suffix=".json.tmp", dir=str(target.parent)
     )
@@ -55,8 +57,15 @@ def _atomic_write_text(target: Path, text: str) -> None:
                 pass
 
 
+class _JsonArgumentParser(argparse.ArgumentParser):
+    """Make argparse errors flow through the JSON rejected contract."""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        raise ValueError(f"命令行参数错误: {message}")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _JsonArgumentParser(
         prog="sim-geom-opt",
         description="Load-aware CAD geometry pre-processing for ANSYS structural / thermal analyses. "
         "No mesh is generated and no solver is launched.",
@@ -69,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="列出模型实体/面 ID、面积、包围盒等，用于填写 protected_regions",
     )
     p_inspect.add_argument("model", help="输入 STEP/STP 路径")
-    p_inspect.add_argument("--output", default=None, help="可选：写入 JSON 文件；默认打印到 stdout")
+    p_inspect.add_argument("--output", default=None, help="可选：写入 .json 文件；默认打印到 stdout")
 
     p_opt = sub.add_parser(
         "optimize",
@@ -109,19 +118,29 @@ def _parse_part_args(items: list[str]) -> list[tuple[str, str]]:
         path = path.strip()
         if not label or not path:
             raise ValueError(f"--part 的 ID/PATH 不能为空: {item!r}")
+        if re.fullmatch(r"[\w.-]+", label) is None:
+            raise ValueError(
+                f"--part 的 ID 只允许字母/数字/下划线/点/连字符，收到: {label!r}"
+            )
+        if path.startswith("-"):
+            raise ValueError(f"--part 的 PATH 不能以 '-' 开头: {path!r}")
         parts.append((label, path))
     return parts
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
     try:
+        args = parser.parse_args(argv)
         if args.command == "inspect":
             target: Path | None = Path(args.output) if args.output else None
             if target is not None and _same_file(Path(args.model), target):
                 raise ValueError(
                     "inspect --output 不能与输入模型相同（会覆盖输入模型）；请选择其它输出路径"
+                )
+            if target is not None and target.suffix.lower() != ".json":
+                raise ValueError(
+                    f"inspect --output 必须为 .json 文件（避免覆盖 STEP 等模型数据），收到: {target}"
                 )
             with suppress_native_stdout():
                 payload = inspect_file(args.model)
@@ -152,10 +171,18 @@ def main(argv: list[str] | None = None) -> int:
                 result = assemble_files(parts, args.output)
             print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
             return 0
+        raise ValueError(f"未知命令: {args.command!r}")
     except (ValueError, OSError, _OCC_STANDARD_FAILURE) as exc:
         print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
         return 2
-    raise AssertionError(f"unhandled command: {args.command}")
+    except Exception as exc:  # noqa: BLE001 —— 保持 stdout 单 JSON 契约，不泄漏 traceback
+        print(
+            json.dumps(
+                {"status": "rejected", "error": f"{type(exc).__name__}: {exc}"},
+                ensure_ascii=False,
+            )
+        )
+        return 2
 
 
 if __name__ == "__main__":

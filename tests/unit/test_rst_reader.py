@@ -7,6 +7,7 @@ import math
 import os
 import stat
 from pathlib import Path
+from typing import Any, Callable
 
 import numpy as np
 import pytest
@@ -21,6 +22,7 @@ from cae_auto.post.rst_reader import (
     extract_equivalent_stress_extrema,
     extract_nodal_displacement_max,
     list_result_sets,
+    locate_top_peak_nodes,
     read_model_metadata,
     summarize_displacement,
     summarize_element_stress,
@@ -118,6 +120,28 @@ def test_displacement_magnitude_rejects_thermal_dofs_and_bad_inputs() -> None:
         displacement_magnitude(np.zeros((4, 1)), "UX")
 
 
+def test_dof_normalization_accepts_numpy_arrays_and_rejects_bad_arrays() -> None:
+    vectors = np.array([[3.0, 4.0, 0.0], [0.0, 0.0, 0.0]])
+    dofs = np.array(["ux", "UY", "UZ"])
+    out = displacement_magnitude(vectors, dofs)
+    np.testing.assert_allclose(out, [5.0, 0.0])
+    assert summarize_displacement(
+        np.array([10, 20], dtype=np.int32), vectors, np.array(["UX", "UY", "UZ"])
+    )["max_node_id"] == 10
+    assert rst_reader._normalize_dofs(np.array(["UX", "UY"])) == ["UX", "UY"]
+    with pytest.raises(TypeError, match="sequence"):
+        rst_reader._normalize_dofs(np.array(1.0))
+    with pytest.raises(TypeError, match="sequence"):
+        rst_reader._normalize_dofs(np.array("UX"))
+    with pytest.raises(ValueError, match="non-empty string"):
+        rst_reader._normalize_dofs(np.array([1, 2]))
+    with pytest.raises(ValueError, match="component_order"):
+        rst_reader._extended_component_order(np.array([1, 2, 3]))
+    assert rst_reader._extended_component_order(
+        np.array(list(STRESS_COMPONENT_LABELS))
+    ) == list(STRESS_COMPONENT_LABELS)
+
+
 # ---------------------------------------------------------------------------
 # Pure core: array summaries
 # ---------------------------------------------------------------------------
@@ -206,6 +230,7 @@ def test_summarize_element_stress_extrema_skips_nan_blocks() -> None:
     assert out["min_location"] == {"element_id": 11, "node_id": 102, "stress_node_index": 1}
     assert out["valid_samples"] == 3
     assert out["skipped_nonfinite_samples"] == 3
+    assert out["skipped_nonfinite_samples_estimated"] is False
     assert out["total_samples"] == 6
     assert out["elements_total"] == 3
     assert out["elements_with_valid_stress"] == 2
@@ -223,6 +248,7 @@ def test_summarize_element_stress_none_block_and_shell_extra_rows() -> None:
     assert out["min_location"] == {"element_id": 6, "node_id": 60, "stress_node_index": 0}
     assert out["valid_samples"] == 3
     assert out["skipped_nonfinite_samples"] == 3
+    assert out["skipped_nonfinite_samples_estimated"] is True
     assert out["elements_with_valid_stress"] == 1
 
 
@@ -284,6 +310,9 @@ def _fake_result_factory(
     disp_error: Exception | None = None,
     stress_error: Exception | None = None,
     init_error: Exception | None = None,
+    version: object = 25.2,
+    materials: object | None = None,
+    on_delete: Callable[[], None] | None = None,
 ):
     class FakeResult:
         def __init__(self, filename: str, read_mesh: bool = True, parse_vtk: bool = True, **kwargs: object) -> None:
@@ -291,7 +320,7 @@ def _fake_result_factory(
             if init_error is not None:
                 raise init_error
             self.nsets = nsets
-            self.version = 25.2
+            self.version = version
             self.time_values = np.arange(1, nsets + 1, dtype=np.float64)
             self._resultheader = {
                 "verstring": "25.2",
@@ -308,7 +337,15 @@ def _fake_result_factory(
             }
             self.available_results = _FakeAvailable(available)
             self._mesh = _FakeMesh() if read_mesh else None
-            self._materials = {1: {"EX": 7.0e10, "NUXY": 0.33, "DENS": 2700.0, "TABLE": np.array([1.0, 2.0])}}
+            self._materials = (
+                materials
+                if materials is not None
+                else {1: {"EX": 7.0e10, "NUXY": 0.33, "DENS": 2700.0, "TABLE": np.array([1.0, 2.0])}}
+            )
+
+        def __del__(self) -> None:
+            if on_delete is not None:
+                on_delete()
 
         @property
         def mesh(self) -> _FakeMesh:
@@ -606,6 +643,227 @@ def test_summarize_rst_full_and_excluded_fields(monkeypatch: pytest.MonkeyPatch,
     assert calls[-1] == {"filename": str(rst_file), "read_mesh": True, "parse_vtk": False}
     assert excluded["nodal_displacement"] is None
     assert excluded["equivalent_stress"] is None
+
+
+# ---------------------------------------------------------------------------
+# P2 robustness fixes
+# ---------------------------------------------------------------------------
+
+
+def test_json_safe_handles_zero_d_ndarray_and_metadata_materials(
+    monkeypatch: pytest.MonkeyPatch, rst_file: Path
+) -> None:
+    assert rst_reader._json_safe(np.array(1.5)) == 1.5
+    assert rst_reader._json_safe(np.array(float("nan"))) == "nan"
+    assert rst_reader._json_safe(np.array([[1.0, 2.0]])) == [[1.0, 2.0]]
+    calls: list[dict[str, object]] = []
+    materials = {1: {"EX": np.array(7.0e10), "TABLE": np.array([[1.0, 2.0]])}}
+    _install_fake(monkeypatch, calls, materials=materials)
+    out = read_model_metadata(rst_file)
+    assert out["materials"]["1"]["EX"] == 7.0e10
+    assert out["materials"]["1"]["TABLE"] == [[1.0, 2.0]]
+    json.dumps(out)
+
+
+@pytest.mark.parametrize("bad_version", ["not-a-number", None, float("nan")])
+def test_reader_version_parse_failure_is_wrapped_as_rst_read_error(
+    monkeypatch: pytest.MonkeyPatch, rst_file: Path, bad_version: object
+) -> None:
+    calls: list[dict[str, object]] = []
+    _install_fake(monkeypatch, calls, version=bad_version)
+    with pytest.raises(RstReadError, match="version"):
+        list_result_sets(rst_file)
+    _install_fake(monkeypatch, calls, version=bad_version)
+    with pytest.raises(RstReadError, match="version"):
+        read_model_metadata(rst_file)
+    _install_fake(monkeypatch, calls, version=bad_version)
+    with pytest.raises(RstReadError, match="version"):
+        extract_nodal_displacement_max(rst_file)
+
+
+def test_reader_reference_released_after_successful_calls(
+    monkeypatch: pytest.MonkeyPatch, rst_file: Path
+) -> None:
+    released: list[str] = []
+    calls: list[dict[str, object]] = []
+    _install_fake(monkeypatch, calls, on_delete=lambda: released.append("released"))
+    list_result_sets(rst_file)
+    assert released == ["released"]
+    released.clear()
+    _install_fake(monkeypatch, calls, on_delete=lambda: released.append("released"))
+    extract_equivalent_stress_extrema(rst_file, field="element")
+    assert released == ["released"]
+    released.clear()
+    _install_fake(monkeypatch, calls, on_delete=lambda: released.append("released"))
+    summarize_rst(rst_file, include_displacement=False, include_stress=False)
+    assert released == ["released"]
+
+
+def test_list_result_sets_isolates_single_set_dof_failure(
+    monkeypatch: pytest.MonkeyPatch, rst_file: Path
+) -> None:
+    calls: list[dict[str, object]] = []
+    base = _fake_result_factory(calls, nsets=2)
+
+    class PartialDofFailure(base):  # type: ignore[misc, valid-type]
+        def result_dof(self, set_index: int) -> list[str]:
+            if set_index == 1:
+                raise RuntimeError("corrupt set 1 DOF record")
+            return ["UX", "UY", "UZ"]
+
+    monkeypatch.setattr(rst_reader, "_import_result_class", lambda: PartialDofFailure)
+    out = list_result_sets(rst_file)
+    assert out["nsets"] == 2
+    assert out["result_sets"][0]["dofs"] == ["UX", "UY", "UZ"]
+    assert "error" not in out["result_sets"][0]
+    assert out["result_sets"][1]["dofs"] is None
+    assert "corrupt set 1 DOF record" in out["result_sets"][1]["error"]
+    assert out["result_sets"][1]["set_index"] == 1
+    json.dumps(out)
+
+
+def test_list_result_sets_header_table_error_still_fails(
+    monkeypatch: pytest.MonkeyPatch, rst_file: Path
+) -> None:
+    calls: list[dict[str, object]] = []
+    base = _fake_result_factory(calls)
+
+    class BadHeader(base):  # type: ignore[misc, valid-type]
+        def __init__(
+            self, filename: str, read_mesh: bool = True, parse_vtk: bool = True, **kwargs: object
+        ) -> None:
+            super().__init__(filename, read_mesh=read_mesh, parse_vtk=parse_vtk, **kwargs)
+            self._resultheader["ls_table"] = np.zeros((0, 0), dtype=np.int32)
+
+    monkeypatch.setattr(rst_reader, "_import_result_class", lambda: BadHeader)
+    with pytest.raises(rst_reader.RstFormatError, match="load-step table"):
+        list_result_sets(rst_file)
+
+
+def test_summarize_rst_read_mesh_false_skips_mesh_and_rejects_nodal_stress(
+    monkeypatch: pytest.MonkeyPatch, rst_file: Path
+) -> None:
+    calls: list[dict[str, object]] = []
+    _install_fake(monkeypatch, calls)
+    out = summarize_rst(
+        rst_file, include_displacement=False, include_stress=False, read_mesh=False
+    )
+    assert calls == [{"filename": str(rst_file), "read_mesh": False, "parse_vtk": False}]
+    assert out["metadata"]["mesh_included"] is False
+    assert "mesh" not in out["metadata"]
+    assert out["nodal_displacement"] is None
+    assert out["equivalent_stress"] is None
+    assert out["result_set"]["dofs"] == ["UX", "UY", "UZ"]
+
+    calls.clear()
+    with pytest.raises(ValueError, match="read_mesh=False"):
+        summarize_rst(rst_file, stress_field="nodal", read_mesh=False)
+    assert calls == []
+
+
+def test_locate_top_peak_element_ties_are_deterministic(
+    monkeypatch: pytest.MonkeyPatch, rst_file: Path
+) -> None:
+    calls: list[dict[str, object]] = []
+    base = _fake_result_factory(calls)
+
+    class TieResult(base):  # type: ignore[misc, valid-type]
+        def element_stress(self, set_index: int):
+            return (
+                np.array([100], dtype=np.int32),
+                [np.array([_stress(100.0, 0.0, 0.0) for _ in range(4)])],
+                [np.array([90, 10, 50, 20], dtype=np.int32)],
+            )
+
+    monkeypatch.setattr(rst_reader, "_import_result_class", lambda: TieResult)
+    out = locate_top_peak_nodes(rst_file, kind="element", top_n=2)
+    assert [peak["node_id"] for peak in out["peaks"]] == [10, 20]
+    assert [peak["value_si"] for peak in out["peaks"]] == pytest.approx([100.0, 100.0])
+    assert out["valid_samples"] == 4
+    assert out["skipped_nonfinite_samples_estimated"] is False
+
+
+def test_locate_top_peak_nodes_element_none_block_marks_estimated_skip(
+    monkeypatch: pytest.MonkeyPatch, rst_file: Path
+) -> None:
+    calls: list[dict[str, object]] = []
+    base = _fake_result_factory(calls)
+
+    class NoneBlockResult(base):  # type: ignore[misc, valid-type]
+        def element_stress(self, set_index: int):
+            return (
+                np.array([11, 22], dtype=np.int32),
+                [
+                    None,
+                    np.array([_stress(40.0, 0.0, 0.0), np.full(6, np.nan)]),
+                ],
+                [
+                    np.array([10, 20, 30], dtype=np.int32),
+                    np.array([20, 30], dtype=np.int32),
+                ],
+            )
+
+    monkeypatch.setattr(rst_reader, "_import_result_class", lambda: NoneBlockResult)
+    out = locate_top_peak_nodes(rst_file, kind="element", top_n=2)
+    assert out["skipped_nonfinite_samples_estimated"] is True
+    assert out["skipped_nonfinite_samples"] == 4  # 3 estimated + 1 NaN row
+    assert out["valid_samples"] == 1
+    assert out["total_samples"] == 5
+    assert out["peaks"][0]["node_id"] == 20
+    assert out["peaks"][0]["value_si"] == pytest.approx(40.0)
+
+
+def test_locate_top_peak_nodes_honors_component_order_and_raw_value(
+    monkeypatch: pytest.MonkeyPatch, rst_file: Path
+) -> None:
+    order = ("SXY", "SZ", "SY", "SXZ", "SX", "SYZ")
+    canonical_index = {label: i for i, label in enumerate(STRESS_COMPONENT_LABELS)}
+
+    def _permute(rows: np.ndarray) -> np.ndarray:
+        arr = np.asarray(rows, dtype=np.float64)
+        return arr[:, [canonical_index[label] for label in order]]
+
+    calls: list[dict[str, object]] = []
+    base = _fake_result_factory(calls)
+    nodal_rows = np.array(
+        [_stress(50.0, 0.0, 0.0), _stress(200.0, 0.0, 0.0), np.full(6, np.nan)]
+    )
+    element_block = np.array([_stress(10.0, 0.0, 0.0), _stress(120.0, 0.0, 0.0)])
+
+    class PermutedResult(base):  # type: ignore[misc, valid-type]
+        def nodal_stress(self, set_index: int):
+            return (np.array([10, 20, 30], dtype=np.int32), _permute(nodal_rows))
+
+        def element_stress(self, set_index: int):
+            return (
+                np.array([100, 200], dtype=np.int32),
+                [
+                    _permute(element_block),
+                    _permute(np.full((2, 6), np.nan)),
+                ],
+                [np.array([10, 20], dtype=np.int32), np.array([20, 30], dtype=np.int32)],
+            )
+
+    monkeypatch.setattr(rst_reader, "_import_result_class", lambda: PermutedResult)
+    nodal = locate_top_peak_nodes(rst_file, kind="nodal", top_n=2, component_order=order)
+    assert nodal["component_order"] == list(order)
+    assert nodal["max_value_si"] == pytest.approx(200.0)
+    assert nodal["max_node_id"] == 20
+    assert nodal["peaks"][0]["value_raw"] == pytest.approx(200.0)
+    assert nodal["peaks"][0]["value_units"] == nodal["value_units"]
+    assert nodal["peaks"][0]["values_unit"] == nodal["values_unit"]
+
+    element = locate_top_peak_nodes(
+        rst_file, kind="element", top_n=2, component_order=order
+    )
+    assert element["component_order"] == list(order)
+    assert element["max_value_si"] == pytest.approx(120.0)
+    assert element["max_element_id"] == 100
+    assert element["max_node_id"] == 20
+    assert element["peaks"][0]["value_raw"] == pytest.approx(120.0)
+
+    with pytest.raises(ValueError, match="unknown"):
+        locate_top_peak_nodes(rst_file, kind="nodal", component_order=["SX", "BAD"])
 
 
 # ---------------------------------------------------------------------------

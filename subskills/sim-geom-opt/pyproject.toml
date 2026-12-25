@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sim-geom-opt"
-version = "0.1.4"
+version = "0.1.5"
 description = "Load-aware CAD geometry optimization for ANSYS structural and thermal simulation pre-processing"
 requires-python = ">=3.12,<3.13"
 dependencies = [

@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import MappingProxyType
 from typing import Any
 
@@ -324,7 +324,10 @@ def _normalize_ref_path(value: Any, field: str = "path") -> str:
     if "\x00" in raw:
         raise ManifestValidationError(f"{field} 不能包含 NUL 字符")
     path = Path(raw)
-    if path.anchor and not path.is_absolute():
+    win_path = PureWindowsPath(raw)
+    if (path.anchor and not path.is_absolute()) or (
+        win_path.drive and not win_path.is_absolute()
+    ):
         raise ManifestValidationError(
             f"{field} 不允许盘符相对/根相对路径，必须是绝对路径或普通相对路径: {value!r}"
         )

@@ -93,3 +93,16 @@ def test_invalid_inputs_and_summary() -> None:
         "reason": "x",
         "result_status": "quality_failed",
     }
+
+
+def test_unused_gate_mode_parameter_removed_and_policy_stays_unwired() -> None:
+    import inspect
+
+    from cae_auto.meshing.common import retry
+
+    assert "gate_mode" not in inspect.signature(plan_retry).parameters
+    with pytest.raises(TypeError):
+        plan_retry(  # type: ignore[call-arg]
+            failure_kind="quality", attempt_index=0, auto_mode=True, gate_mode="strict"
+        )
+    assert "NOT wired" in (retry.__doc__ or "")

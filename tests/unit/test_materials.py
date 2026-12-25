@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
+import threading
+import time
 
 import pytest
 
@@ -263,3 +267,133 @@ def test_workflow_planner_accepts_library_grade_only_chain() -> None:
     )
     plan = plan_workflow(case)
     assert plan.route == "static_prestressed_modal_random_vibration"
+
+
+def _library_with_grade(
+    path: Path, grade: str, *, aliases: list[str] | None = None, e_pa: float = 70e9
+) -> Path:
+    alias_text = (
+        "    aliases: [" + ", ".join(json.dumps(a, ensure_ascii=False) for a in aliases) + "]\n"
+        if aliases
+        else ""
+    )
+    return _write(
+        path,
+        f"""schema_version: "1.0"
+materials:
+  - grade: {json.dumps(grade, ensure_ascii=False)}
+{alias_text}    properties:
+      youngs_modulus_Pa: {e_pa}
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+""",
+    )
+
+
+@pytest.mark.parametrize(
+    "grade, message",
+    [
+        ("A" * 65, "超过 64 字符"),
+        ("铝合金", "ASCII"),
+        ("BAD\x01GRADE", "控制字符"),
+    ],
+)
+def test_library_rejects_overlong_or_non_ascii_grade(
+    tmp_path: Path, grade: str, message: str
+) -> None:
+    path = _library_with_grade(tmp_path / "lib.yaml", grade)
+    with pytest.raises(MaterialLibraryError, match=message):
+        load_material_library(path)
+
+
+@pytest.mark.parametrize(
+    "alias, message",
+    [("A" * 65, "超过 64 字符"), ("别名", "ASCII")],
+)
+def test_library_rejects_bad_alias_labels(
+    tmp_path: Path, alias: str, message: str
+) -> None:
+    path = _library_with_grade(
+        tmp_path / "lib.yaml", "GOOD-GRADE", aliases=[alias]
+    )
+    with pytest.raises(MaterialLibraryError, match=message):
+        load_material_library(path)
+
+
+def test_default_library_cache_key_tracks_path_and_mtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib_a = _library_with_grade(tmp_path / "lib_a.yaml", "CUSTOM-A", e_pa=1e9)
+    lib_b = _library_with_grade(tmp_path / "lib_b.yaml", "CUSTOM-B", e_pa=2e9)
+    monkeypatch.setenv(ENV_LIBRARY_PATH, str(lib_a))
+    reset_material_library_cache()
+    try:
+        first = default_material_library()
+        assert first.source_path == lib_a.resolve()
+        assert first.get("CUSTOM-A") is not None
+
+        # 环境变量切换路径后无需手动 reset 也能失效缓存
+        monkeypatch.setenv(ENV_LIBRARY_PATH, str(lib_b))
+        second = default_material_library()
+        assert second is not first
+        assert second.source_path == lib_b.resolve()
+        assert second.get("CUSTOM-B") is not None
+
+        # 同一路径内容/mtime 变化后无需手动 reset
+        _library_with_grade(lib_b, "CUSTOM-B", e_pa=3e9)
+        stat = lib_b.stat()
+        os.utime(lib_b, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+        third = default_material_library()
+        assert third is not second
+        entry = third.get("CUSTOM-B")
+        assert entry is not None
+        assert entry.properties.youngs_modulus_Pa == pytest.approx(3e9)
+    finally:
+        monkeypatch.delenv(ENV_LIBRARY_PATH, raising=False)
+        reset_material_library_cache()
+
+
+def test_default_library_cache_loads_once_across_threads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _library_with_grade(tmp_path / "lib.yaml", "THREAD-GRADE")
+    monkeypatch.setenv(ENV_LIBRARY_PATH, str(path))
+    reset_material_library_cache()
+    import cae_auto.materials as materials
+
+    real_load = materials.load_material_library
+    calls = {"n": 0}
+    calls_lock = threading.Lock()
+
+    def slow_load(*args, **kwargs):
+        with calls_lock:
+            calls["n"] += 1
+        time.sleep(0.05)
+        return real_load(*args, **kwargs)
+
+    monkeypatch.setattr(materials, "load_material_library", slow_load)
+    barrier = threading.Barrier(4)
+    results: list[object] = []
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            barrier.wait(timeout=10)
+            results.append(default_material_library())
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+            assert not thread.is_alive()
+        assert errors == []
+        assert calls["n"] == 1
+        assert len(results) == 4
+        assert len({id(item) for item in results}) == 1
+    finally:
+        monkeypatch.delenv(ENV_LIBRARY_PATH, raising=False)
+        reset_material_library_cache()

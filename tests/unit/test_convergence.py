@@ -218,6 +218,8 @@ def test_derived_sizes_formula_unchanged_with_default_levels(
     )
     assert result["sizes_mm"] == pytest.approx([2.8, 2.0, 2.0 / 1.4])
     assert result["levels_requested"] == 3
+    assert result["sizes_source"] == "derived_from_factor"
+    assert result["factor_used"] is True
 
 
 @pytest.mark.parametrize(
@@ -279,6 +281,13 @@ def test_explicit_sizes_are_used_as_given(
     assert result["finest_pair"] == "L1-L2"
     assert result["converged"] is True
     assert result["levels_requested"] == 2
+    # P2-12: explicit sizes never derive from factor; report it as unused.
+    assert result["sizes_source"] == "explicit"
+    assert result["factor_used"] is False
+    assert result["factor"] == pytest.approx(DEFAULT_FACTOR)
+    report = Path(result["report_path"]).read_text(encoding="utf-8")
+    assert "factor 未参与尺寸推导" in report
+    assert "sizes_source: `explicit`" in report
 
 
 def test_five_decreasing_sizes_accepted_and_levels_requested(
@@ -486,6 +495,180 @@ def test_run_id_plus_level_suffix_length_limit(
     assert [call["run_id"] for call in calls] == [
         f"{'a' * 45}_L{level}" for level in (1, 2, 3)
     ]
+
+
+def test_relative_change_uses_symmetric_max_denominator_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # P2-5: legacy formula stays |b-a| / max(|a|, |b|, 1e-300).  For 100->105
+    # the value is 5/105 ~= 0.04762 (not 5/100 = 0.05); tolerance 0.048 passes.
+    case_path, _ = _write_case(tmp_path)
+    _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={1: {"max_equivalent_stress_Pa": 100.0}, 2: {"max_equivalent_stress_Pa": 105.0}},
+    )
+    result = run_mesh_convergence(
+        case_path,
+        run_id="convDenom",
+        run_root=tmp_path / "runs",
+        sizes=[2.0, 1.0],
+        tolerance=0.048,
+    )
+    assert result["finest_pair_max_relative_change"] == pytest.approx(5.0 / 105.0)
+    assert result["converged"] is True
+    report = Path(result["report_path"]).read_text(encoding="utf-8")
+    assert "max(|a|,|b|,1e-300)" in report or "max(|a|,|b|,1e-300)" in result["note"]
+
+
+def test_finest_pair_and_comparisons_sort_runs_explicitly() -> None:
+    from cae_auto import convergence as convergence_module
+
+    runs = [
+        {"level": 3, "size_mm": 1.0, "metrics": {"v": 102.5}},
+        {"level": 1, "size_mm": 2.8, "metrics": {"v": 100.0}},
+        {"level": 2, "size_mm": 2.0, "metrics": {"v": 102.0}},
+    ]
+    comparisons = convergence_module._build_comparisons(runs, ["v"])
+    assert [item["between"] for item in comparisons] == ["L1-L2", "L2-L3"]
+    pair, relative = convergence_module._finest_pair_summary(runs, comparisons)
+    assert pair == "L2-L3"
+    assert relative == pytest.approx(abs(102.5 - 102.0) / 102.5)
+
+    with pytest.raises(ValueError, match="严格递减"):
+        convergence_module._finest_pair_summary(
+            [
+                {"level": 1, "size_mm": 1.0, "metrics": {"v": 1.0}},
+                {"level": 2, "size_mm": 2.0, "metrics": {"v": 2.0}},
+            ],
+            [],
+        )
+
+
+def test_peak_distances_are_informational_and_skip_missing_coordinates() -> None:
+    from cae_auto import convergence as convergence_module
+
+    peaks = [
+        {"level": 1, "coord": [0.0, 0.0, 0.0]},
+        {"level": 2, "coord": None},
+        {"level": 3, "coord": [1.0, 0.0, 0.0]},
+    ]
+    convergence_module._attach_peak_distances(peaks)
+    assert all(item["informational"] is True for item in peaks)
+    assert all(item["gate_affected"] is False for item in peaks)
+    # Missing coordinate at L2 must break the chain rather than compare L3-L1.
+    assert peaks[2]["distance_to_previous"] is None
+    assert peaks[2]["distance_to_previous_level"] is None
+    assert "skipped_previous_level_coordinate_missing" in peaks[2]["distance_note"]
+    assert "distance_to_previous" not in peaks[1] or peaks[1]["distance_to_previous"] is None
+
+
+def test_multiple_rst_systems_fail_explicitly_and_fallback_to_metrics(
+    tmp_path: Path,
+) -> None:
+    from cae_auto import convergence as convergence_module
+
+    run_dir = tmp_path / "run_multi"
+    for system in ("SYS-1", "SYS-2"):
+        solver_dir = run_dir / "proj" / "proj_files" / "dp0" / system / "MECH"
+        solver_dir.mkdir(parents=True)
+        (solver_dir / "file.rst").write_bytes(b"rst")
+
+    rst_path, reason = convergence_module._find_level_static_rst(run_dir, None)
+    assert rst_path is None
+    assert reason == "ambiguous_multiple_rst_systems:SYS-1,SYS-2"
+
+    peak = convergence_module._peak_for_run(
+        {
+            "level": 1,
+            "run_dir": str(run_dir),
+            "status": "succeeded",
+            "metrics": {"max_equivalent_stress_Pa": 12.5},
+        },
+        level=1,
+        size_mm=2.0,
+    )
+    assert peak["source"] == "pipeline_metrics:max_equivalent_stress_Pa"
+    assert peak["value"] == pytest.approx(12.5)
+    assert "ambiguous_multiple_rst_systems" in peak["reason"]
+    assert "ambiguous_multiple_rst_systems" in peak["rst_selection"]
+
+
+def test_route_identity_and_marker_failure_are_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cae_auto import convergence as convergence_module
+
+    case_path, _ = _write_case(tmp_path)
+    _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={1: {"v": 100.0}, 2: {"v": 100.5}},
+    )
+
+    def broken_classify(case: Any) -> str:
+        raise RuntimeError("route boom")
+
+    monkeypatch.setattr(convergence_module.pipeline, "classify_case", broken_classify)
+    monkeypatch.setattr(
+        convergence_module,
+        "_write_level_fingerprint_marker",
+        lambda *args, **kwargs: "OSError: marker disk full",
+    )
+    result = run_mesh_convergence(
+        case_path, run_id="convWarn", run_root=tmp_path / "runs", sizes=[2.0, 1.0]
+    )
+    assert result["status"] == "succeeded"
+    assert result["route_identity"]["route"] is None
+    assert "route boom" in result["route_identity"]["route_error"]
+    assert any("route_identity_failed" in item for item in result["warnings"])
+    for run in result["runs"]:
+        assert "marker disk full" in run["fingerprint_marker_error"]
+    assert any("level_fingerprint_marker_write_failed" in item for item in result["warnings"])
+    report = Path(result["report_path"]).read_text(encoding="utf-8")
+    assert "route_identity_failed" in report
+    assert "level_fingerprint_marker_write_failed" in report
+
+
+def test_fingerprint_marker_returns_failure_reason_instead_of_swallowing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cae_auto import convergence as convergence_module
+
+    missing = tmp_path / "missing"
+    assert convergence_module._write_level_fingerprint_marker(
+        missing, fingerprint="f", run_id="r", level=1, size_mm=1.0, case_id="c"
+    ).startswith("level_run_dir_missing")
+
+    directory = tmp_path / "level"
+    directory.mkdir()
+
+    def broken_atomic_json(path: Any, payload: Any) -> None:
+        raise OSError("marker disk full")
+
+    monkeypatch.setattr(convergence_module, "atomic_write_json", broken_atomic_json)
+    reason = convergence_module._write_level_fingerprint_marker(
+        directory, fingerprint="f", run_id="r", level=1, size_mm=1.0, case_id="c"
+    )
+    assert reason is not None
+    assert "OSError" in reason and "marker disk full" in reason
+
+
+def test_atomic_write_text_cleans_tmp_on_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cae_auto import convergence as convergence_module
+
+    target = tmp_path / "report.md"
+    target.write_text("old\n", encoding="utf-8")
+
+    def broken_replace(src: Any, dst: Any) -> None:
+        raise OSError("replace boom")
+
+    monkeypatch.setattr(convergence_module.os, "replace", broken_replace)
+    with pytest.raises(OSError, match="replace boom"):
+        convergence_module._atomic_write_text(target, "new\n")
+    assert target.read_text(encoding="utf-8") == "old\n"
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert list(tmp_path.glob(".report.md.*.tmp")) == []
 
 
 def test_exception_mid_run_marks_failed_and_stops(

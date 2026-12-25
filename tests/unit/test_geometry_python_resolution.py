@@ -51,7 +51,7 @@ def test_probe_optimizer_python_success_and_command(
         captured["kwargs"] = kwargs
         return subprocess.CompletedProcess(command, 0, "/fake/venv/prefix\n", "")
 
-    monkeypatch.setattr(geo.subprocess, "run", fake_run)
+    monkeypatch.setattr(geo, "_run_subprocess", fake_run)
     prefix = geo.probe_optimizer_python(python_exe, timeout_s=12)
     assert prefix == "/fake/venv/prefix"
     command = captured["command"]
@@ -76,7 +76,7 @@ def test_probe_optimizer_python_reports_clear_import_failure(
             "ModuleNotFoundError: No module named 'OCP'",
         )
 
-    monkeypatch.setattr(geo.subprocess, "run", failing_run)
+    monkeypatch.setattr(geo, "_run_subprocess", failing_run)
     with pytest.raises(geo.GeometryOptimizationError) as info:
         geo.probe_optimizer_python(python_exe)
     message = str(info.value)
@@ -95,14 +95,14 @@ def test_probe_optimizer_python_reports_timeout_and_oserror(
     def timeout_run(command, **kwargs):
         raise subprocess.TimeoutExpired(command, kwargs["timeout"])
 
-    monkeypatch.setattr(geo.subprocess, "run", timeout_run)
+    monkeypatch.setattr(geo, "_run_subprocess", timeout_run)
     with pytest.raises(geo.GeometryOptimizationError, match="超时"):
         geo.probe_optimizer_python(python_exe, timeout_s=1)
 
     def oserror_run(command, **kwargs):
         raise FileNotFoundError("no such executable")
 
-    monkeypatch.setattr(geo.subprocess, "run", oserror_run)
+    monkeypatch.setattr(geo, "_run_subprocess", oserror_run)
     with pytest.raises(geo.GeometryOptimizationError, match="无法启动"):
         geo.probe_optimizer_python(python_exe)
 
@@ -133,7 +133,7 @@ def test_optimize_runs_probe_before_actual_optimizer(
             "",
         )
 
-    monkeypatch.setattr(geo.subprocess, "run", fake_run)
+    monkeypatch.setattr(geo, "_run_subprocess", fake_run)
     outcome = geo.optimize_geometry_file(model, output, mode="structural", timeout_s=30)
     assert outcome.output == str(output.resolve())
     assert len(commands) == 2

@@ -36,7 +36,6 @@ _EVIDENCE_NAMES = MESH_EVIDENCE_NAMES
 
 _ASSUMPTIONS = (
     "热模块-固体分支（thermal.solid）规则来自 config/mesh_defaults.yaml 的 thermal.solid 段；不引用结构模块任何规则、门槛或默认值。",
-    "脚本显式关闭 UseAdaptiveSizing 并在生成后回读核对为 False：v252 默认开启自适应尺寸时，实测全局 ElementSize 会被忽略；关闭后全局尺寸才真正参与控制。",
     "默认一次单元（element_order: linear）适合纯温度场/热流梯度；若同一网格用于后续热应力，请在 spec 中改为 quadratic 并按结构兼容性另行复核。",
     "v1 不自动识别热源、热界面或对流边界；请用 refinements 显式对热源 body/面、热界面、关键薄壁/高梯度区做 face/body sizing；薄壁沿导热主方向的层数由该局部尺寸与几何厚度共同决定，需在报告中对照确认。",
     "质量门槛是热专属放宽初值（见 thermal.solid.quality_gates），仍要求网格非空、ElementQuality/Skewness/AspectRatio/JacobianRatio 全部达标；指标为 v252 Mechanical 体积网格原生指标。",

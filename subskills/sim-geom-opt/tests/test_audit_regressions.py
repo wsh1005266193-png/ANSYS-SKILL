@@ -232,6 +232,7 @@ def test_healing_summary_counts_auxiliary_faces_and_area() -> None:
     ]
     summary = _healing_summary(infos, [0], [1])
     assert summary["face_count"] == 2
+    assert summary["face_ids"] == [1, 2]
     assert summary["total_area"] == pytest.approx(12.5)
     assert summary["healed_auxiliary_faces"] == 1
     assert summary["surface_types"] == ["cylinder", "plane"]
@@ -296,14 +297,13 @@ def test_optimize_bad_output_suffix_rejected_before_ocp(
     assert not out.exists()
 
 
-# --- G-06: 写后校验失败不污染目标文件 ---
+# --- G-06: 写后校验失败不污染目标文件；已有目标直接拒绝覆盖 ---
 
 
-def test_verification_failure_leaves_existing_target_untouched(
+def test_verification_failure_leaves_no_new_target(
     models: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    out = tmp_path / "keep_me.step"
-    out.write_bytes(b"previous-good-output")
+    out = tmp_path / "never_created.step"
 
     def broken_export(shape, path):
         Path(path).write_bytes(b"not a valid step")
@@ -312,5 +312,16 @@ def test_verification_failure_leaves_existing_target_untouched(
     monkeypatch.setattr(optimizer_module, "export_step", broken_export)
     with pytest.raises(GeometryError):
         optimize_file(models["chamfered"], out, mode="structural")
-    assert out.read_bytes() == b"previous-good-output"
+    assert not out.exists()
     assert not list(tmp_path.glob(".simgeom_verify_*"))
+
+
+def test_existing_target_is_rejected_and_left_untouched(
+    models: dict[str, Path], tmp_path: Path
+) -> None:
+    out = tmp_path / "keep_me.step"
+    out.write_bytes(b"previous-good-output")
+    with pytest.raises(ValueError, match="拒绝覆盖"):
+        optimize_file(models["chamfered"], out, mode="structural")
+    assert out.read_bytes() == b"previous-good-output"
+    assert not list(tmp_path.glob(".simgeom_*"))

@@ -85,8 +85,14 @@ def scale_sizes_for_level(
     *,
     level: str,
     refinement_factor: float,
-) -> tuple[float, list[float], dict[str, Any]]:
-    """Scale base sizes to a study level; records the factor actually applied."""
+) -> tuple[float, Mapping[str, float] | list[float], dict[str, Any]]:
+    """Scale base sizes to a study level; records the factor actually applied.
+
+    Mapping inputs keep their keys (returned mapping has the same insertion
+    order and keys); sequence inputs return a list in input order.  Callers
+    that need the refinement-to-size correspondence can therefore pass a
+    mapping without losing audit identity.
+    """
     factor = size_factor_for_level(level, refinement_factor)
     base = _finite_positive(base_global_size_mm, "base_global_size_mm")
     if isinstance(refinement_sizes_mm, (str, bytes)) or not isinstance(refinement_sizes_mm, Iterable):
@@ -94,16 +100,21 @@ def scale_sizes_for_level(
             "refinement_sizes_mm 必须是 mapping 或尺寸序列，实际 "
             f"{type(refinement_sizes_mm).__name__}"
         )
-    if isinstance(refinement_sizes_mm, Mapping):
-        raw_sizes = list(refinement_sizes_mm.values())
+    is_mapping = isinstance(refinement_sizes_mm, Mapping)
+    scaled_refinements: Mapping[str, float] | list[float]
+    if is_mapping:
+        scaled_map: dict[str, float] = {}
+        for key, value in refinement_sizes_mm.items():
+            size = _finite_positive(value, f"refinement_sizes_mm[{key!r}]")
+            scaled_map[key] = size * factor
+        scaled_refinements = scaled_map
     else:
-        raw_sizes = list(refinement_sizes_mm)
-    sizes = [
-        _finite_positive(value, f"refinement_sizes_mm[{index}]")
-        for index, value in enumerate(raw_sizes)
-    ]
+        sizes = [
+            _finite_positive(value, f"refinement_sizes_mm[{index}]")
+            for index, value in enumerate(refinement_sizes_mm)
+        ]
+        scaled_refinements = [s * factor for s in sizes]
     scaled_global = base * factor
-    scaled_refinements = [s * factor for s in sizes]
     audit = {
         "level": level,
         "refinement_factor": float(refinement_factor),

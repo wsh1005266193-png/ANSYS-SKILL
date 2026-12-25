@@ -1,8 +1,14 @@
 """Pure retry-decision policy for mesh generation/quality failures (P1-5).
 
-The runner integration is intentionally opt-in and staged; this module only
-decides the next single-variable action so tests can lock the policy without
-launching ANSYS. Hard/explicit user controls are never auto-modified.
+IMPORTANT (P2-1): this module is NOT wired into any runner yet.  Neither
+:func:`plan_retry` nor :func:`summarize_attempt` is called by the structural or
+thermal runners; the mesh commands perform a single attempt.  The functions
+only decide the next single-variable action so tests can lock the policy
+without launching ANSYS.  Hard/explicit user controls are never auto-modified.
+
+The former unused ``gate_mode`` parameter was removed: when retry orchestration
+is wired in, strict/balanced-specific policy should be designed together with
+the runner gate outcome rather than carried as a dead argument.
 """
 
 from __future__ import annotations
@@ -29,7 +35,6 @@ def plan_retry(
     mesh_optimization: bool = False,
     tried_actions: Sequence[str] = (),
     global_size_mm: float | None = None,
-    gate_mode: str = "strict",
 ) -> dict[str, Any] | None:
     """Return the next single-variable retry action, or None to stop.
 

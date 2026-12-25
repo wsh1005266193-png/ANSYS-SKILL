@@ -103,7 +103,12 @@ def load_inventory(spec: Any) -> Mapping[str, Any] | None:
     return json.loads(Path(spec.inventory_path).read_text(encoding="utf-8"))
 
 
-def _empty_controls(plan: Any) -> dict[str, Any]:
+def empty_controls(plan: Any) -> dict[str, Any]:
+    """Fail-closed control schema used when no Mechanical result is available.
+
+    Keys mirror :func:`backends.mechanical_mesh.applied_control_checks` so a
+    missing result produces the same audit shape as a real readback.
+    """
     return {
         "global_size_ok": False,
         "requested_global_size_mm": float(plan.global_size_mm),
@@ -125,10 +130,56 @@ def _empty_controls(plan: Any) -> dict[str, Any]:
         "growth_rate_ok": False,
         "requested_growth_rate": float(plan.growth_rate),
         "readback_growth_rate": None,
+        "mesh_optimization_ok": False,
+        "requested_mesh_optimization": bool(plan.mesh_optimization),
+        "readback_mesh_optimization": None,
+        "target_quality_ok": False,
+        "requested_target_quality": (
+            None if plan.target_quality is None else float(plan.target_quality)
+        ),
+        "readback_target_quality": None,
+        "methods_ok": False,
+        "method_details": [],
         "refinements_ok": False,
         "refinement_details": [],
         "all_ok": False,
     }
+
+
+# Backward-compatible internal alias.
+_empty_controls = empty_controls
+
+
+def build_assumptions(
+    meta: RunnerDomainMeta,
+    *,
+    adaptive_modes: Any,
+    mesh_optimization: bool,
+) -> list[str]:
+    """Domain assumptions plus statements generated from actual plan switches."""
+    modes = {bool(item) for item in adaptive_modes}
+    assumptions = list(meta.assumptions)
+    if modes == {True}:
+        assumptions.append(
+            "use_adaptive_sizing=true 仅显式 opt-in 实验开关：v252 默认开启自适应尺寸时可能忽略显式全局 ElementSize，"
+            "请结合回读/网格指标确认。"
+        )
+    elif modes == {False}:
+        assumptions.append(
+            "脚本显式关闭 UseAdaptiveSizing 并在生成后回读核对为 False："
+            "v252 默认开启自适应尺寸时，实测全局 ElementSize 会被忽略；关闭后全局尺寸才真正参与控制。"
+        )
+    elif modes:
+        assumptions.append(
+            "本组档位的 use_adaptive_sizing 设置不一致（"
+            + ", ".join("True" if item else "False" for item in sorted(modes))
+            + "）：各档按自身 spec 设置执行并分别回读核对。"
+        )
+    if mesh_optimization:
+        assumptions.append(
+            "mesh_optimization=true 仅显式 opt-in 实验开关：网格生成时间可能增加；DZ097 实验记录见 docs/MESHING.md。"
+        )
+    return assumptions
 
 
 def run_mesh_core(
@@ -265,11 +316,11 @@ def run_mesh_core(
     else:
         status = "succeeded"
 
-    assumptions = list(meta.assumptions)
-    if plan.use_adaptive_sizing:
-        assumptions.append("use_adaptive_sizing=true 仅显式 opt-in 实验开关：v252 可能忽略显式全局 ElementSize，请结合回读/网格指标确认。")
-    if plan.mesh_optimization:
-        assumptions.append("mesh_optimization=true 仅显式 opt-in 实验开关：网格生成时间可能增加；DZ097 实验记录见 docs/MESHING.md。")
+    assumptions = build_assumptions(
+        meta,
+        adaptive_modes=(plan.use_adaptive_sizing,),
+        mesh_optimization=plan.mesh_optimization,
+    )
     if not budget["within_budget"] and nodes is not None:
         assumptions.append(
             f"节点数 {nodes} 超过预设预算 {plan.node_budget}；请在使用该网格求解前评估内存/时间或加密策略。"
@@ -499,6 +550,11 @@ def run_study_core(
     else:
         medium_plan = build_plan(spec, level="medium", defaults=defaults, inventory=inventory).mechanical
     case_mesh_block = case_mesh_dict_from_plan(medium_plan, quality_gates=spec.quality_gates)
+    assumptions = build_assumptions(
+        meta,
+        adaptive_modes=[bool(plan.use_adaptive_sizing) for _, plan in plans],
+        mesh_optimization=any(bool(plan.mesh_optimization) for _, plan in plans),
+    )
     return run_study(
         spec=spec,
         plans=plans,
@@ -510,7 +566,7 @@ def run_study_core(
         domain=meta.domain,
         stage_name=meta.study_stage_name,
         title=meta.study_title,
-        assumptions=meta.assumptions,
+        assumptions=assumptions,
         case_mesh_block=case_mesh_block,
     )
 
@@ -519,6 +575,8 @@ __all__ = [
     "MESH_EVIDENCE_NAMES",
     "MeshRunBackend",
     "RunnerDomainMeta",
+    "build_assumptions",
+    "empty_controls",
     "load_inventory",
     "run_mesh_core",
     "run_study_core",

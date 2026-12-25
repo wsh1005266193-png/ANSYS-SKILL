@@ -4,6 +4,12 @@ The legacy formula in :mod:`cae_auto.meshing.common.sizing` stays the default.
 These helpers implement the multi-source v2 candidate from the meshing
 research: per-body thickness (with a thin-body gate for ``2V/A``), node-budget
 back-calculation and per-level curvature angles. No I/O and no domain imports.
+
+Experimental/not wired yet (P2-4): ``curvature_chord_mm``, ``sagitta_mm``,
+``normal_angle_deg_for_sagitta``, ``curvature_angle_for_level`` and
+``estimate_nodes`` are primitive helpers currently exercised by tests only;
+the planner never passes ``h_physics`` and uses fixed ``curvature_angle_deg``.
+They stay available for future opt-in wiring without changing default output.
 """
 
 from __future__ import annotations

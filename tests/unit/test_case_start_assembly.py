@@ -737,3 +737,146 @@ def test_assembly_provenance_rejects_invalid_selection_and_missing_confirmer(
     )
     with pytest.raises(AssemblyInputError):
         load_assembly_file(tree["assembly"])
+
+
+def test_start_case_assembly_records_summary_and_rebased_self_contained_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = _make_assembly_tree(tmp_path)
+    _install_fake_geometry(monkeypatch, tree)
+    source_manifest_sha = _sha_file(tree["assembly"])
+    source_decisions_sha = _sha_file(tree["decisions"])
+    result = start_case_assembly(
+        tree["assembly"],
+        decisions_path=tree["decisions"],
+        study_id="rebased_asm",
+        study_root=tree["study_root"],
+    )
+    study_dir = Path(result["study_dir"])
+    geometry = study_dir / "01_geometry"
+    study = load_study(study_dir)
+    summary_path = geometry / "optimization_summary.json"
+    assert study["model"]["assembly"]["optimization_summary"] == {
+        "path": "01_geometry/optimization_summary.json",
+        "sha256": _sha_file(summary_path),
+    }
+    manifest = json.loads((geometry / "assembly_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["manifests"]["assembly"] == {
+        "path": "01_geometry/assembly.yaml",
+        "sha256": _sha_file(geometry / "assembly.yaml"),
+        "source_path": str(tree["assembly"].resolve()),
+        "source_sha256": source_manifest_sha,
+        "rebased": True,
+    }
+    assert manifest["manifests"]["decisions"] == {
+        "path": "01_geometry/gate1_decisions.yaml",
+        "sha256": _sha_file(geometry / "gate1_decisions.yaml"),
+        "source_path": str(tree["decisions"].resolve()),
+        "source_sha256": source_decisions_sha,
+        "rebased": True,
+    }
+
+    # 原始 input 目录移走后，study 内的副本仍可独立重新加载。
+    input_dir = tree["root"] / "input"
+    moved = tree["root"] / "input_moved_away"
+    input_dir.rename(moved)
+    try:
+        staged = load_assembly_file(geometry / "assembly.yaml")
+        staged_decisions = load_decisions_file(
+            geometry / "gate1_decisions.yaml", staged
+        )
+    finally:
+        moved.rename(input_dir)
+    assert [part.id for part in staged.parts] == ["cavity", "cover"]
+    for part in staged.parts:
+        assert part.file.is_relative_to(geometry)  # type: ignore[attr-defined]
+        assert part.file.is_file()
+    cover = next(item for item in staged_decisions.parts if item.part_id == "cover")
+    assert cover.config_path == geometry / "geom" / "cover.yaml"
+    assert cover.config_path.is_file()
+
+
+def test_start_case_assembly_existing_study_rejected_before_inspect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = _make_assembly_tree(tmp_path)
+    inspect_calls: list[Path] = []
+    _install_fake_geometry(monkeypatch, tree, inspect_calls=inspect_calls)
+    study_root = tree["study_root"]
+    existing = study_root / "already_exists"
+    existing.mkdir(parents=True)
+    (existing / "keep.txt").write_text("keep", encoding="utf-8")
+
+    with pytest.raises(FileExistsError, match="已存在"):
+        start_case_assembly(
+            tree["assembly"],
+            decisions_path=tree["decisions"],
+            study_id="already_exists",
+            study_root=study_root,
+        )
+    assert inspect_calls == []
+    assert sorted(path.name for path in existing.iterdir()) == ["keep.txt"]
+
+
+def test_assembly_provenance_requires_complete_solid_coverage(
+    tmp_path: Path,
+) -> None:
+    tree = _make_assembly_tree(tmp_path)
+    raw = yaml.safe_load(tree["assembly"].read_text(encoding="utf-8"))
+    raw["parts"][1]["provenance"] = {
+        "source_solid_count": 3,
+        "kept_solids": [0],
+        "dropped_solids": [{"index": 1, "reason": "only one dropped"}],
+        "confirmed_by": "tester",
+    }
+    tree["assembly"].write_text(
+        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    with pytest.raises(AssemblyInputError, match="未说明实体数=1"):
+        load_assembly_file(tree["assembly"])
+
+
+@pytest.mark.parametrize(
+    "raw_path, message",
+    [
+        ("{absolute}", "禁止绝对路径"),
+        ("~/cavity.stp", "不允许使用 ~"),
+        ("../input/cavity.stp", "禁止包含 '\\.\\.'"),
+        ("sub/../../cavity.stp", "禁止包含 '\\.\\.'"),
+    ],
+)
+def test_assembly_manifest_rejects_escaping_part_paths(
+    tmp_path: Path, raw_path: str, message: str
+) -> None:
+    tree = _make_assembly_tree(tmp_path)
+    raw = yaml.safe_load(tree["assembly"].read_text(encoding="utf-8"))
+    raw["parts"][0]["file"] = raw_path.format(absolute=tree["cavity"].resolve())
+    tree["assembly"].write_text(
+        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    with pytest.raises(AssemblyInputError, match=message):
+        load_assembly_file(tree["assembly"])
+
+
+@pytest.mark.parametrize(
+    "raw_path, message",
+    [
+        ("{absolute}", "禁止绝对路径"),
+        ("~/cover.yaml", "不允许使用 ~"),
+        ("../input/geom/cover.yaml", "禁止包含 '\\.\\.'"),
+    ],
+)
+def test_decisions_reject_escaping_config_paths(
+    tmp_path: Path, raw_path: str, message: str
+) -> None:
+    tree = _make_assembly_tree(tmp_path)
+    assembly = load_assembly_file(tree["assembly"])
+    raw = yaml.safe_load(tree["decisions"].read_text(encoding="utf-8"))
+    raw["decisions"]["cover"]["config"] = raw_path.format(
+        absolute=tree["cover_cfg"].resolve()
+    )
+    tree["decisions"].write_text(
+        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    with pytest.raises(AssemblyInputError, match=message):
+        load_decisions_file(tree["decisions"], assembly)

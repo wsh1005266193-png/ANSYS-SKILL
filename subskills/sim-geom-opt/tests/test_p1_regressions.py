@@ -472,6 +472,8 @@ def test_partial_on_reanalysis_error_preserves_output_and_diagnostics(
     assert any("boom reanalysis" in reason for reason in payload["partial_reasons"])
     assert payload["diagnostics"]["partial"] is True
     assert payload["diagnostics"]["solids"]["1"]["analysis_error"]
+    assert payload["diagnostics"]["solids"]["1"]["iteration_limit"] is None
+    assert not any("迭代上限" in warning for warning in payload["warnings"])
     assert any("boom reanalysis" in str(item.get("reason")) for item in payload["skipped_features"])
     assert any("partial" in warning for warning in payload["warnings"])
     assert out.is_file()

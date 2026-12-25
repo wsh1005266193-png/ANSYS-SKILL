@@ -13,8 +13,8 @@ import json
 import math
 import os
 from pathlib import Path
+import signal
 import subprocess
-import sys
 from typing import Any, Sequence
 import uuid
 
@@ -82,6 +82,10 @@ OPTIMIZER_MODES: tuple[str, ...] = (
     "icepak",
 )
 
+# Bound stdout parsing so a runaway subskill cannot make the parent buffer and
+# parse an unbounded JSON/log payload.
+_MAX_SUBSKILL_STDOUT_BYTES = 4 * 1024 * 1024
+
 
 class GeometryOptimizationError(RuntimeError):
     """The optional geometry optimizer could not be resolved, launched, or completed."""
@@ -113,6 +117,144 @@ class GeometryOptimizationOutcome:
             "partial_reasons": list(self.partial_reasons),
             "summary": self.summary,
         }
+
+
+def _normalized_path_text(path: str | Path) -> str:
+    return os.path.normcase(os.path.abspath(os.path.normpath(str(path))))
+
+
+def _terminate_process_tree(process: Any) -> None:
+    """Best-effort kill of the subprocess and any grandchildren it spawned."""
+    pid = getattr(process, "pid", None)
+    if isinstance(pid, int) and pid > 0:
+        if os.name == "nt":
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+        else:
+            try:
+                kill_signal = getattr(signal, "SIGKILL", signal.SIGTERM)
+                os.killpg(os.getpgid(pid), kill_signal)
+            except (OSError, ProcessLookupError):
+                pass
+    try:
+        process.kill()
+    except (OSError, AttributeError):
+        pass
+    try:
+        process.wait(timeout=5)
+    except (OSError, subprocess.SubprocessError, AttributeError):
+        pass
+
+
+def _run_subprocess(
+    command: Sequence[str],
+    *,
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+    capture_output: bool = True,
+    text: bool = True,
+    encoding: str = "utf-8",
+    errors: str = "replace",
+    timeout: float,
+    check: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    """Run a subskill command in its own process group/session.
+
+    ``subprocess.run(timeout=...)`` only terminates the direct child; a subskill
+    that spawns workers can leave grandchildren holding output files.  This
+    helper starts a new session/process group and kills the whole tree on
+    timeout.  The extra keyword arguments mirror ``subprocess.run`` so callers
+    and test doubles keep the same contract.
+    """
+    del capture_output, text, encoding, errors, check
+    popen_kwargs: dict[str, Any] = {
+        "cwd": cwd,
+        "env": env,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        if creationflags:
+            popen_kwargs["creationflags"] = creationflags
+    else:
+        popen_kwargs["start_new_session"] = True
+    process = subprocess.Popen(list(command), **popen_kwargs)
+    try:
+        stdout, stderr = process.communicate(timeout=float(timeout))
+    except subprocess.TimeoutExpired as exc:
+        _terminate_process_tree(process)
+        try:
+            stdout, stderr = process.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            stdout, stderr = "", ""
+        raise subprocess.TimeoutExpired(
+            command, timeout, output=stdout, stderr=stderr
+        ) from exc
+    returncode = process.returncode
+    if returncode is None:  # pragma: no cover - communicate always sets it
+        returncode = process.wait()
+    return subprocess.CompletedProcess(list(command), returncode, stdout, stderr)
+
+
+def _extract_last_json_object(text: str) -> dict[str, Any] | None:
+    """Return the last decodable JSON object embedded in mixed stdout/log text."""
+    decoder = json.JSONDecoder()
+    index = 0
+    last: dict[str, Any] | None = None
+    while True:
+        index = text.find("{", index)
+        if index < 0:
+            return last
+        try:
+            value, end = decoder.raw_decode(text, index)
+        except json.JSONDecodeError:
+            index += 1
+            continue
+        if isinstance(value, dict):
+            last = value
+        index = max(end, index + 1)
+
+
+def _parse_subskill_json(stdout: str, *, label: str = "") -> dict[str, Any]:
+    """Parse subskill JSON output, allowing log lines around the final object."""
+    prefix = f"SIM-GEOM-OPT {label}" if label else "SIM-GEOM-OPT"
+    if not isinstance(stdout, str):
+        raise GeometryOptimizationError(f"{prefix} 输出必须为字符串")
+    if len(stdout.encode("utf-8", errors="replace")) > _MAX_SUBSKILL_STDOUT_BYTES:
+        raise GeometryOptimizationError(
+            f"{prefix} 输出过大（超过 {_MAX_SUBSKILL_STDOUT_BYTES} 字节），拒绝解析"
+        )
+    text = stdout.strip()
+    if not text:
+        raise GeometryOptimizationError(f"{prefix} 输出为空，缺少 JSON")
+    payload: Any
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        last_object = _extract_last_json_object(text)
+        if last_object is None:
+            tail = text[-800:]
+            raise GeometryOptimizationError(
+                f"{prefix} 输出不是有效 JSON: {tail}"
+            ) from exc
+        payload = last_object
+    if not isinstance(payload, dict):
+        raise GeometryOptimizationError(
+            f"{prefix} 输出顶层必须为 JSON 对象，实际为 {type(payload).__name__}"
+        )
+    return payload
 
 
 def resolve_optimizer_root() -> Path:
@@ -164,13 +306,18 @@ def resolve_optimizer_python(optimizer_root: Path) -> Path:
 
 
 def probe_optimizer_python(
-    python_executable: str | Path, *, timeout_s: float = 60.0
+    python_executable: str | Path,
+    *,
+    optimizer_root: Path | None = None,
+    timeout_s: float = 60.0,
 ) -> str:
     """Light import self-check (yaml + OCP) before launching the subskill.
 
     Returns ``sys.prefix`` reported by the interpreter; raises a clear
     GeometryOptimizationError with the interpreter path and stderr/stdout on
-    failure.
+    failure.  When ``optimizer_root`` is supplied, also verifies the reported
+    prefix matches ``optimizer_root/.venv`` so a system/parent interpreter
+    cannot masquerade as the isolated one.
     """
     python_path = Path(python_executable)
     command = [
@@ -179,8 +326,9 @@ def probe_optimizer_python(
         "import sys, yaml, OCP; print(sys.prefix)",
     ]
     try:
-        completed = subprocess.run(
+        completed = _run_subprocess(
             command,
+            cwd=str(optimizer_root) if optimizer_root is not None else None,
             env=_isolated_subprocess_env(None),
             capture_output=True,
             text=True,
@@ -207,7 +355,17 @@ def probe_optimizer_python(
             f"SIM-GEOM-OPT 隔离 Python 自检失败（{python_path}，缺少 PyYAML/OCP 或环境不可用）"
             f": rc={completed.returncode}: {detail[-1000:]}"
         )
-    return completed.stdout.strip()
+    raw_output = completed.stdout.strip()
+    prefix = raw_output.splitlines()[-1].strip() if raw_output else ""
+    if optimizer_root is not None:
+        expected = Path(optimizer_root) / ".venv"
+        if not prefix or _normalized_path_text(prefix) != _normalized_path_text(expected):
+            raise GeometryOptimizationError(
+                "SIM-GEOM-OPT 隔离 Python 自检返回的 sys.prefix 与隔离 venv 不一致: "
+                f"python={python_executable}, sys.prefix={prefix!r}, "
+                f"expected={str(expected)!r}"
+            )
+    return prefix
 
 
 def build_optimize_command(
@@ -311,7 +469,9 @@ def optimize_geometry_file(
 
     optimizer_root = resolve_optimizer_root()
     python_executable = resolve_optimizer_python(optimizer_root)
-    probe_optimizer_python(python_executable, timeout_s=min(60, timeout_s))
+    probe_optimizer_python(
+        python_executable, optimizer_root=optimizer_root, timeout_s=min(60, timeout_s)
+    )
     # 子技能先写到同目录临时输出；全部校验通过后再原子替换到 target，
     # 失败/超时/校验不通过时只清理本次临时文件，绝不触碰已有 target。
     partial_target = _partial_output_path(target)
@@ -325,7 +485,7 @@ def optimize_geometry_file(
     env = _subprocess_env(optimizer_root)
     try:
         try:
-            completed = subprocess.run(
+            completed = _run_subprocess(
                 command,
                 cwd=str(optimizer_root),
                 env=env,
@@ -350,12 +510,8 @@ def optimize_geometry_file(
             raise GeometryOptimizationError(
                 f"SIM-GEOM-OPT 拒绝或失败（rc={completed.returncode}）: {detail[-1600:]}"
             )
-        try:
-            summary = json.loads(completed.stdout)
-        except json.JSONDecodeError as exc:
-            tail = completed.stdout.strip()[-800:] or completed.stderr.strip()[-800:]
-            raise GeometryOptimizationError(f"SIM-GEOM-OPT 输出不是有效 JSON: {tail}") from exc
-        if not isinstance(summary, dict) or summary.get("status") not in ("succeeded", "partial"):
+        summary = _parse_subskill_json(completed.stdout, label="")
+        if summary.get("status") not in ("succeeded", "partial"):
             raise GeometryOptimizationError(f"SIM-GEOM-OPT 未报告成功: {str(summary)[:800]}")
         outcome_status = str(summary.get("status"))
         if completed.returncode == 3 and outcome_status != "partial":
@@ -459,7 +615,7 @@ def _run_sub_skill_json(
     label: str,
 ) -> dict[str, Any]:
     try:
-        completed = subprocess.run(
+        completed = _run_subprocess(
             command,
             cwd=str(optimizer_root),
             env=_subprocess_env(optimizer_root),
@@ -487,18 +643,7 @@ def _run_sub_skill_json(
         raise GeometryOptimizationError(
             f"SIM-GEOM-OPT {label} 拒绝或失败（rc={completed.returncode}）: {detail[-1600:]}"
         )
-    try:
-        payload = json.loads(completed.stdout)
-    except json.JSONDecodeError as exc:
-        tail = completed.stdout.strip()[-800:] or completed.stderr.strip()[-800:]
-        raise GeometryOptimizationError(
-            f"SIM-GEOM-OPT {label} 输出不是有效 JSON: {tail}"
-        ) from exc
-    if not isinstance(payload, dict):
-        raise GeometryOptimizationError(
-            f"SIM-GEOM-OPT {label} 输出顶层必须为 JSON 对象，实际为 {type(payload).__name__}"
-        )
-    return payload
+    return _parse_subskill_json(completed.stdout, label=label)
 
 
 def build_inspect_command(
@@ -526,7 +671,9 @@ def inspect_geometry_file(
         raise GeometryOptimizationError(f"timeout_s 必须为正整数，收到 {timeout_s!r}")
     optimizer_root = resolve_optimizer_root()
     python_executable = resolve_optimizer_python(optimizer_root)
-    probe_optimizer_python(python_executable, timeout_s=min(60, timeout_s))
+    probe_optimizer_python(
+        python_executable, optimizer_root=optimizer_root, timeout_s=min(60, timeout_s)
+    )
     payload = _run_sub_skill_json(
         build_inspect_command(python_executable, source),
         optimizer_root=optimizer_root,
@@ -591,7 +738,7 @@ def _validate_assembly_payload(
     if target.stat().st_size <= 0:
         raise GeometryOptimizationError(f"SIM-GEOM-OPT assemble 输出为空文件: {target}")
     solid_count = payload.get("solid_count")
-    if solid_count != len(labels):
+    if isinstance(solid_count, bool) or solid_count != len(labels):
         raise GeometryOptimizationError(
             f"SIM-GEOM-OPT assemble solid_count={solid_count!r} 与子零件数 {len(labels)} 不一致"
         )
@@ -600,18 +747,54 @@ def _validate_assembly_payload(
         raise GeometryOptimizationError(
             f"SIM-GEOM-OPT assemble parts 数量与子零件数 {len(labels)} 不一致"
         )
-    validated_parts: list[dict[str, Any]] = []
-    for expected_index, (label, raw_part) in enumerate(zip(labels, raw_parts)):
+    requested_ids = list(labels)
+    by_id: dict[str, dict[str, Any]] = {}
+    for raw_index, raw_part in enumerate(raw_parts):
         if not isinstance(raw_part, dict):
-            raise GeometryOptimizationError(f"assemble parts[{expected_index}] 必须是对象")
-        if raw_part.get("id") != label:
             raise GeometryOptimizationError(
-                f"assemble parts[{expected_index}].id={raw_part.get('id')!r} 与声明顺序 {label!r} 不一致"
+                f"assemble parts[{raw_index}] 必须是对象"
             )
-        if raw_part.get("solid_index") != expected_index:
+        raw_id = raw_part.get("id")
+        if not isinstance(raw_id, str) or not raw_id:
             raise GeometryOptimizationError(
-                f"assemble parts[{expected_index}].solid_index={raw_part.get('solid_index')!r} 非法"
+                f"assemble parts[{raw_index}].id 必须为非空字符串: {raw_id!r}"
             )
+        if raw_id in by_id:
+            raise GeometryOptimizationError(
+                f"assemble parts 中 id={raw_id!r} 重复；子零件 id 必须唯一"
+            )
+        if raw_id not in requested_ids:
+            raise GeometryOptimizationError(
+                f"assemble parts[{raw_index}].id={raw_id!r} 不在请求子零件 "
+                f"{requested_ids!r} 中"
+            )
+        by_id[raw_id] = raw_part
+    missing_ids = [label for label in requested_ids if label not in by_id]
+    if missing_ids:
+        raise GeometryOptimizationError(
+            f"assemble parts 缺少子零件 id: {missing_ids!r}（按 id 映射，不依赖声明顺序）"
+        )
+    validated_parts: list[dict[str, Any]] = []
+    seen_solid_indices: list[int] = []
+    for label in requested_ids:
+        raw_part = by_id[label]
+        solid_index = raw_part.get("solid_index")
+        if (
+            isinstance(solid_index, bool)
+            or not isinstance(solid_index, int)
+            or solid_index < 0
+            or solid_index >= len(labels)
+        ):
+            raise GeometryOptimizationError(
+                f"assemble part {label!r}.solid_index={solid_index!r} 非法；"
+                f"必须为 [0, {len(labels)}) 内的唯一整数"
+            )
+        if solid_index in seen_solid_indices:
+            raise GeometryOptimizationError(
+                f"assemble parts 中 solid_index={solid_index} 重复；"
+                "每个子零件必须映射到唯一实体"
+            )
+        seen_solid_indices.append(solid_index)
         volume = raw_part.get("volume_raw")
         if (
             isinstance(volume, bool)
@@ -620,24 +803,24 @@ def _validate_assembly_payload(
             or float(volume) <= 0.0
         ):
             raise GeometryOptimizationError(
-                f"assemble parts[{expected_index}].volume_raw 非法: {volume!r}"
+                f"assemble part {label!r} 的 volume_raw 非法: {volume!r}"
             )
         for field in ("face_count", "vertex_count"):
             value = raw_part.get(field)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise GeometryOptimizationError(
-                    f"assemble parts[{expected_index}].{field} 非法: {value!r}"
+                    f"assemble part {label!r} 的 {field} 非法: {value!r}"
                 )
         bbox = raw_part.get("bbox_raw")
         if not isinstance(bbox, dict) or not isinstance(bbox.get("min"), list) or not isinstance(
             bbox.get("max"), list
         ):
             raise GeometryOptimizationError(
-                f"assemble parts[{expected_index}].bbox_raw 非法: {bbox!r}"
+                f"assemble part {label!r} 的 bbox_raw 非法: {bbox!r}"
             )
         if len(bbox["min"]) != 3 or len(bbox["max"]) != 3:
             raise GeometryOptimizationError(
-                f"assemble parts[{expected_index}].bbox_raw 必须为 3 维: {bbox!r}"
+                f"assemble part {label!r} 的 bbox_raw 必须为 3 维: {bbox!r}"
             )
         validated_parts.append(dict(raw_part))
     return {
@@ -671,7 +854,9 @@ def assemble_geometry_parts(
         raise GeometryOptimizationError(f"timeout_s 必须为正整数，收到 {timeout_s!r}")
     optimizer_root = resolve_optimizer_root()
     python_executable = resolve_optimizer_python(optimizer_root)
-    probe_optimizer_python(python_executable, timeout_s=min(60, timeout_s))
+    probe_optimizer_python(
+        python_executable, optimizer_root=optimizer_root, timeout_s=min(60, timeout_s)
+    )
     resolved_parts = [(str(label), str(Path(path).resolve())) for label, path in parts]
     partial_target = _partial_output_path(target)
     command = build_assemble_command(python_executable, resolved_parts, partial_target)

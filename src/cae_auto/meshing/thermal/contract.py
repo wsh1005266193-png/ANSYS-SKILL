@@ -100,12 +100,6 @@ def _parse_refinements(raw: Any) -> tuple[RefinementPlan, ...]:
     return parse_refinements(raw, plan_factory=RefinementPlan)
 
 
-def _load_thermal_solid(path: str | Path, *, defaults: Mapping[str, Any] | None = None) -> ThermalSolidMeshSpec:
-    source = Path(path).expanduser().resolve()
-    raw = load_yaml_mapping(source, label=_LABEL)
-    return _parse_thermal_solid(raw, source, defaults=defaults)
-
-
 def _parse_thermal_solid(
     raw: Mapping[str, Any], source: Path, *, defaults: Mapping[str, Any] | None = None
 ) -> ThermalSolidMeshSpec:

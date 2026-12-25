@@ -74,19 +74,6 @@ class FaceInfo:
     def surface_type(self) -> str:
         return self.geom.surface_type
 
-    def shape_summary(self) -> dict[str, object]:
-        return {
-            "id": self.index,
-            "kind": self.kind,
-            "detail": self.detail,
-            "surface": self.geom.surface_type,
-            "area": round(self.geom.area, 6),
-            "center": [round(v, 6) for v in self.geom.center],
-            "bbox": self.geom.bbox.to_dict(),
-            "radius": None if self.geom.radius is None else round(self.geom.radius, 6),
-            "protected": self.protected,
-        }
-
 
 def _surface_type_name(adaptor: BRepAdaptor_Surface) -> str:
     raw = str(adaptor.GetType()).split(".")[-1]
@@ -496,8 +483,8 @@ def _max_angular_gap(samples: Sequence[float]) -> float:
 
 
 # 圆柱面角采样步长约 0.04 rad（见 _cylinder_infos 的 sample_count）。整圈判定只应
-# 容忍 2~3 倍采样误差，而不是任意大缺口（0.22 rad ≈ 12.6° 会漏掉小缺口开口）。
-_FULL_CIRCLE_MAX_GAP_RAD = 0.12
+# 容忍采样误差（约 1.5 倍采样步长），最大间隙 > 0.06 rad（约 3.4°）即视为开口弧。
+_FULL_CIRCLE_MAX_GAP_RAD = 0.06
 # 非整圈局部圆弧要按"圆角"删除，至少应覆盖可观的角度范围和轴向长度；避免把
 # 小半径的局部沟槽/凸筋碎圆柱面误当圆角。
 _MIN_PARTIAL_FILLET_ANGULAR_SPAN_RAD = 0.35
@@ -858,6 +845,7 @@ def group_summary(infos: Sequence[FaceInfo], indices: Iterable[int]) -> dict[str
         "kind": kind,
         "details": details,
         "face_count": len(members),
+        "face_ids": sorted({int(m.geom.index) for m in members}),
         "total_area": round(total_area, 6),
         "center": [round(float(v), 6) for v in center],
         "max_radius": None if not radius_values else round(max(radius_values), 6),

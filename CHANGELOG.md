@@ -2,6 +2,18 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [1.3.7] - 2026-12-25
+
+### Fixed — 评审剩余 P2 分模块清理
+
+- **网格 P2**：删除未用 `gate_mode` 参数与 `DEFAULT_RUN_ROOT` import 时求值、profile 目录别名；`scale_sizes_for_level` 保留 Mapping 键；报告表格转义 `|`/换行、YAML source 拒绝换行；CLI 超时正整数校验；study 单档显式重设 `UseAdaptiveSizing`/`MeshOptimization` 并恢复 `TargetQuality`；`errors/error` 统一与 L4 gate 传递；fallback controls 补齐键；assumptions 按实际开关生成；YAML merge 重复检测；`model_sha256` strip/lower；bbox 限制标注；gate defaults 复用品检；run id 拒绝 `..`/尾点/Windows 保留名；输入快照与 case mesh 块原子写；`@ROUND_DIR@` 字符串统一转义；长度/布尔解析抽取 `common/mechanical_parse.py` 并大小写不敏感；报告显式布尔化；未接线 retry/实验性 sizing 明确标注。
+- **后处理 P2**：`_json_safe` 0-d ndarray、ndarray DOF 归一化、稳定 top 元素排序、`None` block 近似标注、`component_order` 透传与 `value_units/values_unit` 兼容；reader 引用释放与 version 解析包装；viz 原子写 `mkstemp`+fsync+symlink 拒绝与纯 2D/壳表面支持；温度仅接受 `(node_ids, values)`；`_find_rst` 限制 run 目录并告警多系统；异常边界区分编程错误；半径相对容差/动态 tier note；`post.__init__` 惰性导出；单位表单源化并补 µn/µPa；`summarize_rst(read_mesh=False)` 与 `list_result_sets` 单结果隔离。
+- **装配/工程数据 P2**：材料校验补 UTS>=yield/名称模式/保留名/class；override 缺字段错误类型与显式强度保留；XML 写 `library_sha256` 内容校验（旧 XML mtime 兼容）、临时文件权限/目录 fsync；YAML 浮点带小数点避免 PyYAML 解析成字符串；materials grade 长度/ASCII/缓存键与锁；assembly_input 路径逃逸/provenance 全覆盖/仅记录 transform 说明；geometry_optimization 装配按 id 映射、stdout 末 JSON+大小上限、probe prefix 校验、跨平台进程树终止；case_start 原子骨架/优化结果摘要 SHA、装配提前存在检查、skip 矛盾参数拒绝、模型后缀校验、复制装配输入路径重写与 bbox 消歧。
+- **收敛/复核 P2**：gci 删除 `P_MIN` 并统一返回键/零值 fail 语义；convergence 显式档位排序、峰值仅信息性标记、route_identity/marker 错误记录、RST 系统绑定/多候选失败、level/report 原子写、显式 sizes 的 factor 说明；review `_unresolved_flags` 未用参数清理、modal coverage 类型防御、JSON 大小上限/0644/父目录 fsync、allowed_readback_mismatch 与 GCI 摘要字段、adoption/summary 原子事务与 study 索引失败回报、按实际 quality_profile/gate_mode 选阈值、Markdown 损坏防御。
+- **内核其余**：`run_manifest._normalize_ref_path` 用 `PureWindowsPath` 跨平台拒绝盘符相对路径；`staging` 命名冲突/`SolverLease` 原子发布/Workbench 进程树/材质库回滚沿用 v1.3.5。
+- **子技能 v0.1.5**：见其 CHANGELOG（拒绝覆盖已有输出、导出回读体积/bbox 对账、inspect 仅 .json、CLI 顶层异常 JSON、陈旧临时文件清理、全圈间隙阈值/同域合并/ healing 门控/有限重试/单位与非 solid 拓扑告警/配置边界等）。
+- **验证**：全量 `tests/unit` → 4008 passed, 1 skipped, 2 warnings；子技能 130 passed；UI P2 见 UI CHANGELOG（vitest 61 passed、cargo 23 passed）。
+
 ## [1.3.6] - 2026-12-25
 
 ### Changed — 网格评审 P1-5/P1-6 共用层重构（行为等价）

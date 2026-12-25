@@ -9,13 +9,13 @@ defaults/rules stay in the structural and thermal.solid modules.
 from __future__ import annotations
 
 import json
+import math
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-
-from cae_auto.paths import get_mesh_run_root
 from typing import Any, Mapping, Sequence
 
+from cae_auto.paths import get_mesh_run_root
 from cae_auto.run_manifest import ManifestValidationError
 
 from .mechanical_mesh import (
@@ -25,6 +25,7 @@ from .mechanical_mesh import (
     read_mechanical_mesh_study_result,
     run_mechanical_mesh_study_batch,
 )
+from ..common.case_mesh_export import write_case_mesh_block
 from ..common.quality import (
     evaluate_quality_gates,
     mechanical_metric_errors,
@@ -32,7 +33,6 @@ from ..common.quality import (
 )
 from ..common.report import render_ansys_quality_stats, render_mesh_report
 from ..common.run_support import (
-    DEFAULT_RUN_ROOT,
     discard_partial_run_dir,
     failed_manifest_info,
     finalize_manifest,
@@ -42,6 +42,7 @@ from ..common.run_support import (
     validate_run_id,
     write_json,
 )
+from ..common.runner_core import empty_controls as _empty_controls
 
 _STUDY_CONVERGENCE_NOTE = (
     "网格数值收敛（如最大应力/位移/频率/温度）需用求解器对三档网格分别求解后比较；"
@@ -133,40 +134,43 @@ def _quality_progression(
     }
 
 
-def _empty_controls(plan: MechanicalMeshPlan) -> dict[str, Any]:
-    return {
-        "global_size_ok": False,
-        "requested_global_size_mm": float(plan.global_size_mm),
-        "readback_global_size_mm": None,
-        "element_order_ok": False,
-        "element_order_setting_ok": False,
-        "element_order_mesh_ok": False,
-        "requested_element_order": plan.element_order,
-        "readback_element_order": None,
-        "readback_mesh_element_order": None,
-        "use_adaptive_sizing_ok": False,
-        "readback_use_adaptive_sizing": None,
-        "capture_curvature_ok": False,
-        "requested_capture_curvature": bool(plan.capture_curvature),
-        "readback_capture_curvature": None,
-        "curvature_angle_ok": False,
-        "requested_curvature_normal_angle_deg": float(plan.curvature_normal_angle_deg),
-        "readback_curvature_normal_angle_deg": None,
-        "growth_rate_ok": False,
-        "requested_growth_rate": float(plan.growth_rate),
-        "readback_growth_rate": None,
-        "mesh_optimization_ok": False,
-        "requested_mesh_optimization": bool(plan.mesh_optimization),
-        "readback_mesh_optimization": None,
-        "target_quality_ok": False,
-        "requested_target_quality": None if plan.target_quality is None else float(plan.target_quality),
-        "readback_target_quality": None,
-        "methods_ok": False,
-        "method_details": [],
-        "refinements_ok": False,
-        "refinement_details": [],
-        "all_ok": False,
-    }
+def _display_value(value: Any) -> str:
+    """Format a summary-table value; missing/non-finite values render as —."""
+    if value is None:
+        return "—"
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return "—"
+        return f"{value:.6g}"
+    if isinstance(value, str):
+        return value if value.strip() else "—"
+    return str(value)
+
+
+def _record_error_fields(
+    rec_data: Mapping[str, Any] | None,
+) -> tuple[list[str], str | None]:
+    """Normalize script-level ``errors`` (list) and legacy ``error`` (string).
+
+    The Mechanical study script writes ``errors`` per level; older/alternate
+    payloads may carry a single ``error`` field.  Both are read explicitly so
+    neither path is dead and both fail closed.
+    """
+    if not isinstance(rec_data, Mapping):
+        return [], None
+    raw_errors = rec_data.get("errors")
+    errors: list[str] = []
+    if isinstance(raw_errors, list):
+        errors.extend(str(item) for item in raw_errors)
+    elif raw_errors not in (None, ""):
+        errors.append(str(raw_errors))
+    raw_error = rec_data.get("error")
+    error_text: str | None = None
+    if raw_error is not None and str(raw_error).strip():
+        error_text = str(raw_error)
+    return errors, error_text
 
 
 def run_mechanical_study(
@@ -265,8 +269,8 @@ def run_mechanical_study(
         controls = applied_control_checks(plan, rec_data) if rec_data else _empty_controls(plan)
         nodes = mesh_stats.get("nodes")
         elements = mesh_stats.get("elements")
-        rec_errors = rec_data.get("errors") if isinstance(rec_data, Mapping) else None
-        rec_errors = list(rec_errors) if isinstance(rec_errors, list) else []
+        rec_errors, rec_error = _record_error_fields(rec_data)
+        level_record_errors = ([rec_error] if rec_error else []) + rec_errors
         # A record written by the script for an earlier level stays valid even
         # if a later level raised a fatal error; levels without a clean record
         # are failed. Cleanup errors (deleting old sizing controls or clearing
@@ -275,7 +279,7 @@ def run_mechanical_study(
         generated = bool(
             transport_ok
             and rec is not None
-            and rec_data.get("error") is None
+            and rec_error is None
             and not rec_errors
             and isinstance(nodes, int)
             and isinstance(elements, int)
@@ -298,10 +302,13 @@ def run_mechanical_study(
             )
         elif not generated:
             level_status = "failed"
-            if rec_errors:
-                level_error = f"档位 {level} 清理/设置控制项出现错误: {'; '.join(str(x) for x in rec_errors[:3])}"
-            elif isinstance(rec_data, Mapping) and rec_data.get("error"):
-                level_error = str(rec_data.get("error"))
+            if rec_error or rec_errors:
+                parts: list[str] = []
+                if rec_error:
+                    parts.append(f"脚本错误={rec_error}")
+                if rec_errors:
+                    parts.append(f"清理/设置控制项错误={'; '.join(rec_errors[:3])}")
+                level_error = f"档位 {level} " + "；".join(parts)
             elif fatal:
                 level_error = f"Mechanical 脚本致命错误: {fatal}"
             elif read_error:
@@ -338,6 +345,7 @@ def run_mechanical_study(
             "level_total_seconds": rec_data.get("level_total_seconds") if rec_data else None,
             "preview_image_path": str(preview_path) if preview_ok else None,
             "error": level_error,
+            "errors": list(level_record_errors),
         }
         runs.append(entry)
         audits.append(
@@ -345,6 +353,7 @@ def run_mechanical_study(
                 "level": level,
                 "status": level_status,
                 "error": level_error,
+                "errors": list(level_record_errors),
                 "plan_audit": dict(plan_audits[index]),
                 "applied_controls": controls,
                 "mesh_stats": mesh_stats,
@@ -370,6 +379,7 @@ def run_mechanical_study(
                     "generate_seconds": rec_data.get("generate_seconds") if rec_data else None,
                     "compute_metrics_warning": compute_warning,
                     "errors": rec_data.get("errors") if rec_data else None,
+                    "error": rec_data.get("error") if rec_data else None,
                 },
             }
         )
@@ -384,8 +394,10 @@ def run_mechanical_study(
         overall_status = "failed"
 
     quality_progression = _quality_progression(runs, tolerance=0.05)
+    l4_downgraded = False
     if getattr(spec, "gate_mode", "strict") == "balanced" and quality_progression.get("ok") is False and overall_status == "succeeded":
         overall_status = "quality_failed"
+        l4_downgraded = True
         phase_errors.append("L4 质量单调性回退（balanced 模式）：" + str(quality_progression.get("violations")[:2]))
 
     error: str | None = None
@@ -452,16 +464,11 @@ def run_mechanical_study(
 
     case_mesh_block_path: Path | None = None
     if case_mesh_block is not None:
-        from ..common.case_mesh_export import format_case_mesh_block_yaml
-
-        case_mesh_block_path = run_dir / "case_mesh_block.yaml"
-        case_mesh_block_path.write_text(
-            format_case_mesh_block_yaml(
-                case_mesh_block,
-                source=f"{spec.case_id}/{run_id} ({domain}, medium level)",
-                level="medium",
-            ),
-            encoding="utf-8",
+        case_mesh_block_path = write_case_mesh_block(
+            run_dir / "case_mesh_block.yaml",
+            case_mesh_block,
+            source=f"{spec.case_id}/{run_id} ({domain}, medium level)",
+            level="medium",
         )
 
     # Combined human-readable report (one report per level + a top summary)
@@ -483,20 +490,20 @@ def run_mechanical_study(
             "| {lv} | {st} | {n} | {e} | {eqm} / {eqa} | {skm} | {arm} | {jcm} | {img} |".format(
                 lv=r["level"],
                 st=r["status"],
-                n=r["mesh_stats"].get("nodes", "—"),
-                e=r["mesh_stats"].get("elements", "—"),
-                eqm=eq.get("minimum", "—"),
-                eqa=eq.get("average", "—"),
-                skm=sk.get("maximum", "—"),
-                arm=ar.get("maximum", "—"),
-                jcm=jc.get("maximum", "—"),
+                n=_display_value(r["mesh_stats"].get("nodes")),
+                e=_display_value(r["mesh_stats"].get("elements")),
+                eqm=_display_value(eq.get("minimum")),
+                eqa=_display_value(eq.get("average")),
+                skm=_display_value(sk.get("maximum")),
+                arm=_display_value(ar.get("maximum")),
+                jcm=_display_value(jc.get("maximum")),
                 img=f"mesh_preview_{r['level']}.png" if r["preview_image_path"] else "—",
             )
         )
     summary_lines += [
         "",
-        f"- 总体状态：**{overall_status}**；节点计数随档位严格递增：**{progression_ok}**（仅当全部档位实际生成网格且节点数逐档严格增加时为 true；不代表质量门槛或数值收敛通过）。",
-        f"- L4 质量单调性（相对 5% + 绝对下限双阈值）：**{quality_progression.get('ok')}**；violations：{len(quality_progression.get('violations') or [])}。",
+        f"- 总体状态：**{overall_status}**；节点计数随档位严格递增：**{_display_value(progression_ok)}**（仅当全部档位实际生成网格且节点数逐档严格增加时为 true；不代表质量门槛或数值收敛通过）。",
+        f"- L4 质量单调性（相对 5% + 绝对下限双阈值）：**{_display_value(quality_progression.get('ok'))}**；violations：{len(quality_progression.get('violations') or [])}。",
         f"- {_STUDY_CONVERGENCE_NOTE}",
         "",
     ]
@@ -603,7 +610,7 @@ def run_mechanical_study(
                 "status": r["status"],
                 "mesh_generated": r["mesh_generated"],
                 "controls_ok": r["controls_ok"],
-                "quality_gates_passed": bool(r["quality_gates_passed"]) and not manifest_error,
+                "quality_gates_passed": bool(r["quality_gates_passed"]) and not manifest_error and not l4_downgraded,
                 "failed_gate_count": r["failed_gate_count"],
                 "mesh_stats": r["mesh_stats"],
                 "metrics": {} if manifest_error else r["metrics"],
@@ -612,6 +619,7 @@ def run_mechanical_study(
                 "generate_seconds": r["generate_seconds"],
                 "preview_image_path": r["preview_image_path"],
                 "error": r["error"],
+                "errors": list(r.get("errors") or []),
             }
         )
     outcome = {

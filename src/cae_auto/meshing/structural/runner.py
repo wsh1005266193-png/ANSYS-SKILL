@@ -37,7 +37,6 @@ _EVIDENCE_NAMES = MESH_EVIDENCE_NAMES
 _ASSUMPTIONS = (
     "几何盘点 raw 数值按 spec.raw_length_unit 换算为 mm（默认 mm，本仓库 STEP 基准实测为 mm）；inventory 的 active_units.Length 是 Workbench 显示单位，不用于 raw 数值。模型改动后应重新运行 inventory。",
     "单元阶次、门槛、尺寸规则来自 structural 专属配置/config/mesh_defaults.yaml；与热模块互不共享。",
-    "脚本显式关闭 UseAdaptiveSizing 并在生成后回读核对为 False：v252 默认开启自适应尺寸时，实测全局 ElementSize 会被忽略（本仓库 dz097 真实件 2.0/1.5/1.0 mm 在开启时得到完全相同网格）；关闭后全局尺寸才真正参与控制。",
     "质量指标为 ANSYS 2025 R2 v252 Mechanical 体积网格指标（ElementQuality/Skewness/AspectRatio/JacobianRatio）；该版本体积指标列表无 OrthogonalQuality，因此未使用正交质量。",
     "门槛值为工程初始默认值，可按 spec.quality_gates 覆盖；不等同于具体产品的验收规范。",
     "mesh-structural 只生成网格并校验质量，不启动求解；三档网格的数值收敛（如最大应力/位移）需随后用求解器对照，本运行不宣称数值收敛。",

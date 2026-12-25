@@ -10,10 +10,27 @@ import argparse
 import json
 from typing import Any
 
-from .common.run_support import DEFAULT_RUN_ROOT
 from .common.sizing import LEVELS
 from cae_auto.ansys.runtime import SolverBusyError
 from cae_auto.run_manifest import ManifestValidationError
+
+
+def _positive_int(value: str) -> int:
+    """Argparse type for timeout values: strictly positive integers only."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError(f"必须是正整数，实际 {value!r}") from exc
+    if number <= 0:
+        raise argparse.ArgumentTypeError(f"必须是正整数，实际 {value!r}")
+    return number
+
+
+def _validate_timeout_args(args: argparse.Namespace) -> None:
+    for attr, label in (("timeout_s", "--timeout-s"), ("setup_timeout_s", "--setup-timeout-s")):
+        value = getattr(args, attr, None)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"{label} 必须是正整数，实际 {value!r}")
 
 
 def register_mesh_subcommands(sub: argparse._SubParsersAction) -> None:
@@ -26,8 +43,8 @@ def register_mesh_subcommands(sub: argparse._SubParsersAction) -> None:
     p_struct.add_argument("--run-root", default=None, help="默认 CAE_AUTO_MESH_RUN_ROOT 或旧 G: 路径")
     p_struct.add_argument("--level", default=None, choices=list(LEVELS))
     p_struct.add_argument("--all-levels", action="store_true", help="run coarse, medium, fine in ONE Workbench/Mechanical session (one cold start)")
-    p_struct.add_argument("--timeout-s", type=int, default=900)
-    p_struct.add_argument("--setup-timeout-s", type=int, default=600)
+    p_struct.add_argument("--timeout-s", type=_positive_int, default=900)
+    p_struct.add_argument("--setup-timeout-s", type=_positive_int, default=600)
 
     p_thermal = sub.add_parser(
         "mesh-thermal",
@@ -38,8 +55,8 @@ def register_mesh_subcommands(sub: argparse._SubParsersAction) -> None:
     p_thermal.add_argument("--run-root", default=None, help="默认 CAE_AUTO_MESH_RUN_ROOT 或旧 G: 路径")
     p_thermal.add_argument("--level", default=None, choices=list(LEVELS))
     p_thermal.add_argument("--all-levels", action="store_true", help="run coarse, medium, fine in ONE Workbench/Mechanical session (one cold start)")
-    p_thermal.add_argument("--timeout-s", type=int, default=900)
-    p_thermal.add_argument("--setup-timeout-s", type=int, default=600)
+    p_thermal.add_argument("--timeout-s", type=_positive_int, default=900)
+    p_thermal.add_argument("--setup-timeout-s", type=_positive_int, default=600)
 
 
 def _print_json(payload: Any) -> None:
@@ -50,6 +67,7 @@ def dispatch_mesh_command(args: argparse.Namespace) -> int:
     try:
         if getattr(args, "all_levels", False) and getattr(args, "level", None) is not None:
             raise ValueError("--all-levels 与 --level 不能同时给出（--all-levels 固定运行 coarse/medium/fine）")
+        _validate_timeout_args(args)
         level = args.level if getattr(args, "level", None) is not None else "medium"
         if args.command == "mesh-structural":
             from .structural.runner import run_structural_mesh, run_structural_study

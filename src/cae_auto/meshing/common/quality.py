@@ -77,7 +77,11 @@ def merge_quality_gates(defaults: Mapping[str, Any], overrides: Any, *, label: s
 
 
 def parse_metric_value(value: Any) -> float | None:
-    """Parse a Mechanical metric readback such as '0.98', '90 [deg]', or float."""
+    """Parse a Mechanical metric readback such as '0.98', '90 [deg]', or float.
+
+    Comma decimals (for example ``"0,98"``) are explicitly rejected and return
+    ``None`` (fail-closed) instead of guessing a locale.
+    """
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):

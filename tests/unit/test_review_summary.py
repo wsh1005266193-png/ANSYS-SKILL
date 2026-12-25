@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 import yaml
 
 from cae_auto import cli
+from cae_auto import review as review_module
 from cae_auto.review import (
     build_review_summary,
     record_adoption,
@@ -492,6 +494,426 @@ def test_mesh_quality_stored_gate_requires_actual_bool_true(tmp_path: Path) -> N
     missing_quality = build_review_summary(run_dir)
     assert missing_quality["mesh_quality"]["status"] == "fail"
     assert "mesh_quality_gate_failed" in missing_quality["unresolved_flags"]
+
+
+def test_unresolved_flags_has_no_dead_verification_param_and_uses_stored_checks(
+    tmp_path: Path,
+) -> None:
+    # P2-14: the unused verification parameter was removed; stored verification
+    # numerical checks still feed unresolved flags through build_review_summary.
+    assert "verification" not in inspect.signature(
+        review_module._unresolved_flags
+    ).parameters
+    run_dir = _make_r01_run(tmp_path)
+    outcome = json.loads((run_dir / "pipeline_result.json").read_text(encoding="utf-8"))
+    outcome["verification"] = {
+        "numerical_checks": {
+            "readback_consistency": {
+                "ok": None,
+                "status": "not_available",
+                "mismatches": [],
+            },
+            "linearity_4x": {"status": "group_unverified"},
+            "modal_coverage": {"sufficient": None, "required_hz": 2000.0},
+        }
+    }
+    (run_dir / "pipeline_result.json").write_text(
+        json.dumps(outcome), encoding="utf-8"
+    )
+    summary = build_review_summary(run_dir)
+    flags = summary["unresolved_flags"]
+    assert "readback_unverified" in flags
+    assert "linearity_unverified" in flags
+    assert "modal_coverage_unverified" in flags
+
+
+@pytest.mark.parametrize("coverage_factor", [None, "abc", [], -1.0, 0.5, float("inf")])
+def test_modal_coverage_invalid_coverage_factor_is_unverified_not_crash(
+    tmp_path: Path, coverage_factor: object
+) -> None:
+    # P2-15: coverage_factor null/invalid types/out-of-range must not raise
+    # TypeError; review falls back to unverified modal coverage.
+    run_dir = _make_r01_run(
+        tmp_path,
+        case_extra={
+            "random_vibration": {
+                "direction": "Z",
+                "coverage_factor": coverage_factor,
+                "psd": [
+                    {"frequency_Hz": 20.0, "psd_g2_Hz": 0.002326},
+                    {"frequency_Hz": 2000.0, "psd_g2_Hz": 0.01},
+                ],
+            }
+        },
+    )
+    snapshot = yaml.safe_load(
+        (run_dir / "input" / "case_snapshot.yaml").read_text(encoding="utf-8")
+    )
+    outcome = json.loads((run_dir / "pipeline_result.json").read_text(encoding="utf-8"))
+    assert (
+        review_module._modal_coverage_from_snapshot(snapshot, outcome, ROUTE) is None
+    )
+    summary = build_review_summary(run_dir)
+    coverage = summary["numerical_checks"]["modal_coverage"]
+    assert coverage["sufficient"] is None
+    assert coverage["severity"] == "unverified"
+    markdown = render_review_markdown(summary)
+    assert "### modal_coverage" in markdown
+
+
+def test_modal_coverage_snapshot_coverage_factor_type_error_is_caught_directly() -> None:
+    snapshot = {
+        "random_vibration": {
+            "coverage_factor": None,
+            "psd": [{"frequency_Hz": 20.0}],
+        }
+    }
+    outcome = {"metrics": {"modal_frequencies_hz": [10.0, 20.0]}}
+    assert (
+        review_module._modal_coverage_from_snapshot(snapshot, outcome, ROUTE) is None
+    )
+
+
+def test_read_json_size_limit_and_atomic_write_chmod_fsync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # P2-16: oversized JSON is rejected; atomic write chmods temp to 0644 and
+    # fsyncs the parent directory after replace.
+    path = tmp_path / "payload.json"
+    path.write_text('{"a": 1}', encoding="utf-8")
+    monkeypatch.setattr(review_module, "_MAX_JSON_BYTES", 4)
+    assert review_module._read_json(path) is None
+    monkeypatch.setattr(review_module, "_MAX_JSON_BYTES", 64)
+    assert review_module._read_json(path) == {"a": 1}
+
+    chmods: list[tuple[Path, int]] = []
+    original_chmod = review_module.os.chmod
+
+    def record_chmod(target: Path, mode: int) -> None:
+        chmods.append((Path(target), mode))
+        original_chmod(target, mode)
+
+    fsynced: list[Path] = []
+    monkeypatch.setattr(review_module.os, "chmod", record_chmod)
+    monkeypatch.setattr(
+        review_module,
+        "_fsync_directory",
+        lambda directory: fsynced.append(Path(directory)),
+    )
+    target = tmp_path / "out.txt"
+    review_module._atomic_write_text(target, "hello\n")
+    assert target.read_text(encoding="utf-8") == "hello\n"
+    assert chmods and chmods[0][1] == 0o644
+    assert target.parent in fsynced
+
+
+def test_transactional_write_rolls_back_on_second_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = tmp_path / "a.txt"
+    second = tmp_path / "b.txt"
+    first.write_text("old-a\n", encoding="utf-8")
+    second.write_text("old-b\n", encoding="utf-8")
+
+    # Patch only the b.txt replace failure while delegating others to os.replace.
+    real_replace = review_module.os.replace
+
+    def selective_replace(src: Path, dst: Path) -> None:
+        if Path(dst).name == "b.txt":
+            raise OSError("second replace boom")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(review_module.os, "replace", selective_replace)
+    with pytest.raises(OSError, match="second replace boom"):
+        review_module._write_files_transactionally(
+            [(first, "new-a\n"), (second, "new-b\n")]
+        )
+    assert first.read_text(encoding="utf-8") == "old-a\n"
+    assert second.read_text(encoding="utf-8") == "old-b\n"
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_write_review_summary_transaction_keeps_previous_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = _make_r01_run(tmp_path)
+    json_path, md_path = write_review_summary(run_dir)
+    before_json = json_path.read_bytes()
+    before_md = md_path.read_bytes()
+    real_replace = review_module.os.replace
+
+    def fail_md_replace(src: Path, dst: Path) -> None:
+        if Path(dst).name == "review_summary.md":
+            raise OSError("md replace boom")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(review_module.os, "replace", fail_md_replace)
+    with pytest.raises(OSError, match="md replace boom"):
+        write_review_summary(run_dir)
+    assert json_path.read_bytes() == before_json
+    assert md_path.read_bytes() == before_md
+    assert list(run_dir.glob("*.tmp")) == []
+
+
+def test_review_summary_materializes_allowed_readback_mismatch(tmp_path: Path) -> None:
+    # P2-17: allowed_readback_mismatch is always present in the summary/markdown.
+    run_dir = _make_r01_run(tmp_path / "stored")
+    outcome = json.loads((run_dir / "pipeline_result.json").read_text(encoding="utf-8"))
+    outcome["verification"] = {
+        "numerical_checks": {
+            "readback_consistency": {
+                "ok": False,
+                "status": "mismatch",
+                "compared_count": 1,
+                "mismatches": [
+                    {
+                        "metric": "static_equivalent_stress_max_Pa",
+                        "initial_raw": "1",
+                        "readback_raw": "2",
+                        "rel_diff": 0.5,
+                    }
+                ],
+                "allowed_readback_mismatch": True,
+            }
+        }
+    }
+    (run_dir / "pipeline_result.json").write_text(
+        json.dumps(outcome), encoding="utf-8"
+    )
+    summary = build_review_summary(run_dir)
+    assert summary["numerical_checks"]["readback_consistency"]["allowed_readback_mismatch"] is True
+    markdown = render_review_markdown(summary)
+    assert "allowed_readback_mismatch: `true`" in markdown
+
+    warning_dir = _make_r01_run(tmp_path / "warning")
+    warning_outcome = json.loads(
+        (warning_dir / "pipeline_result.json").read_text(encoding="utf-8")
+    )
+    warning_outcome["warnings"] = [
+        "readback_consistency_mismatch_allowed: detail"
+    ]
+    warning_outcome["verification"] = {
+        "numerical_checks": {
+            "readback_consistency": {
+                "ok": False,
+                "status": "mismatch",
+                "compared_count": 1,
+                "mismatches": [{"metric": "m", "initial_raw": "1", "readback_raw": "2", "rel_diff": 0.5}],
+            }
+        }
+    }
+    (warning_dir / "pipeline_result.json").write_text(
+        json.dumps(warning_outcome), encoding="utf-8"
+    )
+    warning_summary = build_review_summary(warning_dir)
+    assert warning_summary["numerical_checks"]["readback_consistency"]["allowed_readback_mismatch"] is True
+
+
+def test_review_convergence_summary_and_markdown_include_gci_fields(
+    tmp_path: Path,
+) -> None:
+    # P2-17: GCI summary fields are surfaced in summary and markdown.
+    run_dir = _make_r01_run(tmp_path)
+    model_sha = "a" * 64
+    _with_run_identity(
+        run_dir, case_id="dz097", run_id="convG_L1", model_sha256=model_sha
+    )
+    linked = _linked_convergence(
+        case_id="dz097", run_id="convG", model_sha256=model_sha
+    )
+    linked.update(
+        {
+            "gci_grade": "pass",
+            "gci_converged": True,
+            "gci_complete": True,
+            "observed_order_p": 2.0,
+            "gci_fine_pct": 1.25,
+            "gci_mid_pct": 2.5,
+            "asymptotic_ratio": 1.0,
+            "monotonic": True,
+            "extrapolated_value": 102.5,
+        }
+    )
+    summary = build_review_summary(run_dir, convergence_result=linked)
+    convergence = summary["numerical_checks"]["convergence"]
+    assert convergence["gci_grade"] == "pass"
+    assert convergence["gci_converged"] is True
+    assert convergence["observed_order_p"] == 2.0
+    assert convergence["gci_fine_pct"] == 1.25
+    assert convergence["gci_mid_pct"] == 2.5
+    assert convergence["asymptotic_ratio"] == 1.0
+    assert convergence["monotonic"] is True
+    assert convergence["extrapolated_value"] == 102.5
+    markdown = render_review_markdown(summary)
+    for field in (
+        "gci_grade",
+        "gci_converged",
+        "observed_order_p",
+        "gci_fine_pct",
+        "gci_mid_pct",
+        "asymptotic_ratio",
+        "monotonic",
+        "extrapolated_value",
+    ):
+        assert f"- {field}:" in markdown
+
+
+def test_record_adoption_rolls_back_on_summary_failure_and_records_study_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # P2-18: summary failure must not leave adoption.json recorded; a study
+    # index failure is reported instead of silently swallowed.
+    run_dir = _make_r01_run(tmp_path)
+    kwargs = dict(
+        decision="accepted_with_limitations",
+        reason="modal coverage limitation accepted",
+        scope="Modal coverage limited; static stress accepted locally",
+        operator="tester",
+    )
+
+    def broken_summary(*args, **kwargs):
+        raise RuntimeError("summary write boom")
+
+    monkeypatch.setattr(review_module, "write_review_summary", broken_summary)
+    with pytest.raises(RuntimeError, match="summary write boom"):
+        record_adoption(run_dir, **kwargs)
+    assert not (run_dir / "adoption.json").exists()
+
+    adoption_path = run_dir / "adoption.json"
+    previous_payload = {"decision": "rejected", "status": "recorded", "reason": "old"}
+    adoption_path.write_text(json.dumps(previous_payload), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="summary write boom"):
+        record_adoption(run_dir, **kwargs)
+    assert json.loads(adoption_path.read_text(encoding="utf-8")) == previous_payload
+
+    monkeypatch.undo()
+    (tmp_path / "study.json").write_text("{}", encoding="utf-8")
+    import cae_auto.study as study_module
+
+    monkeypatch.setattr(study_module, "load_study", lambda path: {"adoptions": []})
+
+    def broken_save(path, data):
+        raise OSError("study save boom")
+
+    monkeypatch.setattr(study_module, "save_study", broken_save)
+    result = record_adoption(run_dir, **kwargs)
+    assert result["status"] == "recorded"
+    assert result["study_index"]["status"] == "failed"
+    assert "study save boom" in result["study_index"]["error"]
+    assert adoption_path.is_file()
+    assert (run_dir / "review_summary.json").is_file()
+
+
+def test_mesh_quality_reference_uses_actual_profile_and_balanced_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # P2-19: thermal_solid profile selects thermal defaults; balanced mode
+    # evaluates native/custom checks rather than worst-element limits.
+    thermal_dir = _make_r01_run(
+        tmp_path / "thermal",
+        case_extra={
+            "mesh": {
+                "decision": "explicit",
+                "quality_profile": "thermal_solid",
+            }
+        },
+    )
+    thermal_summary = build_review_summary(thermal_dir)
+    mesh = thermal_summary["mesh_quality"]
+    assert mesh["quality_profile"] == "thermal_solid"
+    reference = mesh["reference_comparison"]
+    assert reference["profile"] == "thermal_solid_defaults"
+    checks = {item["name"]: item for item in reference["checks"]}
+    assert checks["min_element_quality"]["limit"] == pytest.approx(0.20)
+    assert checks["min_average_element_quality"]["limit"] == pytest.approx(0.65)
+    assert checks["max_skewness"]["limit"] == pytest.approx(0.90)
+
+    balanced_dir = _make_r01_run(
+        tmp_path / "balanced",
+        case_extra={
+            "mesh": {
+                "decision": "explicit",
+                "gate_mode": "balanced",
+                "quality_gates": {
+                    "min_element_quality": 0.1,
+                    "min_average_element_quality": 0.7,
+                    "max_skewness": 1.0,
+                    "max_aspect_ratio": 25.0,
+                    "max_jacobian_ratio": 40.0,
+                },
+            }
+        },
+    )
+    extra_path = balanced_dir / "mesh_extra.json"
+    extra = json.loads(extra_path.read_text(encoding="utf-8"))
+    native_metrics = ("ElementQuality", "Skewness", "AspectRatio")
+    extra["ansys_quality_stats"] = {
+        name: {
+            "count_failed": 0,
+            "warning_count": 0,
+            "warning_percentage_failed": 0.0,
+        }
+        for name in native_metrics
+    }
+    extra["custom_exceedance"] = {
+        name: {
+            "threshold": 0.85,
+            "applied_limit": 0.85,
+            "warning_percentage": 0.0,
+        }
+        for name in native_metrics
+    }
+    extra_path.write_text(json.dumps(extra), encoding="utf-8")
+    outcome_path = balanced_dir / "pipeline_result.json"
+    outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
+    outcome["metrics"]["mesh_quality_gates_passed"] = True
+    outcome_path.write_text(json.dumps(outcome), encoding="utf-8")
+
+    balanced = build_review_summary(balanced_dir)["mesh_quality"]
+    assert balanced["gate_mode"] == "balanced"
+    assert balanced["status"] == "pass"
+    check_names = {item["name"] for item in balanced["checks"]}
+    assert "native_error_count" in check_names
+    assert "native_warning_fraction" in check_names
+    assert "custom_exceedance_fraction" in check_names
+    assert "element_quality_min" not in check_names
+    assert all(item["passed"] is True for item in balanced["checks"])
+
+    extra.pop("ansys_quality_stats")
+    extra_path.write_text(json.dumps(extra), encoding="utf-8")
+    failed_summary = build_review_summary(balanced_dir)
+    assert failed_summary["mesh_quality"]["status"] == "fail"
+    assert "mesh_quality_gate_failed" in failed_summary["unresolved_flags"]
+
+
+def test_render_review_markdown_defends_against_non_mapping_checks_and_mismatches(
+    tmp_path: Path,
+) -> None:
+    # P2-20: corrupted stored checks/mismatches elements must render as
+    # unverified instead of raising AttributeError.
+    run_dir = _make_r01_run(tmp_path)
+    summary = build_review_summary(run_dir)
+    summary["mesh_quality"]["checks"] = [
+        "corrupt-check",
+        {"name": "min_element_quality", "value": 0.5, "rule": "min", "limit": 0.3, "passed": True},
+    ]
+    summary["mesh_quality"]["reference_comparison"]["checks"] = ["bad-ref"]
+    summary["numerical_checks"]["readback_consistency"]["mismatches"] = [
+        "corrupt-mismatch",
+        {"metric": "m", "initial_raw": "1", "readback_raw": "2", "rel_diff": 0.5},
+    ]
+    markdown = render_review_markdown(summary)
+    assert "unverified（无效项已跳过）" in markdown
+    assert "corrupt-check" not in markdown
+
+    corrupted_sections = dict(summary)
+    corrupted_sections["mesh_quality"] = "broken"
+    corrupted_sections["numerical_checks"] = "broken"
+    corrupted_sections["adoption"] = "broken"
+    rendered = render_review_markdown(corrupted_sections)
+    assert "## 2. mesh_quality" in rendered
+    assert "## 4. adoption" in rendered
 
 
 def test_cli_review_run_and_record_adoption(tmp_path: Path, capsys) -> None:

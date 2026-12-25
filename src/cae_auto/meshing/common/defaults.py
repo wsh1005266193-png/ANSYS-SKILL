@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .methods import METHOD_NAMES
+from .quality import validate_quality_gates
 from .yaml_io import load_yaml_mapping
 
 _CONFIG_RELATIVE_PATH = Path("config") / "mesh_defaults.yaml"
@@ -103,29 +104,11 @@ def _positive_int(value: Any, label: str, *, minimum: int = 1) -> int:
 
 
 def _validate_gates(raw: Any, label: str) -> dict[str, Any]:
-    gates = _require_mapping(raw, label)
-    expected = {
-        "min_element_quality",
-        "min_average_element_quality",
-        "max_skewness",
-        "max_aspect_ratio",
-        "max_jacobian_ratio",
-        "require_mesh_nonempty",
-    }
-    missing = sorted(expected - set(gates))
-    extra = sorted(set(gates) - expected)
-    if missing or extra:
-        raise MeshDefaultsError(f"{label} 键不完整: missing={missing} extra={extra}")
-    result: dict[str, Any] = {}
-    for key in ("min_element_quality", "min_average_element_quality", "max_skewness"):
-        result[key] = _finite_number(gates[key], f"{label}.{key}", minimum=0.0, maximum=1.0)
-    for key in ("max_aspect_ratio", "max_jacobian_ratio"):
-        result[key] = _finite_number(gates[key], f"{label}.{key}", minimum=1.0)
-    flag = gates["require_mesh_nonempty"]
-    if not isinstance(flag, bool):
-        raise MeshDefaultsError(f"{label}.require_mesh_nonempty 必须是 true/false")
-    result["require_mesh_nonempty"] = flag
-    return result
+    """Validate quality gates via the shared validator (P2-17 single source)."""
+    try:
+        return validate_quality_gates(raw, label=label)
+    except ValueError as exc:
+        raise MeshDefaultsError(str(exc)) from exc
 
 
 def _validate_auto_size(raw: Any, label: str) -> dict[str, float]:

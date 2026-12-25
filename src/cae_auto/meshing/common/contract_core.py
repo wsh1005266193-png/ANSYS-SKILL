@@ -157,8 +157,6 @@ def parse_mechanical_spec_fields(
     target_quality: float | None = None
     if raw_target_quality is not None:
         target_quality = require_number(raw_target_quality, "target_quality", minimum=1e-9, maximum=1.0)
-        if target_quality <= 0.0:
-            raise ValueError(f"target_quality 必须 > 0，实际 {raw_target_quality!r}")
     auto_refine = raw.get("auto_refine", False)
     if not isinstance(auto_refine, bool):
         raise ValueError("auto_refine 必须是布尔值 true/false")

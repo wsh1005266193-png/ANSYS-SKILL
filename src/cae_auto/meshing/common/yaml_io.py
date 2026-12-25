@@ -24,7 +24,15 @@ def _construct_mapping(loader: _UniqueKeyLoader, node: yaml.MappingNode, deep: b
     # flatten_mapping PyYAML has no constructor for the merge tag and raises a
     # syntax error.  Explicit keys still override merged keys per YAML merge
     # semantics, while duplicate explicit keys are rejected.
-    explicit_count = sum(1 for key_node, _ in node.value if key_node.tag != _MERGE_TAG)
+    merge_count = sum(1 for key_node, _ in node.value if key_node.tag == _MERGE_TAG)
+    if merge_count > 1:
+        line = next(
+            key_node.start_mark.line + 1
+            for key_node, _ in node.value
+            if key_node.tag == _MERGE_TAG
+        )
+        raise DuplicateKeyError(f"YAML 存在重复合并键 '<<' (line {line})")
+    explicit_count = len(node.value) - merge_count
     loader.flatten_mapping(node)
     merged_count = len(node.value) - explicit_count
     mapping: dict[Any, Any] = {}

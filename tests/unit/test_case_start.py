@@ -273,3 +273,149 @@ def test_start_case_interruption_keeps_partial_study(
     slots = sorted(p.name for p in studies.iterdir())
     assert all(name.startswith("intr_01.interrupted-") for name in slots)
     assert len(slots) == 1
+
+
+def test_start_case_optimize_records_result_path_and_sha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = tmp_path / "part.step"
+    model.write_bytes(b"original geometry bytes")
+    _install_optimizer(monkeypatch)
+    _install_inventory(monkeypatch)
+    result = start_case(
+        model,
+        decision="optimize",
+        study_id="opt_result_record",
+        study_root=tmp_path / "studies",
+    )
+    study_dir = Path(result["study_dir"])
+    result_path = study_dir / "01_geometry" / "optimization_result.json"
+    study = load_study(study_dir)
+    assert study["geometry_gate"]["optimization_result"] == {
+        "path": "01_geometry/optimization_result.json",
+        "sha256": hashlib.sha256(result_path.read_bytes()).hexdigest(),
+    }
+    assert json.loads(result_path.read_text(encoding="utf-8"))["status"] == "succeeded"
+    assert [p for p in study_dir.rglob("*") if p.name.endswith(".tmp")] == []
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"mode": "structural"},
+        {"config_path": "cfg.yaml"},
+    ],
+)
+def test_start_case_skip_rejects_mode_and_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any]
+) -> None:
+    model = tmp_path / "part.step"
+    model.write_bytes(b"original geometry bytes")
+    _install_inventory(monkeypatch)
+    studies = tmp_path / "studies"
+    with pytest.raises(ValueError, match="decision=skip"):
+        start_case(
+            model,
+            decision="skip",
+            study_id="skip_conflict",
+            study_root=studies,
+            **kwargs,
+        )
+    assert not (studies / "skip_conflict").exists()
+
+
+@pytest.mark.parametrize("name", ["part.iges", "part.step.bak", "part"])
+def test_start_case_rejects_non_step_suffix_before_study_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    model = tmp_path / name
+    model.write_bytes(b"not a step")
+    _install_inventory(monkeypatch)
+    studies = tmp_path / "studies"
+    with pytest.raises(ValueError, match="STEP"):
+        start_case(
+            model,
+            decision="skip",
+            study_id="bad_suffix",
+            study_root=studies,
+        )
+    assert not (studies / "bad_suffix").exists()
+
+
+def test_start_case_accepts_uppercase_step_suffix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = tmp_path / "part.STP"
+    model.write_bytes(b"original geometry bytes")
+    _install_inventory(monkeypatch)
+    result = start_case(
+        model,
+        decision="skip",
+        study_id="upper_step",
+        study_root=tmp_path / "studies",
+    )
+    assert Path(result["final_model"]).name == "source.STP"
+    assert Path(result["final_model"]).is_file()
+
+
+def test_write_text_atomic_preserves_existing_file_on_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "case.yaml"
+    target.write_text("old\n", encoding="utf-8")
+
+    def failing_replace(src: Any, dst: Any) -> None:
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(case_start.os, "replace", failing_replace)
+    with pytest.raises(OSError, match="simulated replace failure"):
+        case_start._write_text_atomic(target, "new\n")
+    assert target.read_text(encoding="utf-8") == "old\n"
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_map_body_roles_uses_bbox_to_disambiguate_identical_fingerprints() -> None:
+    parts = [
+        {
+            "id": "alpha",
+            "volume_raw": 100.0,
+            "face_count": 10,
+            "vertex_count": 8,
+            "bbox_raw": {"min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+        },
+        {
+            "id": "beta",
+            "volume_raw": 100.0,
+            "face_count": 10,
+            "vertex_count": 8,
+            "bbox_raw": {"min": [10.0, 0.0, 0.0], "max": [11.0, 1.0, 1.0]},
+        },
+    ]
+    bodies = [
+        {
+            "index": 0,
+            "volume_raw": 100.0,
+            "face_count": 10,
+            "vertex_count": 8,
+            # beta 的 bbox 来自 vertices_raw 计算路径
+            "vertices_raw": [
+                [10.0, 0.0, 0.0],
+                [11.0, 0.0, 0.0],
+                [11.0, 1.0, 0.0],
+                [10.0, 1.0, 0.0],
+                [10.0, 0.0, 1.0],
+                [11.0, 0.0, 1.0],
+                [11.0, 1.0, 1.0],
+                [10.0, 1.0, 1.0],
+            ],
+        },
+        {
+            "index": 1,
+            "volume_raw": 100.0,
+            "face_count": 10,
+            "vertex_count": 8,
+            "bbox_raw": {"min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+        },
+    ]
+    roles = case_start._map_body_roles({"bodies": bodies}, parts)
+    assert roles == {"0": "beta", "1": "alpha"}

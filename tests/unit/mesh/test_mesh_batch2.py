@@ -339,7 +339,8 @@ def test_render_methods_and_opt_in_switches_stay_ascii_and_compile() -> None:
 
     study = render_mechanical_mesh_study_setup([("medium", plan), ("fine", plan)])
     assert study.isascii()
-    assert "UseAdaptiveSizing = True" in study
+    assert "'use_adaptive_sizing': True" in study or '"use_adaptive_sizing": True' in study
+    assert 'mesh.UseAdaptiveSizing = bool(spec.get("use_adaptive_sizing", False))' in study
     assert "AddAutomaticMethod()" in study
     compile(study, "batch2_study.py", "exec")
 
@@ -456,3 +457,24 @@ def test_parse_length_mm_valid_units(raw: str, expected: float) -> None:
 )
 def test_parse_length_mm_fails_closed_on_missing_unit_comma_or_unknown(raw) -> None:
     assert parse_length_mm(raw) is None
+
+
+def test_case_controls_accepts_case_insensitive_boolean_readbacks() -> None:
+    base = _case_controls_base()
+    base["expected"]["mesh_optimization"] = True
+    base["expected"]["capture_curvature"] = True
+    base["readback"]["use_adaptive_sizing"] = "FALSE"
+    base["readback"]["mesh_optimization"] = "tRuE"
+    base["readback"]["capture_curvature"] = "true"
+    base["readback"]["methods"][0]["readback"]["suppressed"] = "false"
+    base["readback"]["methods"][0]["readback"]["active"] = "TRUE"
+    result = check_case_mesh_controls(base)
+    assert result["ok"] is True, result["errors"]
+    assert result["checks"]["use_adaptive_sizing_ok"] is True
+    assert result["checks"]["mesh_optimization_ok"] is True
+    assert result["checks"]["capture_curvature_ok"] is True
+    assert result["checks"]["methods_ok"] is True
+
+    # A genuinely false value when true is expected must still fail closed.
+    base["readback"]["mesh_optimization"] = "False"
+    assert check_case_mesh_controls(base)["ok"] is False

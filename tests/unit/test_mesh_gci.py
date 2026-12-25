@@ -4,6 +4,7 @@ import math
 
 import pytest
 
+import cae_auto.gci as gci_module
 from cae_auto.gci import (
     classify_and_order,
     effective_refinement_ratio,
@@ -122,6 +123,66 @@ def test_missing_or_non_finite_inputs_unknown() -> None:
     assert rec2["verdict"] == "unknown"
     rec3 = evaluate_metric_gci([0.0, 0.0, 0.0], [2.0, 1.0, 0.5], None)
     assert rec3["verdict"] in ("fail", "unknown")
+
+
+def test_classify_and_order_uniform_keys_and_no_dead_p_min() -> None:
+    # P2-1: P_MIN is dead and removed; every branch must expose the same keys
+    # including rho so consumers never hit KeyError.
+    assert not hasattr(gci_module, "P_MIN")
+    expected_keys = {"type", "monotonic", "p", "p_status", "rho", "iterations"}
+    cases = [
+        (float("nan"), 1.0, 2.0, 2.0, 2.0),  # invalid_input
+        (5.0, 5.0, 5.0, 2.0, 2.0),  # zero_change
+        (1.0, 1.0, 2.0, 2.0, 2.0),  # eps21_zero
+        (1.0, 1.2, 1.1, 2.0, 2.0),  # oscillatory_divergence
+        (1.0, 1.3, 1.35, 2.0, 2.0),  # monotonic_divergence
+        (1.0, 1.2, 0.9, 2.0, 2.0),  # oscillatory_convergence
+        (0.97050, 0.96854, 0.96178, 2.0, 2.0),  # monotonic_convergence
+    ]
+    for args in cases:
+        record = classify_and_order(*args)
+        assert set(record) == expected_keys, record
+        assert "rho" in record
+
+    degenerate = classify_and_order(1.0, 2.0, 1.0, 2.0, 2.0)
+    assert degenerate["p_status"] == "rho_degenerate"
+    assert set(degenerate) == expected_keys
+    nonfinite_rho = classify_and_order(1.0, float("nan"), 2.0, 2.0, 2.0)
+    assert nonfinite_rho["rho"] is None
+    assert set(nonfinite_rho) == expected_keys
+
+
+def test_zero_scale_is_fail_closed_for_both_two_and_three_levels() -> None:
+    # P2-2: all-zero scale semantics unified as fail (zero_change remains warn,
+    # tested separately below).
+    two = evaluate_metric_gci([0.0, 0.0], [2.0, 1.0], None, p_theory=2.0)
+    assert two["verdict"] == "fail"
+    assert "zero_scale" in two["reasons"]
+    three = evaluate_metric_gci([0.0, 0.0, 0.0], [2.0, 1.0, 0.5], None, p_theory=2.0)
+    assert three["verdict"] == "fail"
+    assert "zero_scale" in three["reasons"]
+
+
+def test_p_out_of_band_warns_with_flag_not_fail() -> None:
+    # P2-3: observed p=0.8 is outside [0.5*2, 2*2]; stays warn but is explicit.
+    values = [10 + 4**0.8, 10 + 2**0.8, 11.0]
+    rec = evaluate_metric_gci(values, [4.0, 2.0, 1.0], None, p_theory=2.0, tolerance=10.0)
+    assert rec["observed_order_p"] == pytest.approx(0.8, abs=1e-6)
+    assert rec["p_in_expected_band"] is False
+    assert rec["verdict"] == "warn"
+    assert "p_out_of_reasonable_band" in rec["reasons"]
+
+
+def test_small_fine_value_uses_scale_normalizer_and_warns() -> None:
+    # P2-4: |phi1| ~ 0 falls back to scale normalizer; result must not pass.
+    rec = evaluate_metric_gci(
+        [4.0, 1.0, 1e-12], [4.0, 2.0, 1.0], None, p_theory=2.0, tolerance=10.0
+    )
+    assert rec["normalizer"] == "scale"
+    assert "normalization_fallback" in rec["reasons"]
+    assert rec["gci_fine_pct"] is not None
+    assert rec["verdict"] in ("warn", "fail")
+    assert rec["verdict"] != "pass"
 
 
 def test_summarize_roles_and_grade() -> None:

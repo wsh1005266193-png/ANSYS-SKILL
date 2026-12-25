@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -72,7 +73,7 @@ def test_optimize_geometry_file_passes_isolated_command(
 
     def fake_run(command, **kwargs):
         if len(command) >= 3 and command[1] == "-c":
-            return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
         captured["command"] = command
         captured["kwargs"] = kwargs
         output_arg = Path(command[command.index("--output") + 1])
@@ -89,7 +90,7 @@ def test_optimize_geometry_file_passes_isolated_command(
         }
         return subprocess.CompletedProcess(command, 0, json.dumps(summary), "")
 
-    monkeypatch.setattr(geo.subprocess, "run", fake_run)
+    monkeypatch.setattr(geo, "_run_subprocess", fake_run)
     outcome = geo.optimize_geometry_file(
         model, output, mode="structural", config_path=cfg, timeout_s=45
     )
@@ -134,11 +135,13 @@ def test_optimize_geometry_file_surfaces_rejection(
     model.write_bytes(b"fake")
 
     def fake_fail(command, **kwargs):
+        if len(command) >= 3 and command[1] == "-c":
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
         return subprocess.CompletedProcess(
             command, 2, json.dumps({"status": "rejected", "error": "bad config"}), ""
         )
 
-    monkeypatch.setattr(geo.subprocess, "run", fake_fail)
+    monkeypatch.setattr(geo, "_run_subprocess", fake_fail)
     with pytest.raises(geo.GeometryOptimizationError, match="bad config"):
         geo.optimize_geometry_file(model, tmp_path / "out.step", mode="structural")
 
@@ -155,7 +158,7 @@ def test_optimize_geometry_file_surfaces_timeout(
     def fake_timeout(command, **kwargs):
         raise subprocess.TimeoutExpired(command, kwargs["timeout"])
 
-    monkeypatch.setattr(geo.subprocess, "run", fake_timeout)
+    monkeypatch.setattr(geo, "_run_subprocess", fake_timeout)
     with pytest.raises(geo.GeometryOptimizationError, match="超时"):
         geo.optimize_geometry_file(model, tmp_path / "out.step", timeout_s=3)
 
@@ -202,7 +205,7 @@ def test_probe_optimizer_python_uses_isolated_env(
         captured["kwargs"] = kwargs
         return subprocess.CompletedProcess(command, 0, "/fake/prefix\n", "")
 
-    monkeypatch.setattr(geo.subprocess, "run", fake_run)
+    monkeypatch.setattr(geo, "_run_subprocess", fake_run)
     geo.probe_optimizer_python(python_exe, timeout_s=5)
     env = captured["kwargs"]["env"]
     assert "PYTHONPATH" not in env
@@ -234,7 +237,7 @@ def test_optimize_failure_cleans_partial_and_keeps_target_absent(
 
     def fake_run(command, **kwargs):
         if len(command) >= 3 and command[1] == "-c":
-            return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
         out_arg = Path(command[command.index("--output") + 1])
         if failure == "missing_output":
             return subprocess.CompletedProcess(command, 0, json.dumps({"status": "succeeded"}), "")
@@ -255,7 +258,7 @@ def test_optimize_failure_cleans_partial_and_keeps_target_absent(
         }
         return subprocess.CompletedProcess(command, 0, json.dumps(summary), "")
 
-    monkeypatch.setattr(geo.subprocess, "run", fake_run)
+    monkeypatch.setattr(geo, "_run_subprocess", fake_run)
     with pytest.raises(geo.GeometryOptimizationError):
         geo.optimize_geometry_file(model, output, mode="structural")
     assert not output.exists()
@@ -276,7 +279,7 @@ def test_optimize_failure_never_removes_pre_existing_target(
     def fail_if_called(command, **kwargs):  # pragma: no cover - must not run
         raise AssertionError("subprocess must not be launched when target exists")
 
-    monkeypatch.setattr(geo.subprocess, "run", fail_if_called)
+    monkeypatch.setattr(geo, "_run_subprocess", fail_if_called)
     with pytest.raises(geo.GeometryOptimizationError, match="已存在"):
         geo.optimize_geometry_file(model, output)
     assert output.read_bytes() == b"existing-valid-output"
@@ -368,20 +371,22 @@ def test_inspect_geometry_file_validates_counts(
 
     def fake_run(command, **kwargs):
         if len(command) >= 3 and command[1] == "-c":
-            return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
         captured["command"] = command
         return subprocess.CompletedProcess(command, 0, json.dumps({"counts": {"solids": 1}}), "")
 
-    monkeypatch.setattr(geo.subprocess, "run", fake_run)
+    monkeypatch.setattr(geo, "_run_subprocess", fake_run)
     payload = geo.inspect_geometry_file(model, timeout_s=12)
     assert payload["counts"]["solids"] == 1
     command = captured["command"]
     assert command[1:6] == ["-X", "utf8", "-m", "sim_geom_opt", "inspect"]
 
     def bad_run(command, **kwargs):
+        if len(command) >= 3 and command[1] == "-c":
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
         return subprocess.CompletedProcess(command, 0, json.dumps({"counts": {"solids": 0}}), "")
 
-    monkeypatch.setattr(geo.subprocess, "run", bad_run)
+    monkeypatch.setattr(geo, "_run_subprocess", bad_run)
     with pytest.raises(geo.GeometryOptimizationError, match="counts.solids"):
         geo.inspect_geometry_file(model)
 
@@ -422,7 +427,7 @@ def test_assemble_geometry_parts_accepts_and_validates_payload(
 
     def fake_run(command, **kwargs):
         if len(command) >= 3 and command[1] == "-c":
-            return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
         captured["command"] = command
         partial = Path(command[command.index("--output") + 1])
         partial.write_bytes(b"assembled")
@@ -430,7 +435,7 @@ def test_assemble_geometry_parts_accepts_and_validates_payload(
             command, 0, json.dumps(_valid_assembly_summary(partial, parts)), ""
         )
 
-    monkeypatch.setattr(geo.subprocess, "run", fake_run)
+    monkeypatch.setattr(geo, "_run_subprocess", fake_run)
     payload = geo.assemble_geometry_parts(parts, out, timeout_s=33)
     assert payload["status"] == "succeeded"
     assert payload["solid_count"] == 2
@@ -455,14 +460,14 @@ def test_assemble_geometry_parts_accepts_and_validates_payload(
 
     def wrong_count(command, **kwargs):
         if len(command) >= 3 and command[1] == "-c":
-            return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
         partial = Path(command[command.index("--output") + 1])
         partial.write_bytes(b"assembled")
         summary = _valid_assembly_summary(partial, parts)
         summary["solid_count"] = 1
         return subprocess.CompletedProcess(command, 0, json.dumps(summary), "")
 
-    monkeypatch.setattr(geo.subprocess, "run", wrong_count)
+    monkeypatch.setattr(geo, "_run_subprocess", wrong_count)
     with pytest.raises(geo.GeometryOptimizationError, match="solid_count"):
         geo.assemble_geometry_parts(parts, out2)
     assert not out2.exists()
@@ -472,15 +477,15 @@ def test_assemble_geometry_parts_accepts_and_validates_payload(
 
     def wrong_order(command, **kwargs):
         if len(command) >= 3 and command[1] == "-c":
-            return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
         partial = Path(command[command.index("--output") + 1])
         partial.write_bytes(b"assembled")
         summary = _valid_assembly_summary(partial, parts)
         summary["parts"][1]["id"] = "wrong"
         return subprocess.CompletedProcess(command, 0, json.dumps(summary), "")
 
-    monkeypatch.setattr(geo.subprocess, "run", wrong_order)
-    with pytest.raises(geo.GeometryOptimizationError, match="声明顺序"):
+    monkeypatch.setattr(geo, "_run_subprocess", wrong_order)
+    with pytest.raises(geo.GeometryOptimizationError, match="不在请求子零件"):
         geo.assemble_geometry_parts(parts, out3)
     assert not out3.exists()
     assert [p.name for p in tmp_path.iterdir() if ".partial" in p.name] == []
@@ -489,14 +494,14 @@ def test_assemble_geometry_parts_accepts_and_validates_payload(
 
     def rc_failure_after_write(command, **kwargs):
         if len(command) >= 3 and command[1] == "-c":
-            return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
         partial = Path(command[command.index("--output") + 1])
         partial.write_bytes(b"half-written")
         return subprocess.CompletedProcess(
             command, 3, json.dumps({"status": "rejected", "error": "assemble died"}), ""
         )
 
-    monkeypatch.setattr(geo.subprocess, "run", rc_failure_after_write)
+    monkeypatch.setattr(geo, "_run_subprocess", rc_failure_after_write)
     with pytest.raises(geo.GeometryOptimizationError, match="assemble died"):
         geo.assemble_geometry_parts(parts, out4)
     assert not out4.exists()
@@ -515,7 +520,7 @@ def test_optimize_geometry_file_accepts_partial_with_warning(
 
     def fake_run(command, **kwargs):
         if len(command) >= 3 and command[1] == "-c":
-            return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
         partial = Path(command[command.index("--output") + 1])
         partial.write_bytes(b"partial optimized")
         summary = {
@@ -531,7 +536,7 @@ def test_optimize_geometry_file_accepts_partial_with_warning(
         }
         return subprocess.CompletedProcess(command, 3, json.dumps(summary), "")
 
-    monkeypatch.setattr(geo.subprocess, "run", fake_run)
+    monkeypatch.setattr(geo, "_run_subprocess", fake_run)
     outcome = geo.optimize_geometry_file(model, output, mode="structural")
     assert outcome.status == "partial"
     assert outcome.partial_reasons == ("iteration limit reached",)
@@ -540,3 +545,216 @@ def test_optimize_geometry_file_accepts_partial_with_warning(
     payload = outcome.to_dict()
     assert payload["status"] == "partial"
     assert payload["partial_reasons"] == ["iteration limit reached"]
+
+
+def test_assemble_maps_parts_by_id_and_accepts_non_identity_solid_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, python_exe = _fake_optimizer_tree(tmp_path / "opt-home")
+    monkeypatch.setenv("SIM_GEOM_OPT_HOME", str(root))
+    monkeypatch.setenv("SIM_GEOM_OPT_PYTHON", str(python_exe))
+    first = tmp_path / "a.step"
+    second = tmp_path / "b.step"
+    first.write_bytes(b"a")
+    second.write_bytes(b"b")
+    out = tmp_path / "final.step"
+    parts = [("cavity", first), ("cover", second)]
+
+    def fake_run(command, **kwargs):
+        if len(command) >= 3 and command[1] == "-c":
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
+        partial = Path(command[command.index("--output") + 1])
+        partial.write_bytes(b"assembled")
+        summary = _valid_assembly_summary(partial, parts)
+        summary["parts"] = list(reversed(summary["parts"]))
+        summary["parts"][0]["solid_index"] = 0  # cover
+        summary["parts"][1]["solid_index"] = 1  # cavity
+        return subprocess.CompletedProcess(command, 0, json.dumps(summary), "")
+
+    monkeypatch.setattr(geo, "_run_subprocess", fake_run)
+    payload = geo.assemble_geometry_parts(parts, out)
+    assert [item["id"] for item in payload["parts"]] == ["cavity", "cover"]
+    assert {item["id"]: item["solid_index"] for item in payload["parts"]} == {
+        "cavity": 1,
+        "cover": 0,
+    }
+
+    out2 = tmp_path / "final_dup.step"
+
+    def duplicate_solid_index(command, **kwargs):
+        if len(command) >= 3 and command[1] == "-c":
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
+        partial = Path(command[command.index("--output") + 1])
+        partial.write_bytes(b"assembled")
+        summary = _valid_assembly_summary(partial, parts)
+        summary["parts"][1]["solid_index"] = summary["parts"][0]["solid_index"]
+        return subprocess.CompletedProcess(command, 0, json.dumps(summary), "")
+
+    monkeypatch.setattr(geo, "_run_subprocess", duplicate_solid_index)
+    with pytest.raises(geo.GeometryOptimizationError, match="solid_index"):
+        geo.assemble_geometry_parts(parts, out2)
+    assert not out2.exists()
+    assert [p.name for p in tmp_path.iterdir() if ".partial" in p.name] == []
+
+
+def test_parse_subskill_json_supports_logs_last_object_and_size_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {"status": "succeeded", "mode": "structural"}
+    mixed = "INFO starting optimizer\n" + json.dumps(payload) + "\nINFO done.\n"
+    assert geo._parse_subskill_json(mixed, label="inspect") == payload
+    assert geo._parse_subskill_json('{"a": 1}\n{"b": 2}\n') == {"b": 2}
+
+    monkeypatch.setattr(geo, "_MAX_SUBSKILL_STDOUT_BYTES", 16)
+    with pytest.raises(geo.GeometryOptimizationError, match="输出过大"):
+        geo._parse_subskill_json(json.dumps(payload), label="inspect")
+
+
+def test_inspect_subskill_accepts_logs_around_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, python_exe = _fake_optimizer_tree(tmp_path / "opt-home")
+    monkeypatch.setenv("SIM_GEOM_OPT_HOME", str(root))
+    monkeypatch.setenv("SIM_GEOM_OPT_PYTHON", str(python_exe))
+    model = tmp_path / "part.step"
+    model.write_bytes(b"fake")
+
+    def fake_run(command, **kwargs):
+        if len(command) >= 3 and command[1] == "-c":
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
+        stdout = "INFO importing OCP\n" + json.dumps({"counts": {"solids": 1}}) + "\nINFO done\n"
+        return subprocess.CompletedProcess(command, 0, stdout, "")
+
+    monkeypatch.setattr(geo, "_run_subprocess", fake_run)
+    payload = geo.inspect_geometry_file(model)
+    assert payload["counts"]["solids"] == 1
+
+
+def test_probe_optimizer_python_verifies_venv_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, python_exe = _fake_optimizer_tree(tmp_path / "opt-home")
+    monkeypatch.setattr(
+        geo,
+        "_run_subprocess",
+        lambda command, **kwargs: subprocess.CompletedProcess(
+            command, 0, "/system/python/prefix\n", ""
+        ),
+    )
+    with pytest.raises(geo.GeometryOptimizationError, match="sys.prefix"):
+        geo.probe_optimizer_python(python_exe, optimizer_root=root.resolve())
+
+    expected = str((root.resolve() / ".venv"))
+    monkeypatch.setattr(
+        geo,
+        "_run_subprocess",
+        lambda command, **kwargs: subprocess.CompletedProcess(
+            command, 0, expected + "\n", ""
+        ),
+    )
+    assert geo.probe_optimizer_python(python_exe, optimizer_root=root.resolve()) == expected
+
+
+def test_optimize_rejects_non_isolated_python_before_running_optimizer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, python_exe = _fake_optimizer_tree(tmp_path / "opt-home")
+    monkeypatch.setenv("SIM_GEOM_OPT_HOME", str(root))
+    monkeypatch.setenv("SIM_GEOM_OPT_PYTHON", str(python_exe))
+    model = tmp_path / "model.step"
+    model.write_bytes(b"fake")
+    output = tmp_path / "optimized.step"
+    commands: list[list[str]] = []
+
+    def wrong_prefix_run(command, **kwargs):
+        commands.append(list(command))
+        return subprocess.CompletedProcess(command, 0, "C:/Python312\n", "")
+
+    monkeypatch.setattr(geo, "_run_subprocess", wrong_prefix_run)
+    with pytest.raises(geo.GeometryOptimizationError, match="sys.prefix"):
+        geo.optimize_geometry_file(model, output)
+    assert len(commands) == 1  # only the probe ran, optimizer never launched
+    assert not output.exists()
+
+
+def test_run_subprocess_timeout_uses_process_group_and_terminates_tree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    killed: list[object] = []
+    captured: dict[str, object] = {}
+
+    class FakePopen:
+        pid = 4242
+        returncode = None
+        calls = 0
+
+        def communicate(self, timeout=None):
+            self.calls += 1
+            if self.calls == 1:
+                raise subprocess.TimeoutExpired(["cmd"], timeout)
+            return "", ""
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    proc = FakePopen()
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        return proc
+
+    monkeypatch.setattr(geo.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(geo, "_terminate_process_tree", lambda process: killed.append(process))
+    with pytest.raises(subprocess.TimeoutExpired):
+        geo._run_subprocess(["cmd"], timeout=1, env={}, cwd=None)
+    assert killed == [proc]
+    kwargs = captured["kwargs"]
+    assert isinstance(kwargs, dict)
+    if os.name == "nt":
+        assert "creationflags" in kwargs
+    else:
+        assert kwargs["start_new_session"] is True
+
+
+def test_terminate_process_tree_kills_group_and_child(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[object] = []
+
+    class FakeProc:
+        pid = 999
+        killed = False
+        waited = False
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self, timeout=None):
+            self.waited = True
+            return 0
+
+    proc = FakeProc()
+    if os.name == "nt":
+        monkeypatch.setattr(
+            geo.subprocess,
+            "run",
+            lambda command, **kwargs: events.append(list(command)),
+        )
+        geo._terminate_process_tree(proc)
+        assert events
+        command = events[0]
+        assert isinstance(command, list)
+        assert command[:2] == ["taskkill", "/F"]
+        assert "999" in command
+    else:
+        monkeypatch.setattr(geo.os, "getpgid", lambda pid: 123)
+        monkeypatch.setattr(
+            geo.os, "killpg", lambda pgid, sig: events.append((pgid, sig))
+        )
+        geo._terminate_process_tree(proc)
+        assert events and events[0][0] == 123
+    assert proc.killed and proc.waited

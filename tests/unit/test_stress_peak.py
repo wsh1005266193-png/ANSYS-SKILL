@@ -288,6 +288,12 @@ def test_locate_stress_peak_matches_face_and_suggests_refinements(
     assert result["face_location"]["axial_within_range"] is True
     assert result["length_unit"] == "mm"
     assert result["length_unit_scale_to_mm"] == 1.0
+    # P2-15: value_units/values_unit aliases stay consistent on peaks and parent.
+    assert result["top_peak"]["value_units"] == result["value_units"]
+    assert result["top_peak"]["values_unit"] == result["value_units"]
+    assert result["values_unit"] == result["value_units"]
+    assert result["top_peak"]["coord_unit"] == result["coord_units"]
+    assert result["top_peak"]["coord_units"] == result["coord_units"]
 
     refinement = result["suggested_refinements"][0]
     assert refinement["target"] == "face"
@@ -708,3 +714,319 @@ def test_locate_stress_peak_fails_closed_for_unsupported_or_missing_unit_system(
     assert result_missing["status"] == "unavailable"
     assert "unit_system_missing" in result_missing["reason"]
     assert called["count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# P2-12: RST discovery path resolution, confinement, multi-system selection
+# ---------------------------------------------------------------------------
+
+
+def test_find_rst_resolves_relative_solver_path_against_run_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cae_auto.post import peak as peak_module
+
+    run_dir = tmp_path / "run"
+    solver_dir = run_dir / "proj" / "proj_files" / "dp0" / "SYS-1" / "MECH"
+    solver_dir.mkdir(parents=True)
+    rst = solver_dir / "file.rst"
+    rst.write_bytes(b"fake")
+    cwd = tmp_path / "elsewhere"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    warnings: list[str] = []
+    candidates: list[str] = []
+    path, selection = peak_module._find_rst(
+        run_dir,
+        {"static_solver_files_directory": "proj/proj_files/dp0/SYS-1/MECH"},
+        warnings=warnings,
+        candidates_out=candidates,
+    )
+    assert path == rst.resolve()
+    assert selection == "results.static_solver_files_directory"
+    assert candidates == [str(rst.resolve())]
+    assert warnings == []
+
+
+def test_find_rst_rejects_results_path_outside_run_dir(tmp_path: Path) -> None:
+    from cae_auto.post import peak as peak_module
+
+    outside_solver = tmp_path / "outside" / "MECH"
+    outside_solver.mkdir(parents=True)
+    (outside_solver / "file.rst").write_bytes(b"fake")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    warnings: list[str] = []
+    candidates: list[str] = []
+    path, selection = peak_module._find_rst(
+        run_dir,
+        {"static_solver_files_directory": str(outside_solver)},
+        warnings=warnings,
+        candidates_out=candidates,
+    )
+    assert path is None
+    assert selection == "no_rst_found"
+    assert candidates == []
+    assert any("run 目录之外" in warning for warning in warnings)
+
+
+def _make_system_rst(run_dir: Path, system: str) -> Path:
+    solver_dir = run_dir / "proj" / "proj_files" / "dp0" / system / "MECH"
+    solver_dir.mkdir(parents=True)
+    path = solver_dir / "file.rst"
+    path.write_bytes(b"fake")
+    return path
+
+
+def test_find_rst_multi_system_selection_is_explicit(tmp_path: Path) -> None:
+    from cae_auto.post import peak as peak_module
+
+    run_dir = tmp_path / "run"
+    sys2 = _make_system_rst(run_dir, "SYS-2")
+    warnings: list[str] = []
+    candidates: list[str] = []
+    path, selection = peak_module._find_rst(
+        run_dir, None, warnings=warnings, candidates_out=candidates
+    )
+    assert path == sys2.resolve()
+    assert selection == "proj_glob"
+    assert warnings == []
+
+    sys1 = _make_system_rst(run_dir, "SYS-1")
+    warnings.clear()
+    candidates.clear()
+    path, selection = peak_module._find_rst(
+        run_dir, None, warnings=warnings, candidates_out=candidates
+    )
+    assert path == sys1.resolve()
+    assert selection == "proj_glob_prefer_SYS-1"
+    assert set(candidates) == {str(sys1.resolve()), str(sys2.resolve())}
+    assert any("SYS-1" in warning and "候选" in warning for warning in warnings)
+
+
+def test_find_rst_without_sys1_multiple_warns_and_picks_sorted_first(
+    tmp_path: Path,
+) -> None:
+    from cae_auto.post import peak as peak_module
+
+    run_dir = tmp_path / "run"
+    sys2 = _make_system_rst(run_dir, "SYS-2")
+    sys3 = _make_system_rst(run_dir, "SYS-3")
+    warnings: list[str] = []
+    candidates: list[str] = []
+    path, selection = peak_module._find_rst(
+        run_dir, None, warnings=warnings, candidates_out=candidates
+    )
+    assert path == min(sys2.resolve(), sys3.resolve())
+    assert selection == "proj_glob_first_of_multiple"
+    assert len(candidates) == 2
+    assert any("无 SYS-1" in warning and "排序" in warning for warning in warnings)
+
+
+def test_locate_stress_peak_surfaces_candidates_and_selection_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import cae_auto.post.peak as peak_module
+
+    run_dir = _write_location_run_dir(tmp_path, _inventory_fixture())
+    sys2 = _make_system_rst(run_dir, "SYS-2")
+    monkeypatch.setattr(peak_module, "locate_top_peak_nodes", _fake_peak_result)
+    result = locate_stress_peak(run_dir, kind="nodal", top_n=1)
+    assert result["status"] == "ok"
+    assert result["rst_selection"] == "proj_glob_prefer_SYS-1"
+    assert len(result["rst_candidates"]) == 2
+    assert str(sys2.resolve()) in result["rst_candidates"]
+    assert any("候选" in warning for warning in result["warnings"])
+
+
+# ---------------------------------------------------------------------------
+# P2-13: corrupt inputs stay diagnosable; programming errors are not swallowed
+# ---------------------------------------------------------------------------
+
+
+def test_locate_stress_peak_records_corrupt_input_diagnostics(tmp_path: Path) -> None:
+    run_dir = tmp_path / "corrupt"
+    (run_dir / "input").mkdir(parents=True)
+    (run_dir / "results.json").write_text("{not-json", encoding="utf-8")
+    (run_dir / "input" / "case_snapshot.yaml").write_text(
+        "mesh: [unclosed", encoding="utf-8"
+    )
+    (run_dir / "input" / "inventory_snapshot.json").write_text(
+        "[1, 2, 3]", encoding="utf-8"
+    )
+    result = locate_stress_peak(run_dir)
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "no_rst_found"
+    assert any("results.json" in warning and "JSONDecodeError" in warning for warning in result["warnings"])
+    assert any("case_snapshot.yaml" in warning for warning in result["warnings"])
+    assert any(
+        "inventory_snapshot.json" in warning and "顶层不是" in warning
+        for warning in result["warnings"]
+    )
+
+
+def test_locate_stress_peak_propagates_unexpected_programming_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import cae_auto.post.peak as peak_module
+
+    run_dir = _make_peak_run_dir(tmp_path)
+
+    def buggy(rst_path: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("programming bug")
+
+    monkeypatch.setattr(peak_module, "locate_top_peak_nodes", buggy)
+    with pytest.raises(RuntimeError, match="programming bug"):
+        locate_stress_peak(run_dir)
+
+
+def test_locate_stress_peak_expected_errors_still_fall_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import cae_auto.post.peak as peak_module
+    from cae_auto.post.rst_reader import RstReadError
+
+    run_dir = _make_peak_run_dir(tmp_path)
+
+    def rst_fail(rst_path: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RstReadError("bad rst")
+
+    monkeypatch.setattr(peak_module, "locate_top_peak_nodes", rst_fail)
+    result = locate_stress_peak(run_dir)
+    assert result["status"] == "unavailable"
+    assert result["reason"].startswith("rst_read_error: RstReadError")
+    assert result["results_fallback"]["value_Pa"] == pytest.approx(462324.702569243)
+
+    def value_fail(rst_path: Any, **kwargs: Any) -> dict[str, Any]:
+        raise ValueError("bad set index")
+
+    monkeypatch.setattr(peak_module, "locate_top_peak_nodes", value_fail)
+    result_value = locate_stress_peak(run_dir)
+    assert result_value["status"] == "unavailable"
+    assert result_value["reason"].startswith("peak_locate_error: ValueError")
+
+
+# ---------------------------------------------------------------------------
+# P2-14: relative radius tolerance and finite checks
+# ---------------------------------------------------------------------------
+
+
+def test_matching_radius_faces_uses_relative_tolerance_and_finite_checks() -> None:
+    from cae_auto.post import peak as peak_module
+
+    inventory = {
+        "bodies": [
+            {
+                "index": 0,
+                "faces": [
+                    {"id": 1, "surface_type": "GeoSurfaceCylinder", "radius_raw": 1.7},
+                    {"id": 2, "surface_type": "GeoSurfaceCylinder", "radius_raw": 1.700005},
+                    {"id": 3, "surface_type": "GeoSurfaceCylinder", "radius_raw": 1.70005},
+                    {"id": 4, "surface_type": "GeoSurfaceCylinder", "radius_raw": float("nan")},
+                ],
+            }
+        ]
+    }
+    # 5e-6 relative is inside 1e-5 relative tolerance; 5e-5 is outside.
+    assert peak_module._matching_radius_faces(
+        inventory, body_index=0, radius_mm=1.7
+    ) == [1, 2]
+    assert peak_module._matching_radius_faces(
+        inventory, body_index=0, radius_mm=float("nan")
+    ) == []
+    assert peak_module._matching_radius_faces(
+        inventory, body_index=0, radius_mm=float("inf")
+    ) == []
+    with pytest.raises(ValueError, match="coord_scale_mm"):
+        peak_module._matching_radius_faces(
+            inventory, body_index=0, radius_mm=1.7, coord_scale_mm=float("nan")
+        )
+    with pytest.raises(ValueError, match="tol_mm"):
+        peak_module._matching_radius_faces(
+            inventory, body_index=0, radius_mm=1.7, tol_mm=float("inf")
+        )
+    location = peak_module._locate_face(
+        [float("nan"), 0.0, 0.0], inventory, tol_mm=1e-3
+    )
+    assert location == {"located": False, "reason": "peak_coord_nonfinite"}
+    with pytest.raises(ValueError, match="tol_mm"):
+        peak_module._locate_face([1.7, 0.0, 0.0], inventory, tol_mm=float("nan"))
+
+
+# ---------------------------------------------------------------------------
+# P2-15: dynamic tier note
+# ---------------------------------------------------------------------------
+
+
+def test_suggest_refinements_note_is_dynamic_for_other_radius() -> None:
+    from cae_auto.post import peak as peak_module
+
+    inventory = {
+        "bodies": [
+            {
+                "index": 0,
+                "faces": [
+                    {"id": 1, "surface_type": "GeoSurfaceCylinder", "radius_raw": 3.0}
+                ],
+            }
+        ]
+    }
+    result = peak_module._suggest_refinements(
+        {"located": True, "face_id": 1, "body_index": 0, "radius_mm": 3.0},
+        inventory,
+    )
+    tier = result["tier_suggestion"]
+    assert tier["tier_sizes_mm"] == pytest.approx([1.57, 1.06, 0.74])
+    assert "R=3 mm" in tier["note"]
+    assert "1.57" in tier["note"]
+    assert "0.89" not in tier["note"]
+    assert "R=1.7" not in tier["note"]
+
+
+# ---------------------------------------------------------------------------
+# P2-16: package exports and lazy imports
+# ---------------------------------------------------------------------------
+
+
+def test_post_package_exports_locate_top_peak_nodes_and_lazy_helpers() -> None:
+    import cae_auto.post as post_pkg
+    from cae_auto.post import peak as peak_pkg
+    from cae_auto.post import viz_export as viz_pkg
+
+    assert post_pkg.locate_top_peak_nodes is rst_reader.locate_top_peak_nodes
+    assert "locate_top_peak_nodes" in post_pkg.__all__
+    assert "locate_stress_peak" in post_pkg.__all__
+    assert "export_run_viz" in post_pkg.__all__
+    assert post_pkg.locate_stress_peak is peak_pkg.locate_stress_peak
+    assert post_pkg.export_run_viz is viz_pkg.export_run_viz
+    assert post_pkg.VizExportError is viz_pkg.VizExportError
+    with pytest.raises(AttributeError):
+        getattr(post_pkg, "not_a_real_export")
+
+
+def test_post_package_import_is_lazy_for_peak_yaml_and_viz() -> None:
+    import os
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[2]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(root / "src") + os.pathsep + env.get("PYTHONPATH", "")
+    code = (
+        "import sys; import cae_auto.post as post; "
+        "assert 'yaml' not in sys.modules, 'yaml imported eagerly'; "
+        "assert 'cae_auto.post.peak' not in sys.modules, 'peak imported eagerly'; "
+        "assert 'cae_auto.post.viz_export' not in sys.modules; "
+        "assert hasattr(post, 'locate_top_peak_nodes'); "
+        "assert callable(post.locate_stress_peak); "
+        "assert callable(post.export_run_viz)"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr

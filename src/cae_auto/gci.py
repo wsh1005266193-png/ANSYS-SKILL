@@ -13,8 +13,27 @@ from typing import Any, Mapping, Sequence
 
 EPS_ZERO_REL = 1e-12
 RHO_TOL = 1e-9
-P_MIN = 0.1
 P_MAX = 50.0
+
+
+def _order_result(
+    *,
+    type: str,
+    monotonic: bool | None,
+    p: float | None,
+    p_status: str,
+    rho: float | None = None,
+    iterations: int | None = None,
+) -> dict[str, Any]:
+    """Return a uniform classify_and_order record (all keys always present)."""
+    return {
+        "type": type,
+        "monotonic": monotonic,
+        "p": p,
+        "p_status": p_status,
+        "rho": rho,
+        "iterations": iterations,
+    }
 
 
 def _finite(value: Any) -> float | None:
@@ -54,53 +73,118 @@ def classify_and_order(
     if not all(math.isfinite(v) for v in vals) or not all(
         math.isfinite(float(r)) and float(r) > 1.0 for r in (r21, r32)
     ):
-        return {"type": "invalid_input", "monotonic": None, "p": None, "p_status": "invalid_input"}
+        return _order_result(
+            type="invalid_input", monotonic=None, p=None, p_status="invalid_input"
+        )
     eps21 = phi2 - phi1
     eps32 = phi3 - phi2
     scale = max(abs(phi1), abs(phi2), abs(phi3), 1e-300)
     if abs(eps21) <= EPS_ZERO_REL * scale and abs(eps32) <= EPS_ZERO_REL * scale:
-        return {"type": "zero_change", "monotonic": True, "p": None, "p_status": "zero_change"}
+        return _order_result(
+            type="zero_change", monotonic=True, p=None, p_status="zero_change"
+        )
     if abs(eps21) <= EPS_ZERO_REL * scale:
-        return {"type": "non_asymptotic", "monotonic": None, "p": None, "p_status": "eps21_zero"}
+        return _order_result(
+            type="non_asymptotic", monotonic=None, p=None, p_status="eps21_zero"
+        )
     rho = eps32 / eps21
     if not math.isfinite(rho) or abs(rho) <= RHO_TOL or abs(abs(rho) - 1.0) <= RHO_TOL:
-        return {"type": "non_asymptotic", "monotonic": None, "p": None, "p_status": "rho_degenerate"}
+        return _order_result(
+            type="non_asymptotic",
+            monotonic=None,
+            p=None,
+            p_status="rho_degenerate",
+            rho=rho if math.isfinite(rho) else None,
+        )
     if rho > 1.0:
         ctype, s, mono = "monotonic_convergence", 1.0, True
     elif rho > 0.0:
-        return {
-            "type": "monotonic_divergence",
-            "monotonic": False,
-            "p": math.log(rho) / math.log(r21),
-            "p_status": "negative",
-            "rho": rho,
-        }
+        return _order_result(
+            type="monotonic_divergence",
+            monotonic=False,
+            p=math.log(rho) / math.log(r21),
+            p_status="negative",
+            rho=rho,
+        )
     elif rho < -1.0:
         ctype, s, mono = "oscillatory_convergence", -1.0, False
     else:
-        return {"type": "oscillatory_divergence", "monotonic": False, "p": None, "p_status": "oscillatory_divergence", "rho": rho}
+        return _order_result(
+            type="oscillatory_divergence",
+            monotonic=False,
+            p=None,
+            p_status="oscillatory_divergence",
+            rho=rho,
+        )
 
     p = math.log(rho) / math.log(r21) if s > 0 else 2.0
     if not math.isfinite(p):
-        return {"type": ctype, "monotonic": mono, "p": None, "p_status": "iteration_failed", "rho": rho}
+        return _order_result(
+            type=ctype,
+            monotonic=mono,
+            p=None,
+            p_status="iteration_failed",
+            rho=rho,
+        )
     for iteration in range(1, max_iter + 1):
         try:
             numerator = r21 ** p - s
             denominator = r32 ** p - s
             if numerator <= 0.0 or denominator <= 0.0:
-                return {"type": ctype, "monotonic": mono, "p": None, "p_status": "iteration_failed", "rho": rho, "iterations": iteration}
+                return _order_result(
+                    type=ctype,
+                    monotonic=mono,
+                    p=None,
+                    p_status="iteration_failed",
+                    rho=rho,
+                    iterations=iteration,
+                )
             q = math.log(numerator / denominator)
             p_new = (math.log(abs(rho)) + q) / math.log(r21)
         except (ValueError, OverflowError, ZeroDivisionError):
-            return {"type": ctype, "monotonic": mono, "p": None, "p_status": "iteration_failed", "rho": rho, "iterations": iteration}
+            return _order_result(
+                type=ctype,
+                monotonic=mono,
+                p=None,
+                p_status="iteration_failed",
+                rho=rho,
+                iterations=iteration,
+            )
         if not math.isfinite(p_new) or p_new <= 0.0:
-            return {"type": ctype, "monotonic": mono, "p": None, "p_status": "iteration_failed", "rho": rho, "iterations": iteration}
+            return _order_result(
+                type=ctype,
+                monotonic=mono,
+                p=None,
+                p_status="iteration_failed",
+                rho=rho,
+                iterations=iteration,
+            )
         if p_new > P_MAX:
-            return {"type": ctype, "monotonic": mono, "p": None, "p_status": "p_unbounded", "rho": rho, "iterations": iteration}
+            return _order_result(
+                type=ctype,
+                monotonic=mono,
+                p=None,
+                p_status="p_unbounded",
+                rho=rho,
+                iterations=iteration,
+            )
         if abs(p_new - p) <= tol:
-            return {"type": ctype, "monotonic": mono, "p": p_new, "p_status": "observed", "rho": rho, "iterations": iteration}
+            return _order_result(
+                type=ctype,
+                monotonic=mono,
+                p=p_new,
+                p_status="observed",
+                rho=rho,
+                iterations=iteration,
+            )
         p = p_new
-    return {"type": ctype, "monotonic": mono, "p": None, "p_status": "iteration_failed", "rho": rho}
+    return _order_result(
+        type=ctype,
+        monotonic=mono,
+        p=None,
+        p_status="iteration_failed",
+        rho=rho,
+    )
 
 
 def metric_role(name: str) -> str:
@@ -139,7 +223,18 @@ def evaluate_metric_gci(
     p_band: tuple[float, float] = (0.5, 2.0),
     role: str = "secondary",
 ) -> dict[str, Any]:
-    """Evaluate one QoI across coarse->fine levels (2 or >=3 levels)."""
+    """Evaluate one QoI across coarse->fine levels (2 or >=3 levels).
+
+    Zero/degenerate semantics (fixed by tests):
+    - all-zero scale (``zero_scale``): ``fail`` in both 2-level and >=3-level
+      branches (fail-closed; no meaningful scale exists);
+    - identical nonzero levels (``zero_change``, >=3 levels): ``warn`` with
+      ``gci_fine_pct=0.0`` (converged-or-invariant is not proven but not a
+      scale failure);
+    - ``crosses_zero`` / ``p_out_of_reasonable_band`` / ``normalization_fallback``
+      stay soft reasons (``warn``) rather than hard fail: the verdict cannot be
+      ``pass`` and ``reasons`` records why the GCI number is not trustworthy.
+    """
     values = [_finite(v) for v in values_coarse_to_fine]
     sizes = [_finite(v) for v in sizes_coarse_to_fine]
     if len(values) < 2 or len(sizes) != len(values):
@@ -176,12 +271,17 @@ def evaluate_metric_gci(
         reasons: list[str] = []
         crosses_zero = bool(min(v3) < 0.0 < max(v3))
         if crosses_zero:
+            # P2-3: relative error is not reliable across a sign change; keep
+            # as a warn-level reason (crosses_zero=True), never pass.
             reasons.append("crosses_zero")
         if scale <= 1e-300:
             return {"role": role, "metric_role": role, "verdict": "fail", "reasons": ["zero_scale"]}
         if abs(phi1) > 1e-8 * scale:
             normalizer, denom = "fine", abs(phi1)
         else:
+            # P2-4: fine value is numerically ~0; normalizing by scale may
+            # underestimate e_a.  Keep the computation for auditability but
+            # force a non-pass warn reason (never silently pass).
             normalizer, denom = "scale", scale
             reasons.append("normalization_fallback")
         if denom <= 1e-300:
@@ -249,6 +349,8 @@ def evaluate_metric_gci(
         p = float(order["p"])
         p_in_band = bool(p_band[0] * p_theory <= p <= p_band[1] * p_theory)
         if not p_in_band:
+            # P2-3: out-of-band p is a warning (not hard fail by policy); the
+            # record carries p_in_expected_band=False and never reaches pass.
             reasons.append("p_out_of_reasonable_band")
         if r21 < warn_r or r32 < warn_r:
             reasons.append("refinement_ratio_too_small")
@@ -358,9 +460,11 @@ def evaluate_metric_gci(
     scale = max(abs(phi1), abs(phi2), 1e-300)
     crosses_zero = bool(min(phi1, phi2) < 0.0 < max(phi1, phi2))
     if crosses_zero:
+        # Same warn-level contract as the >=3-level branch (P2-3).
         reasons.append("crosses_zero")
     if scale <= 1e-300:
-        return {"role": role, "metric_role": role, "verdict": "unknown", "reasons": ["zero_scale"]}
+        # P2-2: unified fail-closed zero-scale semantics with the >=3-level branch.
+        return {"role": role, "metric_role": role, "verdict": "fail", "reasons": ["zero_scale"]}
     if abs(phi1) > 1e-8 * scale:
         normalizer, denom = "fine", abs(phi1)
     else:

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -21,25 +22,35 @@ from cae_auto.run_manifest import (
     write_manifest_atomic,
 )
 
-from cae_auto.paths import get_mesh_run_root
-
-# Legacy import-time alias; runners resolve get_mesh_run_root() at call time.
-DEFAULT_RUN_ROOT = get_mesh_run_root()
 TOOL_NAME = "cae-auto-mesh"
 _NAME_PATTERN = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
 _GEOMETRY_SUFFIXES = {".step", ".stp", ".x_t", ".x_b", ".parasolid", ".igs", ".iges", ".sat", ".sldprt", ".sldasm"}
 
 
+def _validate_name(name: Any, label: str) -> str:
+    if not isinstance(name, str) or not _NAME_PATTERN.match(name):
+        raise ValueError(
+            f"{label} 必须匹配 [A-Za-z0-9][A-Za-z0-9_.-]{{0,63}}"
+        )
+    if ".." in name or name.endswith("."):
+        raise ValueError(f"{label} 不得包含连续点 '..' 或以 '.' 结尾: {name!r}")
+    stem = name.split(".", 1)[0].upper()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        raise ValueError(f"{label} 不得使用 Windows 保留设备名: {name!r}")
+    return name
+
+
 def validate_run_id(run_id: str) -> str:
-    if not isinstance(run_id, str) or not _NAME_PATTERN.match(run_id):
-        raise ValueError("run_id 必须匹配 [A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
-    return run_id
+    return _validate_name(run_id, "run_id")
 
 
 def validate_case_id(case_id: str) -> str:
-    if not isinstance(case_id, str) or not _NAME_PATTERN.match(case_id):
-        raise ValueError("case_id 必须匹配 [A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
-    return case_id
+    return _validate_name(case_id, "case_id")
 
 
 def ensure_ascii_path(path: str | Path, label: str) -> Path:
@@ -61,22 +72,41 @@ def new_run_dir(run_root: str | Path, case_id: str, run_id: str) -> Path:
     return run_dir
 
 
-def write_json(path: str | Path, payload: Any) -> Path:
-    """Atomically write strict JSON (NaN/Infinity are rejected, temp+replace)."""
+def atomic_write_bytes(path: str | Path, data: bytes) -> Path:
+    """Write bytes atomically: same-directory temp + fsync + ``os.replace``.
+
+    On any failure the temp file is removed and an existing target is left
+    untouched, so evidence files never contain half-written content.
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=False, allow_nan=False) + "\n"
-    temp = target.with_name(target.name + f".tmp.{os.getpid()}")
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+    )
+    temp = Path(temp_name)
     try:
-        temp.write_text(text, encoding="utf-8")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(temp, target)
-    finally:
-        if temp.exists():
-            try:
-                temp.unlink()
-            except OSError:
-                pass
+    except BaseException:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        raise
     return target
+
+
+def atomic_write_text(path: str | Path, text: str, *, encoding: str = "utf-8") -> Path:
+    return atomic_write_bytes(path, text.encode(encoding))
+
+
+def write_json(path: str | Path, payload: Any) -> Path:
+    """Atomically write strict JSON (NaN/Infinity rejected, fsync + replace)."""
+    text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=False, allow_nan=False) + "\n"
+    return atomic_write_text(path, text, encoding="utf-8")
 
 
 def snapshot_inputs(
@@ -87,7 +117,7 @@ def snapshot_inputs(
     spec_bytes: bytes | None = None,
     inventory_bytes: bytes | None = None,
 ) -> None:
-    """Write the spec/inventory used for this run into ``run_dir/input``.
+    """Write the spec/inventory used for this run into ``run_dir/input`` atomically.
 
     When ``spec_bytes``/``inventory_bytes`` are supplied (captured before the
     ANSYS launch) the snapshot is exactly the content that was planned on,
@@ -95,17 +125,19 @@ def snapshot_inputs(
     """
     input_dir = Path(run_dir) / "input"
     input_dir.mkdir(parents=True, exist_ok=True)
-    spec_target = input_dir / "mesh_spec_snapshot.yaml"
-    if spec_bytes is not None:
-        spec_target.write_bytes(spec_bytes)
-    else:
-        shutil.copy2(Path(spec_source).resolve(), spec_target)
+    spec_data = (
+        spec_bytes
+        if spec_bytes is not None
+        else Path(spec_source).resolve().read_bytes()
+    )
+    atomic_write_bytes(input_dir / "mesh_spec_snapshot.yaml", spec_data)
     if inventory_path is not None:
-        inventory_target = input_dir / "inventory_snapshot.json"
-        if inventory_bytes is not None:
-            inventory_target.write_bytes(inventory_bytes)
-        else:
-            shutil.copy2(Path(inventory_path).resolve(), inventory_target)
+        inventory_data = (
+            inventory_bytes
+            if inventory_bytes is not None
+            else Path(inventory_path).resolve().read_bytes()
+        )
+        atomic_write_bytes(input_dir / "inventory_snapshot.json", inventory_data)
 
 
 def _input_role(name: str) -> str:
@@ -252,13 +284,3 @@ def discard_partial_run_dir(run_dir: str | Path) -> bool:
         return True
     except OSError:
         return False
-
-
-def relative_artifact_urls(run_dir: str | Path, names: Mapping[str, str]) -> dict[str, str]:
-    run = Path(run_dir)
-    out: dict[str, str] = {}
-    for key, name in names.items():
-        candidate = run / name
-        if candidate.is_file():
-            out[key] = str(candidate)
-    return out

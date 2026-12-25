@@ -1132,3 +1132,336 @@ def test_report_rows_include_adaptive_sizing_and_separate_order_flags() -> None:
         assumptions=(),
     )
     assert "UseAdaptiveSizing" in report
+
+
+# ===========================================================================
+# P2 cleanup regression tests (2026-12-25 meshing review)
+# ===========================================================================
+
+
+def test_run_support_and_dead_meshing_helpers_are_removed() -> None:
+    from cae_auto.meshing.backends import mechanical_study
+    from cae_auto.meshing.thermal import contract as thermal_contract
+
+    assert not hasattr(run_support, "DEFAULT_RUN_ROOT")
+    assert not hasattr(run_support, "relative_artifact_urls")
+    assert not hasattr(mechanical_study, "DEFAULT_RUN_ROOT")
+    assert not hasattr(mesh_cli, "DEFAULT_RUN_ROOT")
+    assert not hasattr(thermal_contract, "_load_thermal_solid")
+
+
+def test_runner_resolves_mesh_run_root_from_env_at_call_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _ascii_root(tmp_path)
+    monkeypatch.setenv("CAE_AUTO_MESH_RUN_ROOT", str(root))
+    spec = _write_structural_spec(tmp_path / "specs_env", case_id="case_envroot")
+    calls = _install_single_batch(
+        monkeypatch, lambda plan: _record_for("medium", plan, nodes=200, elements=100)
+    )
+    outcome = structural_runner.run_structural_mesh(spec.source_path, run_id="env01")
+    assert Path(outcome["run_dir"]) == root / "case_envroot" / "env01"
+    assert calls and Path(calls[0]["run_dir"]) == root / "case_envroot" / "env01"
+
+
+def test_runner_assumptions_follow_plan_use_adaptive_sizing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _ascii_root(tmp_path)
+    for adaptive, run_id in ((False, "assumpF"), (True, "assumpT")):
+        spec = _write_structural_spec(
+            tmp_path / f"specs_{run_id}",
+            case_id=f"case_{run_id}",
+            use_adaptive_sizing=adaptive,
+        )
+
+        def record_factory(plan: MechanicalMeshPlan, adaptive: bool = adaptive) -> dict[str, Any]:
+            rec = _record_for("medium", plan, nodes=200, elements=100)
+            rec["applied_global"]["use_adaptive_sizing"] = "True" if adaptive else "False"
+            return rec
+
+        _install_single_batch(monkeypatch, record_factory)
+        outcome = structural_runner.run_structural_mesh(
+            spec.source_path, run_id=run_id, run_root=root
+        )
+        assert outcome["status"] == "succeeded"
+        audit = json.loads(Path(outcome["quality_path"]).read_text(encoding="utf-8"))
+        assumptions = " ".join(audit["assumptions"])
+        report = Path(outcome["report_path"]).read_text(encoding="utf-8")
+        assert audit["plan_audit"]["bbox_limitation"]
+        if adaptive:
+            assert "use_adaptive_sizing=true" in assumptions
+            assert "显式关闭 UseAdaptiveSizing" not in assumptions
+            assert "显式关闭 UseAdaptiveSizing" not in report
+        else:
+            assert "显式关闭 UseAdaptiveSizing" in assumptions
+            assert "use_adaptive_sizing=true 仅显式" not in assumptions
+
+
+
+def test_report_fmt_escapes_markdown_pipe_and_newlines() -> None:
+    assert report_mod._fmt("a|b\nc\r\nd") == "a\\|b c d"
+    assert report_mod._fmt({"k|x": "v\n1"}) == "k\\|x=v 1"
+    assert report_mod._fmt(["a|b", "c\nd"]) == "a\\|b, c d"
+
+
+def test_report_control_rows_explicit_boolean_conversion() -> None:
+    controls = {
+        "global_size_ok": "False",
+        "requested_global_size_mm": 2.0,
+        "readback_global_size_mm": 2.0,
+        "use_adaptive_sizing_ok": "False",
+        "readback_use_adaptive_sizing": "True",
+        "element_order_ok": "False",
+        "element_order_setting_ok": "True",
+        "element_order_mesh_ok": "False",
+        "refinements_ok": "False",
+        "refinement_details": [],
+        "all_ok": "False",
+    }
+    rows = {name: ok for name, _, _, ok in report_mod._control_rows(controls)}
+    assert rows["全局单元尺寸 (mm)"] is False
+    assert rows["UseAdaptiveSizing"] is False
+    assert rows["单元阶次（设置回读）"] is True
+    assert rows["单元阶次（GenerateMesh 后）"] is False
+    assert rows["局部 sizing 控制数量"] is False
+    assert rows["全部控制项回读"] is False
+    report = report_mod.render_mesh_report(
+        title="t",
+        run_info={},
+        sizing={},
+        applied_controls=controls,
+        mesh_stats={},
+        metrics={},
+        quality={"passed": "False", "failed_count": 1, "checks": []},
+        assumptions=(),
+    )
+    assert "**总体结论：FAIL**" in report
+
+
+def test_mesh_cli_parser_rejects_non_positive_timeouts(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    mesh_cli.register_mesh_subcommands(sub)
+    for flag in ("--timeout-s", "--setup-timeout-s"):
+        for bad in ("0", "-5"):
+            with pytest.raises(SystemExit) as exc_info:
+                parser.parse_args(
+                    ["mesh-structural", "spec.yaml", "--run-id", "r", flag, bad]
+                )
+            assert exc_info.value.code == 2
+            assert "正整数" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("attr", "value", "flag"),
+    [
+        ("timeout_s", 0, "--timeout-s"),
+        ("timeout_s", -1, "--timeout-s"),
+        ("setup_timeout_s", 0, "--setup-timeout-s"),
+        ("setup_timeout_s", -5, "--setup-timeout-s"),
+    ],
+)
+def test_dispatch_mesh_rejects_non_positive_timeouts(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    attr: str,
+    value: int,
+    flag: str,
+) -> None:
+    called: list[Any] = []
+    monkeypatch.setattr(
+        structural_runner,
+        "run_structural_mesh",
+        lambda *a, **k: called.append((a, k)) or {"status": "succeeded"},
+    )
+    code = mesh_cli.dispatch_mesh_command(_ns(**{attr: value}))
+    assert code == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "rejected"
+    assert flag in payload["error"]
+    assert called == []
+
+
+def test_load_yaml_mapping_rejects_duplicate_merge_keys(tmp_path: Path) -> None:
+    target = tmp_path / "dup_merge.yaml"
+    target.write_text(
+        "a: &a\n  x: 1\nb: &b\n  y: 2\nchild:\n  <<: *a\n  <<: *b\n  z: 3\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(DuplicateKeyError, match="<<") as exc_info:
+        load_yaml_mapping(target)
+    assert "重复合并键" in str(exc_info.value)
+
+
+def test_load_yaml_mapping_value_key_with_merge_counts_explicit_keys(tmp_path: Path) -> None:
+    ok = tmp_path / "value_merge_ok.yaml"
+    ok.write_text(
+        "a: &a\n  x: 1\nchild:\n  <<: *a\n  =: 2\n  y: 3\n",
+        encoding="utf-8",
+    )
+    loaded = load_yaml_mapping(ok)
+    assert loaded["child"] == {"x": 1, "=": 2, "y": 3}
+
+    dup = tmp_path / "value_merge_dup.yaml"
+    dup.write_text(
+        "a: &a\n  x: 1\nchild:\n  <<: *a\n  =: 2\n  y: 3\n  y: 4\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(DuplicateKeyError, match="'y'"):
+        load_yaml_mapping(dup)
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    ["a..b", "a.", "a...", "CON", "con.txt", "NUL", "PRN", "AUX", "COM1", "LPT9", "com9.log"],
+)
+def test_validate_run_and_case_ids_reject_windows_ambiguous_names(bad_id: str) -> None:
+    with pytest.raises(ValueError, match="run_id"):
+        run_support.validate_run_id(bad_id)
+    with pytest.raises(ValueError, match="case_id"):
+        run_support.validate_case_id(bad_id)
+
+
+@pytest.mark.parametrize("good_id", ["A", "a.b-c_9", "COM10", "console", "version.1"])
+def test_validate_run_and_case_ids_keep_legitimate_dotted_ids(good_id: str) -> None:
+    assert run_support.validate_run_id(good_id) == good_id
+    assert run_support.validate_case_id(good_id) == good_id
+
+
+def test_workbench_batch_token_substitution_escapes_special_paths() -> None:
+    from cae_auto.ansys import workbench_batch
+
+    special = 'C:\\tmp\\a"b\nc'
+    raw_template = 'RD = os.path.normpath(r"@ROUND_DIR@")'
+    rendered = workbench_batch.substitute_run_tokens(
+        raw_template, round_dir=special, geometry_file="G:\\model.step"
+    )
+    assert rendered.isascii()
+    namespace: dict[str, Any] = {"os": os}
+    exec(compile(rendered, "<round_token>", "exec"), namespace)
+    assert namespace["RD"] == os.path.normpath(special)
+    assert 'r"@ROUND_DIR@"' not in rendered
+
+    bare = workbench_batch.substitute_run_tokens(
+        "RD = @ROUND_DIR@\nGEOM = @GEOM_FILE@\n",
+        round_dir=special,
+        geometry_file='G:\\m"odel.step',
+    )
+    bare_ns: dict[str, Any] = {}
+    exec(compile(bare, "<bare_tokens>", "exec"), bare_ns)
+    assert bare_ns["RD"] == special
+    assert bare_ns["GEOM"] == 'G:\\m"odel.step'
+
+
+
+
+def test_mechanical_study_missing_metrics_summary_uses_dash_not_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plans = [("medium", _plan())]
+
+    def record_fn(items: list[tuple[str, MechanicalMeshPlan]]) -> list[dict[str, Any]]:
+        recs = [_record_for(lv, plan, nodes=100, elements=50) for lv, plan in items]
+        for rec in recs:
+            rec["metrics"] = {}
+        return recs
+
+    outcome, _, _ = _run_study(
+        tmp_path, monkeypatch, plans=plans, record_fn=record_fn, run_id="studyNoMetrics"
+    )
+    assert outcome["status"] == "quality_failed"
+    report = Path(outcome["report_path"]).read_text(encoding="utf-8")
+    row = next(line for line in report.splitlines() if line.startswith("| medium |"))
+    assert "None" not in row
+    assert "— / —" in row
+
+
+def test_mechanical_study_honors_legacy_level_error_field(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plans = [("medium", _plan())]
+
+    def record_fn(items: list[tuple[str, MechanicalMeshPlan]]) -> list[dict[str, Any]]:
+        recs = [_record_for(lv, plan, nodes=100, elements=50) for lv, plan in items]
+        recs[0]["error"] = "script boom"
+        return recs
+
+    outcome, _, _ = _run_study(
+        tmp_path, monkeypatch, plans=plans, record_fn=record_fn, run_id="studyLegacyErr"
+    )
+    assert outcome["status"] == "failed"
+    run = outcome["runs"][0]
+    assert run["status"] == "failed"
+    assert "script boom" in run["error"]
+    assert run["errors"] == ["script boom"]
+    audit = json.loads(
+        (Path(outcome["run_dir"]) / "mesh_study_quality.json").read_text(encoding="utf-8")
+    )
+    assert audit["plans"][0]["errors"] == ["script boom"]
+    assert audit["plans"][0]["mechanical_raw_readback"]["error"] == "script boom"
+
+
+def test_mechanical_study_l4_failure_propagates_to_every_level_quality_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plans = [
+        ("coarse", _plan(global_size_mm=3.0)),
+        ("medium", _plan(global_size_mm=2.0)),
+        ("fine", _plan(global_size_mm=1.0)),
+    ]
+    nodes = {"coarse": 100, "medium": 300, "fine": 900}
+    elements = {"coarse": 50, "medium": 150, "fine": 450}
+    avg_quality = {"coarse": "0.95", "medium": "0.80", "fine": "0.80"}
+
+    def record_fn(items: list[tuple[str, MechanicalMeshPlan]]) -> list[dict[str, Any]]:
+        records: list[dict[str, Any]] = []
+        for lv, plan in items:
+            rec = _record_for(lv, plan, nodes=nodes[lv], elements=elements[lv])
+            metrics = _passing_metrics()
+            metrics["ElementQuality"]["average"] = avg_quality[lv]
+            rec["metrics"] = metrics
+            rec["custom_exceedance"] = {
+                "ElementQuality": {
+                    "threshold": 0.3,
+                    "applied_limit": 0.3,
+                    "warning_percentage": "0.0",
+                },
+                "Skewness": {
+                    "threshold": 0.85,
+                    "applied_limit": 0.85,
+                    "warning_percentage": "0.0",
+                },
+                "AspectRatio": {
+                    "threshold": 5.0,
+                    "applied_limit": 5.0,
+                    "warning_percentage": "0.0",
+                },
+            }
+            records.append(rec)
+        return records
+
+    root = _ascii_root(tmp_path)
+    spec = _write_structural_spec(
+        tmp_path / "specs_l4", case_id="case_l4", gate_mode="balanced"
+    )
+    calls: list[dict[str, Any]] = []
+    _install_study_batch(monkeypatch, calls, record_fn)
+    outcome = run_mechanical_study(
+        spec=spec,
+        plans=plans,
+        plan_audits=_audits(plans),
+        run_id="studyL4",
+        run_root=root,
+        domain="structural",
+        stage_name="mesh-structural-study",
+        title="结构网格",
+        assumptions=("offline audit test",),
+    )
+    assert outcome["status"] == "quality_failed"
+    assert outcome["quality_progression"]["ok"] is False
+    assert [r["status"] for r in outcome["runs"]] == ["succeeded", "succeeded", "succeeded"]
+    assert all(r["quality_gates_passed"] is False for r in outcome["runs"])
+    assert "L4" in outcome["error"]

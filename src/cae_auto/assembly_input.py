@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 from typing import Literal
 
@@ -20,9 +20,6 @@ from cae_auto.contract.loader import load_yaml_strict
 from cae_auto.contract.models import StrictModel
 from cae_auto.geometry_optimization import OPTIMIZER_MODES
 
-ASSEMBLY_SCHEMA_VERSION = "1.0"
-DECISIONS_SCHEMA_VERSION = "1.0"
-PART_CHOICES: tuple[str, ...] = ("skip", "conservative", "fine", "custom")
 DEFAULT_OPTIMIZER_MODE = "structural"
 
 _PART_ID_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{0,31}$"
@@ -35,7 +32,12 @@ class AssemblyInputError(ValueError):
 
 
 class PartTransformSpec(StrictModel):
-    """记录进入 start-case 前对零件做过的刚体变换（可选）。"""
+    """记录进入 start-case 前对零件做过的刚体变换（仅证据元数据，不应用）。
+
+    注意：``start_case_assembly`` 不会对几何执行 ``rotation_deg_xyz`` /
+    ``translation_mm``；这些字段只写入 assembly manifest 供审计/复现，实际
+    几何变换须由用户在上游 CAD/预处理中完成。
+    """
 
     type: Literal["rigid"] = "rigid"
     rotation_deg_xyz: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0], min_length=3, max_length=3)
@@ -89,6 +91,14 @@ class PartProvenanceSpec(StrictModel):
         if out_of_range:
             raise ValueError(
                 f"实体索引超出 source_solid_count={self.source_solid_count}: {out_of_range}"
+            )
+        accounted = len(set(kept) | set(dropped))
+        unaccounted = self.source_solid_count - accounted
+        if unaccounted != 0:
+            raise ValueError(
+                "kept_solids + dropped_solids 必须完整覆盖 source_solid_count="
+                f"{self.source_solid_count}（未说明实体数={unaccounted}）；"
+                "请把剩余实体显式加入 kept_solids 或 dropped_solids"
             )
         return self
 
@@ -190,11 +200,38 @@ class LoadedDecisions:
     parts: tuple[LoadedPartDecision, ...]
 
 
-def _resolve_relative(base_dir: Path, raw: str) -> Path:
-    candidate = Path(raw).expanduser()
-    if not candidate.is_absolute():
-        candidate = base_dir / candidate
-    return candidate.resolve()
+def _resolve_relative(base_dir: Path, raw: str, *, label: str) -> Path:
+    """Resolve a manifest/config path strictly under *base_dir*.
+
+    Absolute paths, ``~`` expansion, Windows drive/UNC paths and any ``..``
+    component are rejected so manifests remain portable and cannot reference
+    files outside their own directory tree.  Symlinks that escape *base_dir*
+    are also rejected after ``resolve()``.
+    """
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+        raise AssemblyInputError(f"{label} 必须为非空相对路径字符串: {raw!r}")
+    if raw.startswith("~"):
+        raise AssemblyInputError(f"{label} 不允许使用 ~ 家目录路径: {raw!r}")
+    if (
+        Path(raw).is_absolute()
+        or Path(raw).drive
+        or PurePosixPath(raw).is_absolute()
+        or PureWindowsPath(raw).is_absolute()
+        or PureWindowsPath(raw).drive
+    ):
+        raise AssemblyInputError(f"{label} 必须是相对路径（禁止绝对路径/盘符/UNC）: {raw!r}")
+    parts = Path(raw).parts
+    if any(part == ".." for part in parts):
+        raise AssemblyInputError(f"{label} 禁止包含 '..' 路径段: {raw!r}")
+    base = base_dir.resolve()
+    candidate = (base / raw).resolve()
+    try:
+        candidate.relative_to(base)
+    except ValueError as exc:
+        raise AssemblyInputError(
+            f"{label} 解析后逃逸出基准目录 {base}: {raw!r} -> {candidate}"
+        ) from exc
+    return candidate
 
 
 def _validate_step_suffix(path: Path, label: str) -> None:
@@ -205,7 +242,13 @@ def _validate_step_suffix(path: Path, label: str) -> None:
 
 
 def load_assembly_file(path: str | Path) -> LoadedAssembly:
-    """Parse and validate ``assembly.yaml``; resolves part files relative to it."""
+    """Parse and validate ``assembly.yaml``; part paths must stay under its dir.
+
+    The manifest path itself is resolved to its real path (symlinked manifests
+    resolve relative paths against the real manifest directory); each part
+    ``file`` must be relative, free of ``~``/``..`` escapes, and stay inside the
+    manifest directory after symlink resolution.
+    """
     manifest_path = Path(path).expanduser().resolve()
     if not manifest_path.is_file():
         raise FileNotFoundError(f"装配清单不存在: {manifest_path}")
@@ -221,7 +264,9 @@ def load_assembly_file(path: str | Path) -> LoadedAssembly:
     parts: list[LoadedAssemblyPart] = []
     seen_files: dict[Path, str] = {}
     for part in spec.parts:
-        part_file = _resolve_relative(manifest_path.parent, part.file)
+        part_file = _resolve_relative(
+            manifest_path.parent, part.file, label=f"子零件 {part.id!r} 的 file"
+        )
         if not part_file.is_file():
             raise FileNotFoundError(
                 f"子零件 {part.id!r} 模型文件不存在: {part_file}"
@@ -293,7 +338,11 @@ def load_decisions_file(path: str | Path, assembly: LoadedAssembly) -> LoadedDec
             )
         config_path: Path | None = None
         if decision.config is not None:
-            config_path = _resolve_relative(decisions_path.parent, decision.config)
+            config_path = _resolve_relative(
+                decisions_path.parent,
+                decision.config,
+                label=f"子零件 {part.id!r} 的 config",
+            )
             if not config_path.is_file():
                 raise FileNotFoundError(
                     f"子零件 {part.id!r} 的优化配置不存在: {config_path}"

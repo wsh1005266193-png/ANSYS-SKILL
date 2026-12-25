@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from OCP.BRepAdaptor import BRepAdaptor_Surface
@@ -10,7 +12,7 @@ from OCP.TopExp import TopExp
 from OCP.TopTools import TopTools_IndexedMapOfShape
 from OCP.TopoDS import TopoDS
 
-from sim_geom_opt.config import Tolerances, resolve_tolerances, ModelSize
+from sim_geom_opt.config import FeatureRules, Tolerances, resolve_tolerances, ModelSize
 from sim_geom_opt.features import FaceGeometry, FaceInfo
 from sim_geom_opt.geometry import BBox3
 from sim_geom_opt.optimizer import _broken_fillet_healing_plan
@@ -94,4 +96,37 @@ def test_healing_plan_expands_arcs_that_share_one_side_facet() -> None:
     adjacency = [{1}, {0, 2}, {1}]
     plan = _broken_fillet_healing_plan(infos, adjacency, [0], _tolerances())
     assert plan == ([0, 2], [1])
+
+
+def test_healing_plan_obeys_planar_sliver_and_chamfer_rule_gates() -> None:
+    side_face = _side_face_with_height()
+    infos = [_arc(1), _facet(2, side_face)]
+    adjacency = [{1}, {0}]
+    base = FeatureRules(
+        fillets=True,
+        chamfers=True,
+        sliver_faces=True,
+        planar_slivers=True,
+        small_holes=False,
+        small_bosses=False,
+    )
+    assert _broken_fillet_healing_plan(
+        infos, adjacency, [0], _tolerances(), rules=base
+    ) == ([0], [1])
+    # Thermal defaults keep planar faces; healing must not delete side facets.
+    assert _broken_fillet_healing_plan(
+        infos, adjacency, [0], _tolerances(), rules=replace(base, planar_slivers=False)
+    ) is None
+    assert _broken_fillet_healing_plan(
+        infos, adjacency, [0], _tolerances(), rules=replace(base, sliver_faces=False)
+    ) is None
+
+    # A strip-like chamfer side facet must be preserved when chamfers=false.
+    chamfer_like = [_arc(1), _facet(2, side_face, area=6.0)]
+    assert _broken_fillet_healing_plan(
+        chamfer_like, adjacency, [0], _tolerances(), rules=replace(base, chamfers=False)
+    ) is None
+    assert _broken_fillet_healing_plan(
+        chamfer_like, adjacency, [0], _tolerances(), rules=base
+    ) == ([0], [1])
 

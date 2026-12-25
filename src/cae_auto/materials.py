@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import threading
 from typing import Any, Literal, Sequence
 
 from cae_auto.contract.loader import load_yaml_strict
@@ -23,6 +24,9 @@ ENV_LIBRARY_PATH = "CAE_AUTO_MATERIAL_LIBRARY"
 DEFAULT_LIBRARY_PATH = (
     Path(__file__).resolve().parents[2] / "config" / "material_library.yaml"
 )
+# Library grades feed Engineering Data material names (1-64 ASCII chars); reject
+# overlong/non-ASCII grades at load time instead of failing later at XML sync.
+MAX_GRADE_CHARS = 64
 STRUCTURAL_APPLIED_FIELDS: tuple[str, ...] = (
     "youngs_modulus_Pa",
     "poisson_ratio",
@@ -80,6 +84,27 @@ def _number(value: Any, *, field: str, grade: str) -> float:
             f"材质库条目 {grade!r} 的 {field} 必须为有限数，实际为 {value!r}"
         )
     return number
+
+
+def _grade_text(value: Any, *, field: str, index: int) -> str:
+    """Validate a grade/alias label used for library lookup."""
+    if not isinstance(value, str) or not value.strip():
+        raise MaterialLibraryError(
+            f"材质库 materials[{index}].{field} 必须为非空字符串"
+        )
+    if len(value) > MAX_GRADE_CHARS:
+        raise MaterialLibraryError(
+            f"材质库 materials[{index}].{field} 超过 {MAX_GRADE_CHARS} 字符: {value!r}"
+        )
+    if not value.isascii():
+        raise MaterialLibraryError(
+            f"材质库 materials[{index}].{field} 必须为 ASCII 牌号: {value!r}"
+        )
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise MaterialLibraryError(
+            f"材质库 materials[{index}].{field} 含控制字符: {value!r}"
+        )
+    return value
 
 
 class MaterialLibrary:
@@ -173,6 +198,7 @@ def load_material_library(path: str | Path | None = None) -> MaterialLibrary:
         grade = item.get("grade")
         if not isinstance(grade, str) or not grade.strip():
             raise MaterialLibraryError(f"材质库 materials[{index}].grade 必须为非空字符串")
+        grade = _grade_text(grade, field="grade", index=index)
         normalized_grade = _normalize_key(grade)
         if normalized_grade in seen_grades:
             raise MaterialLibraryError(f"材质库存在重复牌号: {grade!r}")
@@ -182,13 +208,16 @@ def load_material_library(path: str | Path | None = None) -> MaterialLibrary:
             not isinstance(alias, str) or not alias.strip() for alias in aliases_raw
         ):
             raise MaterialLibraryError(f"材质库条目 {grade!r} 的 aliases 必须为非空字符串列表")
+        aliases = [
+            _grade_text(alias, field="aliases[]", index=index) for alias in aliases_raw
+        ]
         source = item.get("source", "")
         if not isinstance(source, str):
             raise MaterialLibraryError(f"材质库条目 {grade!r} 的 source 必须为字符串")
         entries.append(
             LibraryMaterial(
                 grade=grade,
-                aliases=tuple(aliases_raw),
+                aliases=tuple(aliases),
                 properties=_parse_properties(item.get("properties"), grade=grade),
                 source=source.strip(),
             )
@@ -196,20 +225,47 @@ def load_material_library(path: str | Path | None = None) -> MaterialLibrary:
     return MaterialLibrary(entries, library_path)
 
 
-_DEFAULT_LIBRARY_CACHE: MaterialLibrary | None = None
+_DEFAULT_LIBRARY_CACHE: tuple[tuple[str, int, int], MaterialLibrary] | None = None
+_DEFAULT_LIBRARY_LOCK = threading.RLock()
+
+
+def _default_library_path() -> Path:
+    return (
+        Path(os.environ.get(ENV_LIBRARY_PATH, DEFAULT_LIBRARY_PATH))
+        .expanduser()
+        .resolve()
+    )
+
+
+def _default_library_cache_key() -> tuple[str, int, int]:
+    """Cache key includes path + mtime/size so env/file changes invalidate it."""
+    path = _default_library_path()
+    try:
+        stat = path.stat()
+    except OSError:
+        return (str(path), -1, -1)
+    return (str(path), stat.st_mtime_ns, stat.st_size)
 
 
 def default_material_library() -> MaterialLibrary:
     global _DEFAULT_LIBRARY_CACHE
-    if _DEFAULT_LIBRARY_CACHE is None:
-        _DEFAULT_LIBRARY_CACHE = load_material_library()
-    return _DEFAULT_LIBRARY_CACHE
+    with _DEFAULT_LIBRARY_LOCK:
+        key = _default_library_cache_key()
+        cached = _DEFAULT_LIBRARY_CACHE
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        library = load_material_library()
+        # Store the pre-load key so an external modification racing the load
+        # forces a reload on the next call instead of blessing stale entries.
+        _DEFAULT_LIBRARY_CACHE = (key, library)
+        return library
 
 
 def reset_material_library_cache() -> None:
     """清空默认库缓存（测试或运行中更新材质库后使用）。"""
     global _DEFAULT_LIBRARY_CACHE
-    _DEFAULT_LIBRARY_CACHE = None
+    with _DEFAULT_LIBRARY_LOCK:
+        _DEFAULT_LIBRARY_CACHE = None
 
 
 def _filtered_library_properties(
@@ -291,6 +347,7 @@ __all__ = [
     "DEFAULT_LIBRARY_PATH",
     "ENV_LIBRARY_PATH",
     "LibraryMaterial",
+    "MAX_GRADE_CHARS",
     "MaterialIncompleteError",
     "MaterialLibrary",
     "MaterialLibraryError",

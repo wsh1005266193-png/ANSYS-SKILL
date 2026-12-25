@@ -8,6 +8,11 @@ this contract artifact with three.js.
 
 The RST is only read; solver-native units (StandardNMM: mm, MPa, mm, °C) are
 kept as stored and reported in ``units``.  No SI conversion is applied.
+
+Large-mesh memory (P2-9): the payload arrays (points, triangles, field values)
+are still materialized as Python lists in memory; the atomic writer streams
+JSON to the temp file to avoid an extra full-size string copy.  Very large
+models should use a smaller ``top_n``/field subset or a streaming exporter.
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ import json
 import math
 import os
 import re
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -130,7 +136,7 @@ def _unit_metadata(
 ) -> dict[str, str]:
     if warnings is None:
         warnings = []
-    info = _read_unit_system(run_dir)
+    info = _read_unit_system(run_dir, warnings)
     system = info.get("after") or info.get("requested") or "unknown"
     header_units = _rst_header_units(rst)
     expected = _expected_unit_class(system)
@@ -206,8 +212,28 @@ def _mesh_arrays(rst: Any) -> tuple[np.ndarray, np.ndarray]:
     return nodes[:, :3].copy(), node_ids.copy()
 
 
+def _celltypes_summary(celltypes: np.ndarray) -> str:
+    if celltypes.size == 0:
+        return "empty"
+    unique, counts = np.unique(celltypes, return_counts=True)
+    return ", ".join(f"{int(kind)}x{int(count)}" for kind, count in zip(unique, counts))
+
+
+def _extract_surface(source: Any) -> Any:
+    try:
+        return source.extract_surface(algorithm="dataset_surface")
+    except TypeError:  # older/newer pyvista signature
+        return source.extract_surface()
+
+
 def _surface_triangles(rst: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return (points [n,3], triangles [m,3], node_ids [n]) for the exterior surface."""
+    """Return (points [n,3], triangles [m,3], node_ids [n]) for the surface.
+
+    Solid meshes keep 3D cells and drop 2D shell/SURF cells before surface
+    extraction (avoids duplicate faces).  Pure 2D/shell meshes have no 3D cells,
+    so their 2D cells are themselves the surface and are triangulated directly
+    instead of being dropped into a misleading "empty surface" error.
+    """
     try:
         grid = rst.grid  # type: ignore[attr-defined]
     except Exception as exc:
@@ -216,12 +242,30 @@ def _surface_triangles(rst: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         raise RstReadError("RST 无可用网格对象")
     try:
         celltypes = np.asarray(grid.celltypes)
-        keep = ~np.isin(celltypes, _NON_SOLID_VTK_TYPES)
-        solid = grid.extract_cells(np.flatnonzero(keep)) if not bool(keep.all()) else grid
-        try:
-            surface = solid.extract_surface(algorithm="dataset_surface")
-        except TypeError:  # older/newer pyvista signature
-            surface = solid.extract_surface()
+        if celltypes.ndim != 1:
+            raise RstFormatError(f"RST 网格 celltypes 形状异常: {celltypes.shape}")
+        solid_mask = ~np.isin(celltypes, _NON_SOLID_VTK_TYPES)
+        shell_mask = np.isin(celltypes, _NON_SOLID_VTK_TYPES)
+        if bool(solid_mask.any()):
+            if bool(solid_mask.all()) and hasattr(grid, "extract_surface"):
+                source = grid
+            else:
+                source = grid.extract_cells(np.flatnonzero(solid_mask))
+            mesh_kind = "solid_exterior"
+        elif bool(shell_mask.any()):
+            # Pure 2D (plane stress/strain) or shell model: the 2D cells are
+            # already the surface.
+            if bool(shell_mask.all()) and hasattr(grid, "extract_surface"):
+                source = grid
+            else:
+                source = grid.extract_cells(np.flatnonzero(shell_mask))
+            mesh_kind = "2d_shell_surface"
+        else:
+            raise RstFormatError(
+                "RST 网格没有可导出的 2D/3D 单元"
+                f"（celltypes: {_celltypes_summary(celltypes)}）"
+            )
+        surface = _extract_surface(source)
         tri = surface.triangulate()
         raw_faces = np.asarray(tri.faces, dtype=np.int64)
         points = np.asarray(tri.points, dtype=np.float64)[:, :3]
@@ -232,7 +276,10 @@ def _surface_triangles(rst: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             f"抽取 RST 外表面三角网格失败: {type(exc).__name__}: {exc}"
         ) from exc
     if raw_faces.size == 0 or points.shape[0] == 0:
-        raise RstFormatError("RST 表面网格为空（没有可导出的三角面）")
+        raise RstFormatError(
+            "RST 表面网格为空（没有可导出的三角面；"
+            f"mesh_kind={mesh_kind}, celltypes: {_celltypes_summary(celltypes)}）"
+        )
     if raw_faces.size % 4 != 0:
         raise RstFormatError(f"三角网格 faces 数组长度异常: {raw_faces.shape}")
     faces = raw_faces.reshape(-1, 4)
@@ -380,32 +427,38 @@ def _field_payloads(
     if "EPT" in available or "TEMP" in available:
         try:
             raw = rst.nodal_temperature(set_index)
-            if isinstance(raw, tuple) and len(raw) == 2:
-                tnum, tvals = raw[0], raw[1]
+            if not (isinstance(raw, tuple) and len(raw) == 2):
+                # Never guess that a bare array follows mesh_node_ids order: an
+                # unverified order would silently shift the whole temperature
+                # field.  Skip with an explicit diagnostic instead.
+                warnings.append(
+                    "temperature 跳过：nodal_temperature 未返回 (node_ids, values) 二元组"
+                    f"（got {type(raw).__name__}），无法确认节点顺序"
+                )
             else:
-                tnum, tvals = mesh_node_ids, raw
-            tnum_arr = np.asarray(tnum, dtype=np.int64)
-            try:
-                temp = np.asarray(tvals, dtype=np.float64)
-            except (TypeError, ValueError) as exc:
-                raise RstFormatError(
-                    f"nodal_temperature 数据无法解析为数值: {type(exc).__name__}: {exc}"
-                ) from exc
-            if temp.ndim == 2:
-                if temp.shape[1] < 1:
-                    raise RstFormatError("nodal_temperature 形状异常")
-                temp = temp[:, 0]
-            if temp.ndim != 1 or temp.shape[0] != tnum_arr.shape[0]:
-                raise RstFormatError(f"nodal_temperature 形状异常: {temp.shape}")
-            aligned = _align_to_mesh(tnum_arr, temp, mesh_node_ids)
-            entries.append(
-                {
-                    "key": "temperature",
-                    "label": "温度",
-                    "unit": units.get("temperature", "unknown"),
-                    "mesh_values": aligned,
-                }
-            )
+                tnum, tvals = raw
+                tnum_arr = np.asarray(tnum, dtype=np.int64)
+                try:
+                    temp = np.asarray(tvals, dtype=np.float64)
+                except (TypeError, ValueError) as exc:
+                    raise RstFormatError(
+                        f"nodal_temperature 数据无法解析为数值: {type(exc).__name__}: {exc}"
+                    ) from exc
+                if temp.ndim == 2:
+                    if temp.shape[1] < 1:
+                        raise RstFormatError("nodal_temperature 形状异常")
+                    temp = temp[:, 0]
+                if temp.ndim != 1 or temp.shape[0] != tnum_arr.shape[0]:
+                    raise RstFormatError(f"nodal_temperature 形状异常: {temp.shape}")
+                aligned = _align_to_mesh(tnum_arr, temp, mesh_node_ids)
+                entries.append(
+                    {
+                        "key": "temperature",
+                        "label": "温度",
+                        "unit": units.get("temperature", "unknown"),
+                        "mesh_values": aligned,
+                    }
+                )
         except RstFieldError as exc:
             warnings.append(f"temperature 可选字段不可用: {exc}")
         except (RstFormatError, RstReadError, ValueError, TypeError):
@@ -540,12 +593,50 @@ def build_viz_payload(
 
 
 def _atomic_write_json(path: Path, data: Mapping[str, Any]) -> None:
+    """Write JSON atomically via a same-directory unique temp file + fsync.
+
+    Uses ``tempfile.mkstemp`` (O_EXCL) so concurrent exports never share a
+    predictable ``*.tmp`` name, streams JSON directly to the temp file to avoid
+    a second full-size string copy, fsyncs before ``os.replace`` and removes
+    the temp file on any failure.  Symlink output paths are rejected so a
+    pre-planted link cannot redirect the write.
+    """
+    path = Path(path)
+    if path.is_symlink():
+        raise VizExportError(f"拒绝写入符号链接输出路径: {path}")
+    if path.exists() and not path.is_file():
+        raise VizExportError(f"输出路径已存在但不是普通文件: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(
-        json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
-    )
-    os.replace(tmp, path)
+    fd: int | None = None
+    tmp_name: str | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+        )
+        try:
+            handle = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+        except BaseException:
+            os.close(fd)
+            fd = None
+            raise
+        fd = None
+        with handle:
+            json.dump(data, handle, ensure_ascii=False, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+        tmp_name = None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
 
 def export_run_viz(
@@ -564,6 +655,7 @@ def export_run_viz(
     if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 0:
         raise VizExportError(f"top_n 必须是非负整数，收到 {top_n!r}")
 
+    selection_warnings: list[str] = []
     if rst_path is not None:
         candidate = Path(rst_path).expanduser()
         if not candidate.is_file():
@@ -572,20 +664,24 @@ def export_run_viz(
         rst_source = "cli --rst"
     else:
         results = _read_optional_json(directory / "results.json")
-        rst, rst_source = _find_rst(directory, results)
+        rst, rst_source = _find_rst(
+            directory, results, warnings=selection_warnings
+        )
         if rst is None:
             raise FileNotFoundError(
                 f"run 目录内未找到 RST（已检查 results.json 路径与 proj/proj_files/dp0/*/MECH/file.rst）: {directory}"
             )
 
-    output_path = (
+    raw_output_path = (
         Path(output).expanduser()
         if output is not None
         else directory / DEFAULT_OUTPUT_NAME
     )
-    if not output_path.suffix:
-        raise VizExportError(f"输出路径需要文件名后缀（例如 .json）: {output_path}")
-    output_path = output_path.resolve()
+    if raw_output_path.is_symlink():
+        raise VizExportError(f"拒绝写入符号链接输出路径: {raw_output_path}")
+    if not raw_output_path.suffix:
+        raise VizExportError(f"输出路径需要文件名后缀（例如 .json）: {raw_output_path}")
+    output_path = raw_output_path.resolve()
 
     _p, rst_obj = _open_result(rst, read_mesh=True, parse_vtk=True)
     try:
@@ -603,8 +699,10 @@ def export_run_viz(
                 "set_index": int(set_index),
             },
         )
-        if unit_warnings:
-            payload["warnings"] = unit_warnings + payload["warnings"]
+        if selection_warnings or unit_warnings:
+            payload["warnings"] = (
+                selection_warnings + unit_warnings + payload["warnings"]
+            )
     finally:
         # Never call rst._cfile.close() explicitly (reader 0.56 double-close crash);
         # releasing the reference is the documented safe path.

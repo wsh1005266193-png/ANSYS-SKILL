@@ -7,76 +7,17 @@ mesh-only backend, but only checks fields the case actually requested.
 
 from __future__ import annotations
 
-import math
-import re
 from typing import Any, Mapping
 
+from .mechanical_parse import (
+    ORDER_DISPLAY as _ORDER_DISPLAY,
+    SIZING_NAMES as _SIZING_NAMES,
+    close_enough as _close,
+    parse_bool_text,
+    parse_length_mm,
+    parse_number,
+)
 from .methods import METHOD_ENUMS
-
-_QTY = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
-_ORDER_DISPLAY = {"quadratic": "Quadratic", "linear": "Linear", "program_controlled": "ProgramControlled"}
-_SIZING_NAMES = {
-    "body": ("Body Sizing", "几何体尺寸调整"),
-    "face": ("Face Sizing", "面尺寸调整"),
-}
-_LENGTH_FACTORS = {
-    "m": 1000.0,
-    "mm": 1.0,
-    "cm": 10.0,
-    "um": 0.001,
-    "micron": 0.001,
-    "in": 25.4,
-    "mil": 0.0254,
-    "ft": 304.8,
-    "yd": 914.4,
-}
-
-
-def parse_length_mm(value: Any) -> float | None:
-    """Parse a Mechanical Quantity string like '0.002 [m]' into mm.
-
-    A missing or unrecognized unit fails closed (returns ``None``) instead of
-    silently assuming millimetres: Mechanical readbacks without a unit could
-    be in the active length unit, so guessing would make size gates unreliable.
-    Comma decimals are rejected as ambiguous (1,234 vs 1.234).
-    """
-    if not isinstance(value, str):
-        return None
-    match = _QTY.match(value)
-    if not match:
-        return None
-    unit = (match.group(2) or "").strip().lower().replace("\u00b5", "u").replace("\u03bc", "u")
-    if not unit:
-        return None
-    factor = _LENGTH_FACTORS.get(unit)
-    if factor is None:
-        return None
-    number = float(match.group(1))
-    if not math.isfinite(number):
-        return None
-    return number * factor
-
-
-def parse_number(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-        return number if math.isfinite(number) else None
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return None
-        try:
-            number = float(text.split()[0])
-        except (ValueError, IndexError):
-            return None
-        return number if math.isfinite(number) else None
-    return None
-
-
-def _close(actual: float | None, expected: float, *, rel: float = 1e-4, abs_floor: float = 1e-9) -> bool:
-    return actual is not None and abs(actual - expected) <= max(abs_floor, rel * abs(expected))
 
 
 def _int_list_or_none(value: Any) -> list[int] | None:
@@ -124,21 +65,22 @@ def check_case_mesh_controls(mesh_controls: Any) -> dict[str, Any]:
 
     expected_adaptive = bool(expected.get("use_adaptive_sizing", False))
     adaptive_raw = readback.get("use_adaptive_sizing")
-    adaptive_ok = adaptive_raw is not None and str(adaptive_raw).strip() == str(expected_adaptive)
+    adaptive_ok = parse_bool_text(adaptive_raw) is expected_adaptive
     checks["use_adaptive_sizing_ok"] = bool(adaptive_ok)
     if not adaptive_ok:
         errors.append(f"UseAdaptiveSizing 回读不一致: expected={str(expected_adaptive)!r} readback={adaptive_raw!r}")
 
     expected_optimization = bool(expected.get("mesh_optimization", False))
-    actual_optimization = str(readback.get("mesh_optimization", "")).strip()
+    actual_optimization_raw = readback.get("mesh_optimization")
+    actual_optimization = parse_bool_text(actual_optimization_raw)
     optimization_ok = True
     if expected_optimization:
-        optimization_ok = actual_optimization == "True"
-    elif actual_optimization == "True":
+        optimization_ok = actual_optimization is True
+    elif actual_optimization is True:
         optimization_ok = False
     checks["mesh_optimization_ok"] = bool(optimization_ok)
     if not optimization_ok:
-        errors.append(f"MeshOptimization 回读不一致: expected={str(expected_optimization)!r} readback={actual_optimization!r}")
+        errors.append(f"MeshOptimization 回读不一致: expected={str(expected_optimization)!r} readback={actual_optimization_raw!r}")
 
     expected_tq = parse_number(expected.get("target_quality"))
     if expected_tq is not None:
@@ -171,8 +113,8 @@ def check_case_mesh_controls(mesh_controls: Any) -> dict[str, Any]:
             algorithm_ok = actual_algorithm == algorithm_member or actual_algorithm.endswith("." + str(algorithm_member))
         else:
             algorithm_ok = True
-        suppressed_ok = str(rb.get("suppressed", "")).strip() == "False"
-        active_ok = str(rb.get("active", "")).strip() == "True"
+        suppressed_ok = parse_bool_text(rb.get("suppressed")) is False
+        active_ok = parse_bool_text(rb.get("active")) is True
         selected = observed_item.get("selected_entity_ids")
         location = rb.get("location_ids")
         selected_valid = (
@@ -264,12 +206,12 @@ def check_case_mesh_controls(mesh_controls: Any) -> dict[str, Any]:
 
     expected_capture = expected.get("capture_curvature")
     if expected_capture is not None:
-        actual_capture = str(readback.get("capture_curvature", "")).strip()
-        capture_ok = actual_capture == str(bool(expected_capture))
+        actual_capture_raw = readback.get("capture_curvature")
+        capture_ok = parse_bool_text(actual_capture_raw) is bool(expected_capture)
         checks["capture_curvature_ok"] = bool(capture_ok)
         if not capture_ok:
             errors.append(
-                f"CaptureCurvature 回读不一致: expected={str(bool(expected_capture))!r} readback={actual_capture!r}"
+                f"CaptureCurvature 回读不一致: expected={str(bool(expected_capture))!r} readback={actual_capture_raw!r}"
             )
         if expected_capture and expected.get("curvature_normal_angle_deg") is not None:
             want_angle = parse_number(expected.get("curvature_normal_angle_deg"))
@@ -326,7 +268,7 @@ def check_case_mesh_controls(mesh_controls: Any) -> dict[str, Any]:
         behavior_ok = str(obs_readback.get("behavior", "")).strip().lower() == want_behavior
         name_ok = str(obs_readback.get("name", "")).strip() in _SIZING_NAMES.get(target, ())
         type_ok = str(obs_readback.get("type", "")).strip() == "ElementSize"
-        suppressed_ok = str(obs_readback.get("suppressed", "")).strip() == "False"
+        suppressed_ok = parse_bool_text(obs_readback.get("suppressed")) is False
         location = obs_readback.get("location_ids")
         location_before = obs_readback.get("location_ids_before_mesh")
         selected_sorted = sorted(int(x) for x in selected if isinstance(x, int) and not isinstance(x, bool))

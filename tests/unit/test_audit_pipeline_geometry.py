@@ -50,13 +50,13 @@ def _run_mocked(
 
     def fake_run(command, **kwargs):
         if len(command) >= 3 and command[1] == "-c":
-            return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
         target = Path(command[command.index("--output") + 1])
         if write_bytes is not None:
             target.write_bytes(write_bytes)
         return subprocess.CompletedProcess(command, 0, json.dumps(summary), "")
 
-    monkeypatch.setattr(geo.subprocess, "run", fake_run)
+    monkeypatch.setattr(geo, "_run_subprocess", fake_run)
     return lambda: geo.optimize_geometry_file(model, output, mode=requested_mode)
 
 
@@ -127,7 +127,7 @@ def test_existing_output_is_rejected_before_subprocess(
     def fail_if_called(*args, **kwargs):
         raise AssertionError("subprocess must not start for existing output")
 
-    monkeypatch.setattr(geo.subprocess, "run", fail_if_called)
+    monkeypatch.setattr(geo, "_run_subprocess", fail_if_called)
     with pytest.raises(geo.GeometryOptimizationError, match="已存在"):
         geo.optimize_geometry_file(model, output, mode="structural")
     assert output.read_bytes() == b"existing output"
@@ -144,7 +144,7 @@ def test_same_input_output_path_is_rejected(
     def fail_if_called(*args, **kwargs):
         raise AssertionError("subprocess must not start for same path")
 
-    monkeypatch.setattr(geo.subprocess, "run", fail_if_called)
+    monkeypatch.setattr(geo, "_run_subprocess", fail_if_called)
     with pytest.raises(geo.GeometryOptimizationError, match="不能与输入模型相同"):
         geo.optimize_geometry_file(model, model, mode="structural")
 
@@ -162,12 +162,12 @@ def test_cli_geometry_reports_structured_rejection_for_bad_summary(
 
     def fake_run(command, **kwargs):
         if len(command) >= 3 and command[1] == "-c":
-            return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(command, 0, str(root / ".venv"), "")
         target = Path(command[command.index("--output") + 1])
         target.write_bytes(b"optimized")
         return subprocess.CompletedProcess(command, 0, json.dumps(summary), "")
 
-    monkeypatch.setattr(geo.subprocess, "run", fake_run)
+    monkeypatch.setattr(geo, "_run_subprocess", fake_run)
     code = cli_main(
         [
             "optimize-geometry",

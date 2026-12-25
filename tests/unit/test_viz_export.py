@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -87,11 +88,12 @@ class _FakeRst:
         temperature_error: Exception | None = None,
         temperature_values: Any = None,
         available_results: list[str] | None = None,
+        grid: Any = None,
     ) -> None:
         self.nsets = 1
         self.available_results = list(available_results or ["NSL", "ENS"])
         self.mesh = _FakeMesh()
-        self.grid = _FakeGrid()
+        self.grid = grid if grid is not None else _FakeGrid()
         self._resultheader = {"units": header_units}
         self._stress_scale = stress_scale
         self._dofs = list(dofs)
@@ -483,3 +485,168 @@ def test_malformed_or_corrupt_temperature_record_fails() -> None:
     )
     with pytest.raises(viz_export.RstFormatError, match="corrupt temperature record"):
         _build_with_rst(corrupt)
+
+
+# ---------------------------------------------------------------------------
+# P2-10: pure 2D/shell meshes are valid surfaces; empty meshes are explicit
+# ---------------------------------------------------------------------------
+
+
+class _Fake2DGrid:
+    def __init__(self) -> None:
+        self.celltypes = np.array([9, 5], dtype=np.int32)
+        self.extract_cells_called = False
+
+    def extract_cells(self, ids: Any) -> Any:
+        self.extract_cells_called = True
+        raise AssertionError("pure 2D mesh should not filter cells before surface extraction")
+
+    def extract_surface(self, algorithm: str | None = None) -> _FakeTri:
+        assert algorithm == "dataset_surface"
+        return _FakeTri()
+
+
+def test_pure_2d_shell_mesh_is_triangulated_as_surface() -> None:
+    grid = _Fake2DGrid()
+    payload, _summary = _build_with_rst(_FakeRst(grid=grid))
+    assert payload["mesh"]["point_count"] == 4
+    assert payload["mesh"]["triangle_count"] == 2
+    assert payload["mesh"]["node_ids"] == [10, 20, 30, 40]
+    assert payload["mesh"]["triangles"] == [[0, 1, 2], [0, 2, 3]]
+    assert [field["key"] for field in payload["fields"]] == [
+        "equivalent_stress",
+        "displacement_magnitude",
+    ]
+    assert grid.extract_cells_called is False
+
+
+def test_empty_or_unknown_vtk_cells_report_clear_error() -> None:
+    class _EmptyGrid:
+        celltypes = np.array([], dtype=np.int32)
+
+    with pytest.raises(viz_export.RstFormatError, match="没有可导出的 2D/3D 单元"):
+        _build_with_rst(_FakeRst(grid=_EmptyGrid()))
+
+
+# ---------------------------------------------------------------------------
+# P2-11: bare temperature arrays are never assumed to follow mesh order
+# ---------------------------------------------------------------------------
+
+
+def test_bare_temperature_array_is_skipped_with_explicit_warning() -> None:
+    rst = _FakeRst(
+        temperature_values=np.array([20.0, 21.0, 22.0, 23.0, 24.0, 25.0]),
+        available_results=["NSL", "ENS", "TEMP"],
+    )
+    payload, _summary = _build_with_rst(rst)
+    assert [field["key"] for field in payload["fields"]] == [
+        "equivalent_stress",
+        "displacement_magnitude",
+    ]
+    assert any(
+        "temperature 跳过" in item and "节点顺序" in item
+        for item in payload["warnings"]
+    )
+
+
+# ---------------------------------------------------------------------------
+# P2-8: atomic write via same-dir mkstemp + fsync + replace; symlink rejected
+# ---------------------------------------------------------------------------
+
+
+def test_atomic_write_json_streams_compact_json_and_cleans_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "out" / "data.json"
+    payload = {"b": [1, 2], "中文": "值", "nested": {"a": True}}
+    events: list[str] = []
+    real_fsync = viz_export.os.fsync
+    real_replace = viz_export.os.replace
+
+    def fsync(fd: int) -> None:
+        events.append("fsync")
+        real_fsync(fd)
+
+    def replace(src: Any, dst: Any) -> None:
+        events.append("replace")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(viz_export.os, "fsync", fsync)
+    monkeypatch.setattr(viz_export.os, "replace", replace)
+    viz_export._atomic_write_json(target, payload)
+    assert events == ["fsync", "replace"]
+    assert json.loads(target.read_text(encoding="utf-8")) == payload
+    assert target.read_text(encoding="utf-8") == json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":")
+    )
+    assert list(target.parent.glob(f".{target.name}.*.tmp")) == []
+    assert not (target.parent / (target.name + ".tmp")).exists()
+
+
+def test_atomic_write_json_failure_preserves_old_file_and_removes_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "data.json"
+    viz_export._atomic_write_json(target, {"old": 1})
+    original = target.read_bytes()
+
+    def fail_replace(src: Any, dst: Any) -> None:
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(viz_export.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="simulated replace failure"):
+        viz_export._atomic_write_json(target, {"new": 2})
+    assert target.read_bytes() == original
+    assert list(tmp_path.glob(f".{target.name}.*.tmp")) == []
+    assert not (tmp_path / (target.name + ".tmp")).exists()
+
+
+def _symlink_or_fake(link: Path, target: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
+    try:
+        os.symlink(target, link)
+        return True
+    except (OSError, NotImplementedError):
+        # Windows privilege restrictions: exercise the same branch with a
+        # patched Path.is_symlink so the rejection logic is still tested.
+        link.write_text("placeholder", encoding="utf-8")
+    original_is_symlink = Path.is_symlink
+
+    def fake_is_symlink(self: Path) -> bool:
+        if self == link:
+            return True
+        return original_is_symlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+    return False
+
+
+def test_atomic_write_json_rejects_symlink_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = tmp_path / "real.json"
+    real.write_text("keep", encoding="utf-8")
+    link = tmp_path / "link.json"
+    is_real_link = _symlink_or_fake(link, real, monkeypatch)
+    with pytest.raises(viz_export.VizExportError, match="符号链接"):
+        viz_export._atomic_write_json(link, {"a": 1})
+    assert real.read_text(encoding="utf-8") == "keep"
+    assert link.read_text(encoding="utf-8") == ("keep" if is_real_link else "placeholder")
+    assert list(tmp_path.glob(".link.json.*.tmp")) == []
+
+
+def test_export_run_viz_rejects_symlink_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = _write_fake_run(tmp_path)
+    real = tmp_path / "real.json"
+    real.write_text("old", encoding="utf-8")
+    link = tmp_path / "link.json"
+    is_real_link = _symlink_or_fake(link, real, monkeypatch)
+    monkeypatch.setattr(
+        viz_export, "_open_result", lambda p, read_mesh, parse_vtk: (Path(p), _FakeRst())
+    )
+    with pytest.raises(VizExportError, match="符号链接"):
+        export_run_viz(run_dir, output=link)
+    assert real.read_text(encoding="utf-8") == "old"
+    assert link.read_text(encoding="utf-8") == ("old" if is_real_link else "placeholder")
+    assert not (run_dir / "viz_export.json").exists()

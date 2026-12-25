@@ -37,6 +37,7 @@ from .features import (
     TWO_PI,
     FaceGeometry,
     FaceInfo,
+    _is_chamfer_geometry,
     candidate_groups,
     classify_faces,
     face_adjacency,
@@ -48,9 +49,11 @@ from .features import (
 from .geometry import (
     BBox3,
     GeometryError,
+    cleanup_stale_temp_files,
     combine_solids,
     export_step,
     extract_solids,
+    free_non_solid_topologies,
     load_shape,
     model_size,
     shape_bbox,
@@ -197,13 +200,14 @@ def inspect_file(path: str | Path) -> dict[str, Any]:
     size = model_size(shape)
     return {
         "file": str(model_path),
-        "units": "model native units (STEP/ANSYS typical: mm)",
+        "units": "mm (OCC STEP working unit; coordinates converted on read)",
         "counts": shape_counts(shape),
         "bbox": shape_bbox(shape, label="model").to_dict(),
         "bbox_diagonal": round(size.bbox_diagonal, 6),
         "surface_area": round(size.surface_area, 6),
         "volume": round(shape_volume(shape), 6),
         "solids": solid_entries,
+        "non_solid_topology": free_non_solid_topologies(shape),
         "faces": entries,
     }
 
@@ -233,6 +237,7 @@ def assemble_files(
         if source.resolve() == target.resolve():
             raise ValueError("输出路径不能与任一子零件输入相同")
         inputs.append(source)
+    cleanup_stale_temp_files(target.parent, exclude=(*inputs, target))
 
     solids: list[TopoDS_Solid] = []
     source_volumes: list[float] = []
@@ -828,9 +833,20 @@ def _unify_same_domain(
     *,
     baseline_volume: float,
     tolerances: ResolvedTolerances,
+    protected_faces: Sequence[ProtectedFaceRef] = (),
+    solid_id: int = 1,
+    center_tolerance: float = 0.0,
+    bbox_tolerance: float | None = None,
 ) -> tuple[TopoDS_Solid, str | None]:
     try:
-        unifier = ShapeUpgrade_UnifySameDomain(solid, True, True, True)
+        before_bbox = (
+            shape_bbox(solid, label=f"solid {solid_id} before same-domain")
+            if bbox_tolerance is not None
+            else None
+        )
+        # Never concatenate/rebuild B-spline faces during cleanup; only merge
+        # same-domain analytic faces/edges, then re-check the guards below.
+        unifier = ShapeUpgrade_UnifySameDomain(solid, True, True, False)
         unifier.Build()
         candidate = unifier.Shape()
         if candidate.IsNull():
@@ -851,6 +867,20 @@ def _unify_same_domain(
         change_pct = abs(volume - baseline) / baseline * 100.0
         if not math.isfinite(change_pct) or change_pct > tolerances.max_volume_change_percent + 1e-9:
             return solid, "same-domain 合并引起体积变化超限，已跳过"
+        if before_bbox is not None and bbox_tolerance is not None:
+            after_bbox = shape_bbox(result, label=f"solid {solid_id} after same-domain")
+            for before, after in zip(
+                (*before_bbox.min, *before_bbox.max),
+                (*after_bbox.min, *after_bbox.max),
+            ):
+                if abs(before - after) > bbox_tolerance:
+                    return solid, "same-domain 合并引起包围盒变化超限，已跳过"
+        if protected_faces:
+            raw_after = _analyze_raw_solid(result, solid_id, 1)
+            if not _protected_faces_survive_in(
+                raw_after.geoms, protected_faces, center_tolerance
+            ):
+                return solid, "same-domain 合并会破坏受保护面，已跳过"
         return result, None
     except Exception as exc:  # surfaced as a warning, never silently swallowed
         return solid, f"same-domain 合并失败，已跳过: {type(exc).__name__}: {exc}"
@@ -890,6 +920,7 @@ def _broken_fillet_healing_plan(
     adjacency: Sequence[set[int]],
     group: Sequence[int],
     tolerances: ResolvedTolerances,
+    rules: FeatureRules | None = None,
 ) -> tuple[list[int], list[int]] | None:
     """Find tiny coplanar side facets that must be removed with broken arcs.
 
@@ -899,9 +930,13 @@ def _broken_fillet_healing_plan(
     matched side facet(s) restores the clean sharp corner.  Only small planar
     faces perpendicular to the cylinder axis with the exact same axial span
     as the fragment qualify; large walls/top faces and protected faces never
-    enter this auxiliary set.
+    enter this auxiliary set.  When ``rules`` is supplied, auxiliary planar
+    faces obey the declared planar-sliver/chamfer gates so thermal modes
+    (``planar_slivers=false``) and ``chamfers=false`` never lose side walls.
     """
     if not group:
+        return None
+    if rules is not None and not (rules.planar_slivers and rules.sliver_faces):
         return None
     members: set[int] = set(group)
     for index in group:
@@ -936,6 +971,11 @@ def _broken_fillet_healing_plan(
             if neighbor.protected or neighbor.geom.surface_type != "plane":
                 continue
             if neighbor.kind not in (None, "trim"):
+                continue
+            if rules is not None and (
+                not rules.chamfers
+                and _is_chamfer_geometry(neighbor.geom, tolerances)
+            ):
                 continue
             normal = _plane_normal(neighbor.face)
             alignment = abs(
@@ -982,6 +1022,9 @@ def _healing_summary(
     summary["face_count"] = int(summary["face_count"]) + len(auxiliary)
     summary["total_area"] = round(float(summary["total_area"]) + auxiliary_area, 6)
     summary["healed_auxiliary_faces"] = len(auxiliary)
+    face_ids = set(int(v) for v in summary.get("face_ids", []))
+    face_ids.update(int(infos[i].geom.index) for i in auxiliary)
+    summary["face_ids"] = sorted(face_ids)
     surface_types = set(summary["surface_types"])
     surface_types.update(infos[i].geom.surface_type for i in auxiliary)
     summary["surface_types"] = sorted(surface_types)
@@ -1019,8 +1062,21 @@ def optimize_solid(
     )
     candidate_indices = [i for i, info in enumerate(infos) if info.kind is not None and not info.protected]
     if not candidate_indices:
-        result, warning = (_unify_same_domain(solid, baseline_volume=baseline_volume, tolerances=tolerances)
-                           if config.unify_same_domain else (solid, None))
+        warning: str | None = None
+        result = solid
+        if config.unify_same_domain:
+            protected_now = [
+                ProtectedFaceRef(solid_id, info.geom) for info in infos if info.protected
+            ]
+            result, warning = _unify_same_domain(
+                solid,
+                baseline_volume=baseline_volume,
+                tolerances=tolerances,
+                protected_faces=protected_now,
+                solid_id=solid_id,
+                center_tolerance=center_tolerance,
+                bbox_tolerance=bbox_tolerance,
+            )
         return result, [], [], [warning] if warning else [], {
             "partial": False,
             "reasons": [],
@@ -1031,7 +1087,6 @@ def optimize_solid(
         }
 
     removed: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
     current = solid
     initial_groups = candidate_groups(infos, adjacency)
 
@@ -1085,10 +1140,19 @@ def optimize_solid(
     iteration_limit_hit = False
     iterations_used = 0
     max_iterations = 0
+    current_infos = infos
+    current_adjacency = adjacency
+    current_analysis_valid = False
+    skipped: list[dict[str, Any]] = []
     if current is solid:
         # Controlled fallback: remove one connected feature group at a time,
         # skipping groups that fail geometric validity / volume / bbox checks.
-        rejected: set[tuple[object, ...]] = set()
+        # A rejected group may be retried once after later removals change the
+        # geometry (bounded retry; stable failures stay rejected).
+        rejected: dict[tuple[object, ...], tuple[int, int]] = {}
+        skipped_by_sig: dict[tuple[object, ...], dict[str, Any]] = {}
+        max_group_attempts = 2
+        geometry_version = 0
         accepted_bbox_baseline = baseline_bbox
         max_iterations = max(64, len(infos) * 2 + len(initial_groups) * 2)
         loop_completed = False
@@ -1099,6 +1163,7 @@ def optimize_solid(
                     current, solid_id, config, rules, tolerances, face_refs, center_tolerance
                 )
                 groups = candidate_groups(current_infos, current_adjacency)
+                current_analysis_valid = True
             except Exception as exc:  # noqa: BLE001
                 message = f"当前几何重新分析失败: {type(exc).__name__}: {exc}"
                 cap_skipped.append({
@@ -1108,11 +1173,20 @@ def optimize_solid(
                 })
                 partial_reasons.append(message)
                 analysis_error = message
+                current_analysis_valid = False
                 break
             pending: list[tuple[list[int], tuple[object, ...]]] = []
             for group in groups:
                 sig = group_signature(current_infos, group)
-                if sig not in rejected:
+                record = rejected.get(sig)
+                if record is None:
+                    pending.append((group, sig))
+                    continue
+                rejected_version, reject_count = record
+                if (
+                    rejected_version < geometry_version
+                    and reject_count < max_group_attempts
+                ):
                     pending.append((group, sig))
             if not pending:
                 loop_completed = True
@@ -1157,7 +1231,7 @@ def optimize_solid(
             if attempt is None and summary["kind"] == "fillet":
                 try:
                     plan = _broken_fillet_healing_plan(
-                        current_infos, current_adjacency, group, tolerances
+                        current_infos, current_adjacency, group, tolerances, rules=rules
                     )
                 except Exception as exc:  # noqa: BLE001
                     plan = None
@@ -1197,10 +1271,11 @@ def optimize_solid(
                     elif healing_reason:
                         reason = f"{reason or '去特征失败'}；healing 失败: {healing_reason}"
             if attempt is None:
-                rejected.add(sig)
+                reject_count = rejected.get(sig, (geometry_version, 0))[1] + 1
+                rejected[sig] = (geometry_version, reject_count)
                 skipped_summary = dict(summary)
                 skipped_summary["reason"] = reason or "去特征失败"
-                skipped.append(skipped_summary)
+                skipped_by_sig[sig] = skipped_summary
                 continue
             try:
                 raw_after = _analyze_raw_solid(attempt, solid_id, 1)
@@ -1215,17 +1290,22 @@ def optimize_solid(
                 fully_removed = False
                 removal_error = f"{type(exc).__name__}: {exc}"
             if not fully_removed:
-                rejected.add(sig)
+                reject_count = rejected.get(sig, (geometry_version, 0))[1] + 1
+                rejected[sig] = (geometry_version, reject_count)
                 skipped_summary = dict(summary)
                 skipped_summary["reason"] = (
                     "去特征后目标特征仍存在（可能被合并或重分类）"
                     if removal_error is None
                     else f"去特征后校验异常: {removal_error}"
                 )
-                skipped.append(skipped_summary)
+                skipped_by_sig[sig] = skipped_summary
                 continue
             removed.append(summary)
+            rejected.pop(sig, None)
+            skipped_by_sig.pop(sig, None)
             current = attempt
+            geometry_version += 1
+            current_analysis_valid = False
             if is_boss:
                 try:
                     accepted_bbox_baseline = shape_bbox(
@@ -1260,13 +1340,51 @@ def optimize_solid(
                 summary["solid_id"] = solid_id
                 summary["reason"] = cap_message
                 cap_skipped.append(summary)
+        skipped = list(skipped_by_sig.values())
     skipped.extend(cap_skipped)
 
     warnings: list[str] = []
     if config.unify_same_domain:
-        current, warning = _unify_same_domain(current, baseline_volume=baseline_volume, tolerances=tolerances)
-        if warning:
-            warnings.append(warning)
+        unify_warning: str | None = None
+        protected_for_unify: list[ProtectedFaceRef] = []
+        if config.protected_regions:
+            try:
+                if current_analysis_valid:
+                    unify_infos = current_infos
+                else:
+                    unify_infos, _ = _analyze_current(
+                        current,
+                        solid_id,
+                        config,
+                        rules,
+                        tolerances,
+                        face_refs,
+                        center_tolerance,
+                    )
+                    current_infos = unify_infos
+                    current_analysis_valid = True
+                protected_for_unify = [
+                    ProtectedFaceRef(solid_id, info.geom)
+                    for info in unify_infos
+                    if info.protected
+                ]
+            except Exception as exc:  # noqa: BLE001
+                unify_warning = (
+                    f"same-domain 合并前重新分析失败，已跳过: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+        if unify_warning is None:
+            current, unify_warning = _unify_same_domain(
+                current,
+                baseline_volume=baseline_volume,
+                tolerances=tolerances,
+                protected_faces=protected_for_unify,
+                solid_id=solid_id,
+                center_tolerance=center_tolerance,
+                bbox_tolerance=bbox_tolerance,
+            )
+        if unify_warning:
+            warnings.append(unify_warning)
     if skipped:
         warnings.append(f"有 {len(skipped)} 个候选特征组未删除，原因见 skipped_features")
     if cap_skipped:
@@ -1295,6 +1413,44 @@ def _rules_dict(rules: FeatureRules) -> dict[str, bool]:
     return {f.name: getattr(rules, f.name) for f in fields(rules)}
 
 
+def _verify_exported_solids(
+    verified_solids: Sequence[TopoDS_Solid],
+    expected: Sequence[tuple[int, float, BBox3]],
+) -> None:
+    """Read-back reconciliation: every exported solid must match in-memory shape."""
+    if len(verified_solids) != len(expected):
+        raise GeometryError(
+            f"输出模型实体数量与内存结果不一致：期望 {len(expected)}，实际 {len(verified_solids)}"
+        )
+    for position, (solid_id, expected_volume, expected_bbox) in enumerate(expected):
+        solid = verified_solids[position]
+        volume = shape_volume(solid)
+        if not math.isfinite(volume) or volume <= 0.0:
+            raise GeometryError(f"输出 solid {solid_id} 体积非法: {volume!r}")
+        volume_tolerance = max(1e-6, 1e-5 * expected_volume)
+        if abs(volume - expected_volume) > volume_tolerance:
+            raise GeometryError(
+                f"输出 solid {solid_id} 体积与内存优化结果不一致: "
+                f"{expected_volume} -> {volume}"
+            )
+        actual_bbox = shape_bbox(solid, label=f"output solid {solid_id}")
+        bbox_tolerance = max(
+            1e-4,
+            1e-5 * max(expected_bbox.diagonal(), actual_bbox.diagonal()),
+        )
+        for axis, (before, after) in enumerate(
+            zip(
+                (*expected_bbox.min, *expected_bbox.max),
+                (*actual_bbox.min, *actual_bbox.max),
+            )
+        ):
+            if abs(before - after) > bbox_tolerance:
+                raise GeometryError(
+                    f"输出 solid {solid_id} 包围盒与内存优化结果不一致"
+                    f"（边界索引 {axis}）: {before} -> {after}"
+                )
+
+
 def optimize_file(
     input_path: str | Path,
     output_path: str | Path,
@@ -1308,15 +1464,19 @@ def optimize_file(
     target = Path(output_path)
     if target.suffix.lower() not in (".step", ".stp"):
         raise ValueError(f"输出文件必须为 .step 或 .stp，收到: {target}")
-    if source.exists() and target.exists():
-        try:
-            same_path = source.resolve() == target.resolve() or os.path.samefile(source, target)
-        except OSError:
-            same_path = source.resolve() == target.resolve()
+    if target.exists():
+        same_path = False
+        if source.exists():
+            try:
+                same_path = source.resolve() == target.resolve() or os.path.samefile(source, target)
+            except OSError:
+                same_path = source.resolve() == target.resolve()
         if same_path:
             raise ValueError("输出路径不能与输入模型相同；原模型必须保持不变")
+        raise ValueError(f"输出路径已存在，拒绝覆盖: {target}")
     config = load_config(config_path, cli_mode=mode)
     rules, warnings = conservative_rules_for(config)
+    cleanup_stale_temp_files(target.parent, exclude=(source, target))
 
     shape = load_shape(source)
     solids = extract_solids(shape)
@@ -1340,7 +1500,24 @@ def optimize_file(
         next_face_id += len(raw.geoms)
     face_refs = _build_face_refs(raw_solids, config)
 
-    if not config.protected_regions and config.mode != "structural":
+    free_topology = free_non_solid_topologies(shape)
+    free_total = sum(free_topology.values())
+    if free_total:
+        details = ", ".join(
+            f"{name}={count}" for name, count in free_topology.items() if count
+        )
+        warnings.append(
+            f"输入含非实体拓扑（{details}）：本工具只优化并输出 solid，"
+            "独立 shell/面/边/点不会保留"
+        )
+    unprotected_solids = [
+        sid for sid in range(1, len(solids) + 1) if sid not in config.protected_solids
+    ]
+    if (
+        not config.protected_regions
+        and config.mode != "structural"
+        and unprotected_solids
+    ):
         warnings.append("未提供 protected_regions：热关键区未被显式标记，建议标记 heat_source/cooling/airflow 等区域")
 
     output_solids: list[TopoDS_Solid] = []
@@ -1398,6 +1575,15 @@ def optimize_file(
         warnings.extend(solid_warnings)
 
     optimized_shape = combine_solids(output_solids)
+    expected_solids: list[tuple[int, float, BBox3]] = []
+    for index, solid in enumerate(output_solids, start=1):
+        expected_solids.append(
+            (
+                index,
+                _require_positive_finite(shape_volume(solid), f"输出 solid {index} 体积"),
+                shape_bbox(solid, label=f"输出 solid {index}"),
+            )
+        )
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
         prefix=".simgeom_verify_", suffix=".step", dir=str(target.parent)
@@ -1408,6 +1594,7 @@ def optimize_file(
         # 先写临时文件并重读校验；全部通过后才原子替换目标，失败不污染目标
         export_step(optimized_shape, temp_path)
         verified = load_shape(temp_path)
+        verified_solids = extract_solids(verified)
         counts_after = shape_counts(verified)
         volume_after = shape_volume(verified)
         if not math.isfinite(volume_after) or volume_after <= 0.0:
@@ -1416,6 +1603,7 @@ def optimize_file(
             raise GeometryError(
                 f"输出模型实体数量不一致：before={counts_before.get('solids')} after={counts_after.get('solids')}"
             )
+        _verify_exported_solids(verified_solids, expected_solids)
         os.replace(temp_path, target)
     finally:
         if temp_path.exists():

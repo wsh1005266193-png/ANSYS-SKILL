@@ -58,9 +58,7 @@ def normalize_mode(value: str) -> str:
     key = value.strip().lower().replace(" ", "-")
     if key in _MODE_ALIASES:
         return _MODE_ALIASES[key]
-    if key not in _MODE_ALIASES:
-        raise ValueError(f"未知 mode {value!r}；可用值: {', '.join(MODES)}")
-    return _MODE_ALIASES[key]
+    raise ValueError(f"未知 mode {value!r}；可用值: {', '.join(MODES)}")
 
 
 @dataclass(frozen=True)
@@ -89,8 +87,9 @@ class Tolerances:
 
     ``None`` means auto-derived from each solid's own bounding-box diagonal and
     surface area (multibody assemblies no longer apply one model-scale threshold
-    to every part).  Explicit values use the model's length / area units (mm /
-    mm^2 for a typical ANSYS STEP model) and apply absolutely to every solid.
+    to every part).  Explicit values use the OCC STEP working units (mm /
+    mm^2; both read and write units are explicitly set to MM) and apply
+    absolutely to every solid.
     ``small_hole_depth`` is a depth cap for small full-circle holes; the
     effective limit is ``max(small_hole_depth, 8 * radius)`` so deep oil/cooling
     passages are retained unless explicitly raised.
@@ -344,7 +343,15 @@ def _as_float_triple(value: Any, where: str) -> tuple[float, float, float]:
 def _parse_region(raw: Any, index: int, allowed_kinds: tuple[str, ...]) -> ProtectedRegion:
     mapping = _as_mapping(raw, f"protected_regions[{index}]")
     _reject_unknown(mapping, {"name", "kind", "box", "sphere", "face_ids", "margin"}, f"protected_regions[{index}]")
-    name = str(mapping.get("name", f"region_{index + 1}"))
+    if "name" in mapping:
+        raw_name = mapping["name"]
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError(
+                f"protected_regions[{index}].name 必须为非空字符串，收到 {raw_name!r}"
+            )
+        name = raw_name.strip()
+    else:
+        name = f"region_{index + 1}"
     kind = str(mapping.get("kind", "keep")).strip().lower()
     if kind not in allowed_kinds:
         raise ValueError(
@@ -481,6 +488,11 @@ def load_config(path: str | Path | None, *, cli_mode: str | None = None) -> Runt
         loaded = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise ValueError(f"YAML 解析失败: {exc}") from exc
+    if loaded is None:
+        raise ValueError(
+            f"配置文件为空或只有注释，无法确定模式: {cfg_path}；"
+            "至少写 mode 或写 {} 使用默认 structural"
+        )
     return config_from_mapping(loaded, cli_mode=cli_mode)
 
 
