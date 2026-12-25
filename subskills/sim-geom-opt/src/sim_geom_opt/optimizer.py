@@ -23,6 +23,7 @@ from .config import (
     BoxSelector,
     FaceIdSelector,
     FeatureRules,
+    ModelSize,
     ProtectedRegion,
     ResolvedTolerances,
     RuntimeConfig,
@@ -33,6 +34,7 @@ from .config import (
     resolve_tolerances,
 )
 from .features import (
+    TWO_PI,
     FaceGeometry,
     FaceInfo,
     candidate_groups,
@@ -97,15 +99,20 @@ class OptimizationResult:
     warnings: list[str] = field(default_factory=list)
     elapsed_seconds: float = 0.0
     status: str = "succeeded"
+    solid_tolerances: dict[str, dict[str, float]] = field(default_factory=dict)
+    partial_reasons: list[str] = field(default_factory=list)
+    diagnostics: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
+            "completed": self.status == "succeeded",
             "input": self.input_path,
             "output": self.output_path,
             "mode": self.mode,
             "rules": self.rules,
             "tolerances": self.tolerances,
+            "solid_tolerances": self.solid_tolerances,
             "counts_before": self.counts_before,
             "counts_after": self.counts_after,
             "volume_before": round(self.volume_before, 6),
@@ -115,6 +122,8 @@ class OptimizationResult:
             "skipped_feature_count": len(self.skipped_features),
             "skipped_features": self.skipped_features,
             "warnings": self.warnings,
+            "partial_reasons": self.partial_reasons,
+            "diagnostics": self.diagnostics,
             "elapsed_seconds": round(self.elapsed_seconds, 4),
         }
 
@@ -348,6 +357,19 @@ def _geom_matches_geom(
     return abs(candidate.area - reference.area) <= area_tolerance
 
 
+def _protected_faces_survive_in(
+    after_geoms: Sequence[FaceGeometry],
+    protected_faces: Sequence[ProtectedFaceRef],
+    center_tolerance: float,
+) -> bool:
+    for ref in protected_faces:
+        if not any(
+            _geom_matches_geom(geom, ref.geom, center_tolerance) for geom in after_geoms
+        ):
+            return False
+    return True
+
+
 def _protected_faces_survive(
     solid: TopoDS_Solid,
     solid_id: int,
@@ -363,12 +385,192 @@ def _protected_faces_survive(
     if not protected_faces:
         return True
     raw_after = _analyze_raw_solid(solid, solid_id, 1)
-    for ref in protected_faces:
-        if not any(
-            _geom_matches_geom(geom, ref.geom, center_tolerance) for geom in raw_after.geoms
-        ):
+    return _protected_faces_survive_in(raw_after.geoms, protected_faces, center_tolerance)
+
+
+def _dot3(a: Sequence[float], b: Sequence[float]) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _geom_covers_snapshot(
+    old: FaceGeometry,
+    new: FaceGeometry,
+    center_tolerance: float,
+) -> bool:
+    """Whether ``new`` is the same underlying face as ``old`` (possibly grown).
+
+    Removing an adjacent candidate feature legitimately extends a neighbouring
+    plane/cylinder (its area and centroid can change).  Identity therefore uses
+    the underlying analytic surface plus coverage of the old centroid, rather
+    than a tight area/centroid equality.  Merging two old faces into one new
+    face is caught separately by the one-to-one assignment in
+    ``_snapshots_survive``.
+    """
+    if old.surface_type != new.surface_type:
+        return False
+    if old.surface_type == "plane":
+        if old.plane_normal is not None and new.plane_normal is not None:
+            if abs(_dot3(old.plane_normal, new.plane_normal)) < 0.999:
+                return False
+            delta = (
+                old.center[0] - new.center[0],
+                old.center[1] - new.center[1],
+                old.center[2] - new.center[2],
+            )
+            if abs(_dot3(delta, new.plane_normal)) > center_tolerance:
+                return False
+        elif _point_distance(old.center, new.center) > center_tolerance:
             return False
+        return new.bbox.distance_to_point(old.center) <= center_tolerance
+    if old.surface_type == "cylinder":
+        if old.radius is None or new.radius is None:
+            return False
+        if abs(old.radius - new.radius) > max(1e-4, 1e-3 * max(old.radius, new.radius)):
+            return False
+        if old.axis_direction is not None and new.axis_direction is not None:
+            if abs(_dot3(old.axis_direction, new.axis_direction)) < 0.999:
+                return False
+            if old.axis_origin is not None and new.axis_origin is not None:
+                delta = tuple(
+                    old.axis_origin[i] - new.axis_origin[i] for i in range(3)
+                )
+                projection = _dot3(delta, new.axis_direction)
+                perp = tuple(
+                    delta[i] - projection * new.axis_direction[i] for i in range(3)
+                )
+                if math.sqrt(sum(v * v for v in perp)) > center_tolerance:
+                    return False
+        return new.bbox.distance_to_point(old.center) <= center_tolerance
+    if old.surface_type == "sphere":
+        if old.radius is None or new.radius is None:
+            return False
+        if abs(old.radius - new.radius) > max(1e-4, 1e-3 * max(old.radius, new.radius)):
+            return False
+        if old.sphere_center is not None and new.sphere_center is not None:
+            if _point_distance(old.sphere_center, new.sphere_center) > center_tolerance:
+                return False
+            if abs(_point_distance(old.center, new.sphere_center) - new.radius) > center_tolerance:
+                return False
+        elif _point_distance(old.center, new.center) > center_tolerance:
+            return False
+        return new.bbox.distance_to_point(old.center) <= center_tolerance
+    if old.surface_type == "torus":
+        if old.radius is None or new.radius is None:
+            return False
+        if abs(old.radius - new.radius) > max(1e-4, 1e-3 * max(old.radius, new.radius)):
+            return False
+        if old.minor_radius is not None and new.minor_radius is not None:
+            if abs(old.minor_radius - new.minor_radius) > max(
+                1e-4, 1e-3 * max(old.minor_radius, new.minor_radius)
+            ):
+                return False
+        if old.axis_direction is not None and new.axis_direction is not None:
+            if abs(_dot3(old.axis_direction, new.axis_direction)) < 0.999:
+                return False
+        if old.axis_origin is not None and new.axis_origin is not None:
+            if _point_distance(old.axis_origin, new.axis_origin) > center_tolerance:
+                return False
+        return new.bbox.distance_to_point(old.center) <= center_tolerance
+    return _geom_matches_geom(old, new, center_tolerance)
+
+
+def _can_share_split_cylinder(
+    old: FaceGeometry,
+    new: FaceGeometry,
+    owners: Sequence[FaceGeometry],
+    center_tolerance: float,
+) -> bool:
+    """Allow seam-split cylinder halves to merge back into one full cylinder.
+
+    A STEP exporter may split a closed cylinder into two half-cylinder faces.
+    OCC defeaturing can legitimately reconstitute the full cylinder (same
+    axis/radius/axial span, angular coverage summing to 2*pi).  This preserves
+    the surface and does not lose a functional face boundary, unlike merging
+    two distinct neighbouring planes.
+    """
+    if old.surface_type != "cylinder" or new.surface_type != "cylinder":
+        return False
+    if old.angular_span is None or new.angular_span is None:
+        return False
+    if old.angular_span >= TWO_PI - 1e-3:
+        return False
+    if new.angular_span < TWO_PI - 0.2:
+        return False
+    if not owners:
+        return False
+    fragments = [old, *owners]
+    for fragment in fragments:
+        if fragment.surface_type != "cylinder":
+            return False
+        if fragment.angular_span is None:
+            return False
+        if not _geom_covers_snapshot(fragment, new, center_tolerance):
+            return False
+        if fragment.axial_min is None or fragment.axial_max is None:
+            return False
+        if new.axial_min is None or new.axial_max is None:
+            return False
+        if abs(fragment.axial_min - new.axial_min) > center_tolerance:
+            return False
+        if abs(fragment.axial_max - new.axial_max) > center_tolerance:
+            return False
+        if bool(fragment.concave) != bool(new.concave):
+            return False
+    coverage = sum(float(fragment.angular_span) for fragment in fragments)
+    if abs(coverage - TWO_PI) > 0.25:
+        return False
+    old_area = sum(fragment.area for fragment in fragments)
+    if old_area <= 0.0 or abs(new.area - old_area) > 0.05 * old_area + 1e-6:
+        return False
     return True
+
+
+def _snapshots_survive(
+    after_geoms: Sequence[FaceGeometry],
+    snapshots: Sequence[ProtectedFaceRef],
+    center_tolerance: float,
+) -> bool:
+    """Require every snapshot to match a surviving face without silent merges.
+
+    One-to-one assignment catches OCC merging two adjacent non-candidate faces
+    into one larger face.  The only allowed many-to-one case is a seam-split
+    full cylinder reconstituted from complementary angular fragments (see
+    ``_can_share_split_cylinder``).
+    """
+    owners: dict[int, list[FaceGeometry]] = {}
+    for ref in snapshots:
+        old = ref.geom
+        matched: int | None = None
+        for index, geom in enumerate(after_geoms):
+            if index in owners:
+                continue
+            if _geom_covers_snapshot(old, geom, center_tolerance):
+                matched = index
+                break
+        if matched is None:
+            for index, geom in enumerate(after_geoms):
+                if index not in owners:
+                    continue
+                if _can_share_split_cylinder(
+                    old, geom, owners[index], center_tolerance
+                ):
+                    matched = index
+                    break
+        if matched is None:
+            return False
+        owners.setdefault(matched, []).append(old)
+    return True
+
+
+def _non_candidate_faces_survive(
+    after_geoms: Sequence[FaceGeometry],
+    survivor_faces: Sequence[ProtectedFaceRef],
+    center_tolerance: float,
+) -> bool:
+    """All faces that were neither candidates nor protected must still exist."""
+    if not survivor_faces:
+        return True
+    return _snapshots_survive(after_geoms, survivor_faces, center_tolerance)
 
 
 def _group_fully_removed(
@@ -527,6 +729,7 @@ def _attempt_defeature(
     bbox_tolerance: float,
     tolerances: ResolvedTolerances,
     protected_faces: Sequence[ProtectedFaceRef] = (),
+    survivor_faces: Sequence[ProtectedFaceRef] = (),
     solid_id: int = 1,
     center_tolerance: float = 0.0,
 ) -> tuple[TopoDS_Solid | None, str | None]:
@@ -540,6 +743,7 @@ def _attempt_defeature(
             bbox_tolerance=bbox_tolerance,
             tolerances=tolerances,
             protected_faces=protected_faces,
+            survivor_faces=survivor_faces,
             solid_id=solid_id,
             center_tolerance=center_tolerance,
         )
@@ -556,6 +760,7 @@ def _attempt_defeature_impl(
     bbox_tolerance: float,
     tolerances: ResolvedTolerances,
     protected_faces: Sequence[ProtectedFaceRef] = (),
+    survivor_faces: Sequence[ProtectedFaceRef] = (),
     solid_id: int = 1,
     center_tolerance: float = 0.0,
 ) -> tuple[TopoDS_Solid | None, str | None]:
@@ -605,8 +810,16 @@ def _attempt_defeature_impl(
     ):
         if abs(before - after) > bbox_tolerance:
             return None, "包围盒变化超过允许阈值"
-    if not _protected_faces_survive(result, solid_id, protected_faces, center_tolerance):
-        return None, "去特征会连带破坏受保护面"
+    if protected_faces or survivor_faces:
+        raw_after = _analyze_raw_solid(result, solid_id, 1)
+        if protected_faces and not _protected_faces_survive_in(
+            raw_after.geoms, protected_faces, center_tolerance
+        ):
+            return None, "去特征会连带破坏受保护面"
+        if survivor_faces and not _non_candidate_faces_survive(
+            raw_after.geoms, survivor_faces, center_tolerance
+        ):
+            return None, "去特征会连带破坏非候选面"
     return result, None
 
 
@@ -785,10 +998,19 @@ def optimize_solid(
     face_refs: Sequence[ProtectedFaceRef],
     center_tolerance: float,
     bbox_tolerance: float,
-) -> tuple[TopoDS_Solid, list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+) -> tuple[
+    TopoDS_Solid,
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[str],
+    dict[str, Any],
+]:
     """Optimize one solid.
 
-    Returns ``(new_solid, removed_groups, skipped_groups, warnings)``.
+    Returns ``(new_solid, removed_groups, skipped_groups, warnings, partial_info)``.
+    ``partial_info["partial"]`` is true when candidate features remain
+    unattempted because the iteration cap was reached or geometry re-analysis
+    failed; the returned solid is still a valid intermediate result.
     """
     baseline_volume = _require_positive_finite(shape_volume(solid), f"solid {solid_id} 基线体积")
     baseline_bbox = shape_bbox(solid, label=f"solid {solid_id}")
@@ -799,7 +1021,14 @@ def optimize_solid(
     if not candidate_indices:
         result, warning = (_unify_same_domain(solid, baseline_volume=baseline_volume, tolerances=tolerances)
                            if config.unify_same_domain else (solid, None))
-        return result, [], [], [warning] if warning else []
+        return result, [], [], [warning] if warning else [], {
+            "partial": False,
+            "reasons": [],
+            "iteration_limit": None,
+            "iterations_used": 0,
+            "analysis_error": None,
+            "unprocessed_candidates": 0,
+        }
 
     removed: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -810,6 +1039,11 @@ def optimize_solid(
     # and avoid repeated face analysis.
     batch_faces = [infos[i].face for i in candidate_indices]
     protected_now = [ProtectedFaceRef(solid_id, info.geom) for info in infos if info.protected]
+    survivor_now = [
+        ProtectedFaceRef(solid_id, info.geom)
+        for info in infos
+        if info.kind is None and not info.protected
+    ]
     batch, _batch_reason = _attempt_defeature(
         solid,
         batch_faces,
@@ -818,6 +1052,7 @@ def optimize_solid(
         bbox_tolerance=bbox_tolerance,
         tolerances=tolerances,
         protected_faces=protected_now,
+        survivor_faces=survivor_now,
         solid_id=solid_id,
         center_tolerance=center_tolerance,
     )
@@ -845,25 +1080,34 @@ def optimize_solid(
                 summary["solid_id"] = solid_id
                 removed.append(summary)
     cap_skipped: list[dict[str, Any]] = []
+    partial_reasons: list[str] = []
+    analysis_error: str | None = None
+    iteration_limit_hit = False
+    iterations_used = 0
+    max_iterations = 0
     if current is solid:
         # Controlled fallback: remove one connected feature group at a time,
         # skipping groups that fail geometric validity / volume / bbox checks.
         rejected: set[tuple[object, ...]] = set()
         accepted_bbox_baseline = baseline_bbox
         max_iterations = max(64, len(infos) * 2 + len(initial_groups) * 2)
-        cap_reached = True
-        for _ in range(max_iterations):
+        loop_completed = False
+        for iteration in range(max_iterations):
+            iterations_used = iteration + 1
             try:
                 current_infos, current_adjacency = _analyze_current(
                     current, solid_id, config, rules, tolerances, face_refs, center_tolerance
                 )
                 groups = candidate_groups(current_infos, current_adjacency)
             except Exception as exc:  # noqa: BLE001
+                message = f"当前几何重新分析失败: {type(exc).__name__}: {exc}"
                 cap_skipped.append({
                     "solid_id": solid_id,
                     "kind": "unknown",
-                    "reason": f"当前几何重新分析失败: {type(exc).__name__}: {exc}",
+                    "reason": message,
                 })
+                partial_reasons.append(message)
+                analysis_error = message
                 break
             pending: list[tuple[list[int], tuple[object, ...]]] = []
             for group in groups:
@@ -871,7 +1115,7 @@ def optimize_solid(
                 if sig not in rejected:
                     pending.append((group, sig))
             if not pending:
-                cap_reached = False
+                loop_completed = True
                 break
             pending.sort(key=lambda item: _group_sort_key(current_infos, item[0]))
             group, sig = pending[0]
@@ -892,6 +1136,11 @@ def optimize_solid(
             protected_now = [
                 ProtectedFaceRef(solid_id, info.geom) for info in current_infos if info.protected
             ]
+            survivor_now = [
+                ProtectedFaceRef(solid_id, info.geom)
+                for info in current_infos
+                if info.kind is None and not info.protected
+            ]
             attempt, reason = _attempt_defeature(
                 current,
                 [current_infos[i].face for i in group],
@@ -900,6 +1149,7 @@ def optimize_solid(
                 bbox_tolerance=group_bbox_tolerance,
                 tolerances=tolerances,
                 protected_faces=protected_now,
+                survivor_faces=survivor_now,
                 solid_id=solid_id,
                 center_tolerance=center_tolerance,
             )
@@ -919,6 +1169,12 @@ def optimize_solid(
                     healing_members, auxiliary = plan
                     healing_summary = _healing_summary(current_infos, healing_members, auxiliary)
                     healing_summary["solid_id"] = solid_id
+                    submitted = set(healing_members) | set(auxiliary)
+                    healing_survivors = [
+                        ProtectedFaceRef(solid_id, info.geom)
+                        for pos, info in enumerate(current_infos)
+                        if pos not in submitted and info.kind is None and not info.protected
+                    ]
                     healing_attempt, healing_reason = _attempt_defeature(
                         current,
                         [
@@ -930,6 +1186,7 @@ def optimize_solid(
                         bbox_tolerance=bbox_tolerance,
                         tolerances=tolerances,
                         protected_faces=protected_now,
+                        survivor_faces=healing_survivors,
                         solid_id=solid_id,
                         center_tolerance=center_tolerance,
                     )
@@ -976,22 +1233,32 @@ def optimize_solid(
                     )
                 except Exception:  # noqa: BLE001
                     pass
-        if cap_reached:
-            # 迭代上限耗尽（或提前异常终止）：如实上报尚未处理的候选特征
+        if not loop_completed and analysis_error is None:
+            iteration_limit_hit = True
+            cap_message = f"达到迭代上限 {max_iterations}，剩余候选特征未处理"
+            partial_reasons.append(cap_message)
             try:
                 current_infos, current_adjacency = _analyze_current(
                     current, solid_id, config, rules, tolerances, face_refs, center_tolerance
                 )
                 remaining_groups = candidate_groups(current_infos, current_adjacency)
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 remaining_groups = []
+                cap_skipped.append({
+                    "solid_id": solid_id,
+                    "kind": "unknown",
+                    "reason": (
+                        f"达到迭代上限后重分析剩余特征失败: "
+                        f"{type(exc).__name__}: {exc}"
+                    ),
+                })
             for group in remaining_groups:
                 sig = group_signature(current_infos, group)
                 if sig in rejected:
                     continue
                 summary = group_summary(current_infos, group)
                 summary["solid_id"] = solid_id
-                summary["reason"] = f"达到迭代上限 {max_iterations}，剩余候选特征未处理"
+                summary["reason"] = cap_message
                 cap_skipped.append(summary)
     skipped.extend(cap_skipped)
 
@@ -1003,10 +1270,25 @@ def optimize_solid(
     if skipped:
         warnings.append(f"有 {len(skipped)} 个候选特征组未删除，原因见 skipped_features")
     if cap_skipped:
-        warnings.append(
-            f"迭代上限/回退提前终止：仍有 {len(cap_skipped)} 个候选特征未处理（详见 skipped_features）"
-        )
-    return current, removed, skipped, warnings
+        if iteration_limit_hit:
+            warnings.append(
+                f"迭代上限/回退提前终止：仍有 {len(cap_skipped)} 个候选特征未处理（详见 skipped_features）"
+            )
+        elif analysis_error is not None:
+            warnings.append(
+                f"几何重新分析异常导致提前终止：仍有 {len(cap_skipped)} 个候选特征未处理（详见 skipped_features）"
+            )
+    if partial_reasons:
+        warnings.append("优化未完全完成（partial）：部分候选特征未处理，详见 partial_reasons/diagnostics")
+    partial_info = {
+        "partial": bool(partial_reasons),
+        "reasons": list(partial_reasons),
+        "iteration_limit": max_iterations if iteration_limit_hit else None,
+        "iterations_used": iterations_used,
+        "analysis_error": analysis_error,
+        "unprocessed_candidates": len(cap_skipped),
+    }
+    return current, removed, skipped, warnings, partial_info
 
 
 def _rules_dict(rules: FeatureRules) -> dict[str, bool]:
@@ -1039,7 +1321,11 @@ def optimize_file(
     shape = load_shape(source)
     solids = extract_solids(shape)
     size = model_size(shape)
-    tolerances = resolve_tolerances(config.tolerances, size, config.mode)
+    # Model-level thresholds are retained in the JSON summary for
+    # compatibility; each solid is actually optimized with thresholds derived
+    # from its own bbox diagonal / surface area so small parts in an assembly
+    # do not inherit the whole-model scale.
+    model_tolerances = resolve_tolerances(config.tolerances, size, config.mode)
     if any(sid > len(solids) for sid in config.protected_solids):
         raise ValueError(f"protected_solids 超出实体数量 {len(solids)}: {config.protected_solids}")
 
@@ -1054,23 +1340,43 @@ def optimize_file(
         next_face_id += len(raw.geoms)
     face_refs = _build_face_refs(raw_solids, config)
 
-    center_tolerance = max(1e-3, 0.003 * size.bbox_diagonal)
-    # Fillets/holes/chamfers/trim must not move the outer envelope.  Only a
-    # boss/pin removal may shrink it (by at most small_boss_height), so the
-    # boss allowance is applied per boss group in optimize_solid, not globally.
-    bbox_tolerance = max(1e-5, 0.002 * size.bbox_diagonal)
-
     if not config.protected_regions and config.mode != "structural":
         warnings.append("未提供 protected_regions：热关键区未被显式标记，建议标记 heat_source/cooling/airflow 等区域")
 
     output_solids: list[TopoDS_Solid] = []
     removed_features: list[dict[str, Any]] = []
     skipped_features: list[dict[str, Any]] = []
+    partial_reasons: list[str] = []
+    solid_tolerances: dict[str, dict[str, float]] = {}
+    solid_diagnostics: dict[str, dict[str, Any]] = {}
     for raw in raw_solids:
+        solid_bbox = shape_bbox(raw.solid, label=f"solid {raw.solid_id}")
+        solid_diagonal = solid_bbox.diagonal()
+        solid_size = ModelSize(
+            bbox_diagonal=solid_diagonal,
+            surface_area=shape_surface_area(raw.solid),
+            solid_count=1,
+        )
+        tolerances = resolve_tolerances(config.tolerances, solid_size, config.mode)
+        solid_tolerances[str(raw.solid_id)] = tolerances.to_dict()
+        center_tolerance = max(1e-3, 0.003 * solid_diagonal)
+        # Fillets/holes/chamfers/trim must not move the outer envelope.  Only
+        # a boss/pin removal may shrink it (by at most small_boss_height), so
+        # the boss allowance is applied per boss group in optimize_solid.
+        bbox_tolerance = max(1e-5, 0.002 * solid_diagonal)
         if raw.solid_id in config.protected_solids:
+            solid_diagnostics[str(raw.solid_id)] = {
+                "partial": False,
+                "protected_solid": True,
+                "reasons": [],
+                "iteration_limit": None,
+                "iterations_used": 0,
+                "analysis_error": None,
+                "unprocessed_candidates": 0,
+            }
             output_solids.append(raw.solid)
             continue
-        optimized, removed, skipped, solid_warnings = optimize_solid(
+        optimized, removed, skipped, solid_warnings, partial_info = optimize_solid(
             raw.solid,
             solid_id=raw.solid_id,
             config=config,
@@ -1080,6 +1386,12 @@ def optimize_file(
             center_tolerance=center_tolerance,
             bbox_tolerance=bbox_tolerance,
         )
+        partial_info = dict(partial_info)
+        partial_info["solid_tolerances"] = tolerances.to_dict()
+        solid_diagnostics[str(raw.solid_id)] = partial_info
+        if partial_info.get("partial"):
+            for reason in partial_info.get("reasons", []):
+                partial_reasons.append(f"solid {raw.solid_id}: {reason}")
         output_solids.append(optimized)
         removed_features.extend(removed)
         skipped_features.extend(skipped)
@@ -1111,14 +1423,23 @@ def optimize_file(
                 temp_path.unlink()
             except OSError:
                 pass
-    cap_limited = any(str(w).startswith("迭代上限/回退提前终止") for w in warnings)
+    diagnostics = {
+        "partial": bool(partial_reasons),
+        "partial_reasons": list(partial_reasons),
+        "solids": solid_diagnostics,
+        "unprocessed_candidates": sum(
+            int(info.get("unprocessed_candidates", 0)) for info in solid_diagnostics.values()
+        ),
+        "output_written": True,
+    }
 
     result = OptimizationResult(
         input_path=str(source),
         output_path=str(target),
         mode=config.mode,
         rules=_rules_dict(rules),
-        tolerances=tolerances.to_dict(),
+        tolerances=model_tolerances.to_dict(),
+        solid_tolerances=solid_tolerances,
         counts_before=counts_before,
         counts_after=counts_after,
         volume_before=volume_before,
@@ -1127,6 +1448,8 @@ def optimize_file(
         skipped_features=skipped_features,
         warnings=warnings,
         elapsed_seconds=time.perf_counter() - started,
-        status="partial" if cap_limited else "succeeded",
+        status="partial" if partial_reasons else "succeeded",
+        partial_reasons=partial_reasons,
+        diagnostics=diagnostics,
     )
     return result

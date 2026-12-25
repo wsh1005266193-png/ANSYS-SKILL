@@ -17,7 +17,12 @@ from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+from OCP.BRepPrimAPI import (
+    BRepPrimAPI_MakeBox,
+    BRepPrimAPI_MakeCylinder,
+    BRepPrimAPI_MakeSphere,
+    BRepPrimAPI_MakeTorus,
+)
 from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Line
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 from OCP.IFSelect import IFSelect_RetDone
@@ -34,6 +39,10 @@ __all__ = [
     "make_cavity_cover_assembly",
     "make_thermal_finned_plate",
     "make_high_boss_with_tall_post",
+    "make_small_pad_with_center_hole",
+    "make_deep_small_hole_plate",
+    "make_concave_torus_sphere_plate",
+    "make_mixed_scale_assembly",
 ]
 
 # 板/盒件的基础尺寸（mm）；各夹具的局部特征均落在此坐标系内。
@@ -361,6 +370,68 @@ def make_high_boss_with_tall_post(path: str | Path, *, split_axial: bool = False
         shape = _fuse(shape, _make_z_cylinder(50.0, 30.0, 10.0, 1.5, 8.0), "high boss fuse")
     _ensure_valid_solids(shape, f"make_high_boss_with_tall_post(split_axial={split_axial})")
     return _export_step(shape, path)
+
+
+def make_small_pad_with_center_hole(path: str | Path) -> Path:
+    """带中心小孔的薄垫圈：外半径 2.25、高 6、中心通孔半径 1.5。
+
+    顶面环形面积 8.84 <= 1.8*pi*r^2 (12.72)，质心在孔轴上，但径向外包络
+    2.25 > 1.2*r=1.8；用于回归“顶面不应被误标为 hole_cap 连带删除”。
+    输出为单个有效 solid 的 STEP。
+    """
+    outer = _make_z_cylinder(0.0, 0.0, 0.0, 2.25, 6.0)
+    cutter = _make_z_cylinder(0.0, 0.0, -1.0, 1.5, 8.0)
+    shape = _cut(outer, cutter, "small pad center hole cut")
+    _ensure_valid_solids(shape, "make_small_pad_with_center_hole", expected_solids=1)
+    return _export_step(shape, path)
+
+
+def make_deep_small_hole_plate(path: str | Path) -> Path:
+    """深小孔板：60x40x30 块，顶面中心 (30,20) 盲孔 r=1.5、深 20 (z=10..30)。
+
+    半径很小但深度远超默认 max(small_hole_depth, 8*r) 约束，用于回归深孔
+    默认保留、显式提高 small_hole_depth 才可删除。输出单个有效 solid。
+    """
+    block = _make_box(60.0, 40.0, 30.0)
+    hole = _make_z_cylinder(30.0, 20.0, 10.0, 1.5, 21.0)
+    shape = _cut(block, hole, "deep small hole cut")
+    _ensure_valid_solids(shape, "make_deep_small_hole_plate", expected_solids=1)
+    return _export_step(shape, path)
+
+
+def make_concave_torus_sphere_plate(path: str | Path) -> Path:
+    """凹圆环槽 + 凹球面孔板：60x40x10 块，顶面切出圆环槽（major=4, minor=1）
+    与球面凹坑（r=2）。用于回归凹 torus/sphere 功能面不得被当圆角删除。
+    """
+    block = _make_box(60.0, 40.0, 10.0)
+    torus = BRepPrimAPI_MakeTorus(
+        gp_Ax2(gp_Pnt(15.0, 20.0, 10.0), gp_Dir(0.0, 0.0, 1.0)), 4.0, 1.0
+    ).Shape()
+    shape = _cut(block, torus, "concave torus groove cut")
+    sphere = BRepPrimAPI_MakeSphere(gp_Pnt(45.0, 20.0, 10.0), 2.0).Shape()
+    shape = _cut(shape, sphere, "concave sphere dimple cut")
+    _ensure_valid_solids(shape, "make_concave_torus_sphere_plate", expected_solids=1)
+    return _export_step(shape, path)
+
+
+def make_mixed_scale_assembly(path: str | Path) -> Path:
+    """大小尺度混合装配：大板 100x60x10（中心孔 r=1.5）+ 小板 10x10x4
+    （中心孔 r=0.5，位于 x=200..210）。用于回归多实体阈值必须按各实体
+    自身尺度推导，小零件不得继承大模型阈值而误删小孔。
+    """
+    big = _make_box(100.0, 60.0, 10.0)
+    big = _cut(big, _make_z_cylinder(20.0, 30.0, -1.0, 1.5, 12.0), "mixed big hole cut")
+    small = _make_box(10.0, 10.0, 4.0, origin=(200.0, 0.0, 0.0))
+    small = _cut(small, _make_z_cylinder(205.0, 5.0, -1.0, 0.5, 6.0), "mixed small hole cut")
+    _ensure_valid_solids(big, "make_mixed_scale_assembly big", expected_solids=1)
+    _ensure_valid_solids(small, "make_mixed_scale_assembly small", expected_solids=1)
+    compound = TopoDS_Compound()
+    builder = BRep_Builder()
+    builder.MakeCompound(compound)
+    builder.Add(compound, big)
+    builder.Add(compound, small)
+    _ensure_valid_solids(compound, "make_mixed_scale_assembly compound", expected_solids=2)
+    return _export_step(compound, path)
 
 
 def _inspect_step(path: Path, expected_solids: int) -> dict[str, object]:

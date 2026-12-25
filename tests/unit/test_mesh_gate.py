@@ -61,6 +61,14 @@ def _extra_doc(*, min_eq: float, max_skew: float = 0.2, nodes: int = 100, elemen
             },
         },
         "mesh_stats": {"nodes": nodes, "elements": elements},
+        "ansys_quality_stats": {
+            name: {
+                "count_failed": "0",
+                "warning_count": "0",
+                "warning_percentage_failed": "0.0",
+            }
+            for name in ("ElementQuality", "Skewness", "AspectRatio")
+        },
         "quality": {
             "ElementQuality": {
                 "metric": "ElementQuality",
@@ -160,7 +168,7 @@ def test_resolve_mesh_options_explicit(tmp_path: Path) -> None:
             },
         )
     ).case
-    options, effective = pipeline._resolve_mesh_options(case, element_size_mm=2.0)
+    options, effective = pipeline._resolve_mesh_options(case, element_size_mm=None)
     assert effective == 1.5
     assert options.growth_rate == 1.3
     assert options.capture_curvature is True
@@ -192,7 +200,7 @@ def test_explicit_curvature_capture_renders_angle(tmp_path: Path) -> None:
             },
         )
     ).case
-    options, _effective = pipeline._resolve_mesh_options(case, element_size_mm=2.0)
+    options, _effective = pipeline._resolve_mesh_options(case, element_size_mm=None)
     assert isinstance(options, MeshOptions)
     block = render_mesh_block(options, indent="    ")
     assert "mesh.CaptureCurvature = True" in block
@@ -532,3 +540,13 @@ def test_apply_mesh_extras_accepts_localized_sizing_names(tmp_path: Path) -> Non
     _write_extra(run_dir, doc)
     _extra, error = pipeline._apply_mesh_extras(case, run_dir, {})
     assert error is None
+
+
+def test_resolve_mesh_options_default_cli_2_0_conflicts_with_case_3_0(tmp_path: Path) -> None:
+    case = load_case_file(
+        _copy_fixture(tmp_path, mesh={"decision": "explicit", "global_size_mm": 3.0})
+    ).case
+    with pytest.raises(ValueError, match="网格尺寸冲突"):
+        pipeline._resolve_mesh_options(case, element_size_mm=2.0)
+    _, effective = pipeline._resolve_mesh_options(case, element_size_mm=None)
+    assert effective == 3.0

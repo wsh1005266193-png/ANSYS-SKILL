@@ -744,6 +744,64 @@ def test_resolve_duplicate_and_invalid_face_ids() -> None:
     result = resolve_face_selectors(inv, [{"rule": "face_area_le", "value": 20}])
     assert result["rules"][0]["matched_face_ids"] == [3, 5]
     assert result["matched_face_ids"] == [3, 5]
+    # P1-4: the face without a valid id is reported instead of silently skipped.
+    assert result["rules"][0]["error"] is not None
+    assert "id" in result["rules"][0]["error"]
+    assert result["rules"][0]["skipped_no_valid_id"] == 1
+    assert result["skipped_no_valid_id"] == 1
+
+
+def test_resolve_selectors_faces_without_valid_id_are_counted_and_reported() -> None:
+    inv = _inventory(
+        [
+            _box_body(
+                0,
+                20.0,
+                20.0,
+                20.0,
+                [
+                    _plane_face(4, 10.0),
+                    {"id": "x", "area_raw": 1.0, "surface_type": "Plane"},
+                    {"id": None, "area_raw": 1.0, "surface_type": "Plane"},
+                    {"area_raw": 2.0, "surface_type": "Plane"},
+                    {"id": 1.5, "area_raw": 1.0, "surface_type": "Plane"},
+                    {"id": True, "area_raw": 1.0, "surface_type": "Plane"},
+                ],
+            )
+        ]
+    )
+    result = resolve_face_selectors(inv, [{"rule": "face_area_le", "value": 20}])
+    rule = result["rules"][0]
+    assert rule["matched_face_ids"] == [4]
+    assert rule["skipped_no_valid_id"] == 5
+    assert rule["error"] is not None and "id×5" in rule["error"]
+    assert result["skipped_no_valid_id"] == 5
+    assert any("id×5" in note for note in result["notes"])
+
+
+def test_resolve_selectors_all_faces_without_valid_id_returns_explicit_error() -> None:
+    inv = _inventory(
+        [
+            _box_body(
+                0,
+                20.0,
+                20.0,
+                20.0,
+                [
+                    {"id": "x", "area_raw": 1.0, "surface_type": "Plane"},
+                    {"id": None, "area_raw": 2.0, "surface_type": "Plane"},
+                    {"area_raw": 3.0, "surface_type": "Plane"},
+                ],
+            )
+        ]
+    )
+    result = resolve_face_selectors(inv, [{"rule": "face_area_le", "value": 20}])
+    rule = result["rules"][0]
+    assert rule["matched_face_ids"] == []
+    assert result["matched_face_ids"] == []
+    assert rule["error"] is not None
+    assert rule["skipped_no_valid_id"] == 3
+    assert result["skipped_no_valid_id"] == 3
 
 
 @pytest.mark.parametrize(

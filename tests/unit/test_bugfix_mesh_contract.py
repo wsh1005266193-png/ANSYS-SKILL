@@ -312,7 +312,7 @@ def test_run_case_accepts_persisted_mech_setup_with_marker(
         "final_modal_state": "Solved",
         "final_rs_state": "Solved",
     }
-    after = {"readback_status": "OK"}
+    after = {"readback_status": "OK", "analysis_state": "Solved", "solution_state": "Solved", "responsespectrum_result_DirectionalDeformation_maximum": "1.0E-07 [m]", "responsespectrum_result_EquivalentStressRS_maximum": "1.0E5 [Pa]"}
     extra = {
         "mesh_controls": {
             "expected": {

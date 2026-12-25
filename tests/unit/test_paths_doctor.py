@@ -150,7 +150,16 @@ def test_run_case_default_run_root_reads_env_at_call_time(
         "solution_state": "Solved",
         "material_mode": "modified_single_material_in_place",
     }
-    after = {"readback_status": "OK"}
+    after = {
+        "readback_status": "OK",
+        "analysis_state": "Solved",
+        "solution_state": "Solved",
+        "results": [
+            {"kind": "TotalDeformation", "maximum": "1.0E-6 [m]"},
+            {"kind": "EquivalentStress", "maximum": "1.0E6 [Pa]"},
+            {"kind": "ForceReaction", "Total": "10 [N]"},
+        ],
+    }
     monkeypatch.setattr(
         pipeline,
         "run_workbench_mechanical_batch",

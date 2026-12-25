@@ -26,18 +26,28 @@ _LENGTH_FACTORS = {
     "um": 0.001,
     "micron": 0.001,
     "in": 25.4,
+    "mil": 0.0254,
     "ft": 304.8,
+    "yd": 914.4,
 }
 
 
 def parse_length_mm(value: Any) -> float | None:
-    """Parse a Mechanical Quantity string like '0.002 [m]' into mm."""
+    """Parse a Mechanical Quantity string like '0.002 [m]' into mm.
+
+    A missing or unrecognized unit fails closed (returns ``None``) instead of
+    silently assuming millimetres: Mechanical readbacks without a unit could
+    be in the active length unit, so guessing would make size gates unreliable.
+    Comma decimals are rejected as ambiguous (1,234 vs 1.234).
+    """
     if not isinstance(value, str):
         return None
     match = _QTY.match(value)
     if not match:
         return None
-    unit = (match.group(2) or "mm").strip().lower()
+    unit = (match.group(2) or "").strip().lower().replace("\u00b5", "u").replace("\u03bc", "u")
+    if not unit:
+        return None
     factor = _LENGTH_FACTORS.get(unit)
     if factor is None:
         return None
@@ -67,6 +77,23 @@ def parse_number(value: Any) -> float | None:
 
 def _close(actual: float | None, expected: float, *, rel: float = 1e-4, abs_floor: float = 1e-9) -> bool:
     return actual is not None and abs(actual - expected) <= max(abs_floor, rel * abs(expected))
+
+
+def _int_list_or_none(value: Any) -> list[int] | None:
+    """Parse a readback index list without ever raising.
+
+    Only real integers are accepted (``bool`` is rejected).  Strings such as
+    ``"1.0"``/``"abc"``, floats and ``None`` fail closed by returning ``None``
+    so the caller can report an explicit error instead of crashing the report.
+    """
+    if not isinstance(value, list):
+        return None
+    parsed: list[int] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int):
+            return None
+        parsed.append(int(item))
+    return parsed
 
 
 def check_case_mesh_controls(mesh_controls: Any) -> dict[str, Any]:
@@ -171,9 +198,29 @@ def check_case_mesh_controls(mesh_controls: Any) -> dict[str, Any]:
                 location_valid
                 and sorted(int(x) for x in location) == sorted(int(x) for x in selected)
             )
-        body_indices_ok = [int(x) for x in (observed_item.get("body_indices") or [])] == [
-            int(x) for x in (want.get("body_indices") or [])
-        ]
+        observed_body_indices = _int_list_or_none(observed_item.get("body_indices"))
+        want_body_indices = _int_list_or_none(want.get("body_indices"))
+        body_indices_error: str | None = None
+        if observed_body_indices is None:
+            body_indices_error = (
+                f"methods[{index}].body_indices 回读缺失或含非整数值: "
+                f"{observed_item.get('body_indices')!r}"
+            )
+        elif want_body_indices is None:
+            body_indices_error = (
+                f"methods[{index}] 期望的 body_indices 非法: {want.get('body_indices')!r}"
+            )
+        elif observed_body_indices != want_body_indices:
+            body_indices_error = (
+                f"methods[{index}].body_indices 回读不一致: "
+                f"expected={want_body_indices!r} observed={observed_body_indices!r}"
+            )
+        body_indices_ok = (
+            body_indices_error is None
+            and observed_body_indices == want_body_indices
+        )
+        if body_indices_error is not None:
+            errors.append(body_indices_error)
         scope_ok = (
             observed_item.get("scope") == (want.get("scope") or "body") and body_indices_ok
         )
@@ -189,6 +236,9 @@ def check_case_mesh_controls(mesh_controls: Any) -> dict[str, Any]:
                 "active_ok": bool(active_ok),
                 "scope_ok": bool(scope_ok),
                 "location_ok": bool(location_ok),
+                "body_indices_ok": bool(body_indices_ok),
+                "body_indices": observed_body_indices,
+                "body_indices_error": body_indices_error,
                 "readback_method": actual_method,
                 "readback_name": rb.get("name"),
                 "readback_algorithm": rb.get("algorithm"),

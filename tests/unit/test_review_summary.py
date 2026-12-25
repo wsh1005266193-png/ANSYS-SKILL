@@ -173,6 +173,7 @@ def test_r01_four_column_summary_and_mesh_reference(tmp_path: Path) -> None:
 
     numerical = summary["numerical_checks"]
     assert numerical["readback_consistency"]["ok"] is True
+    assert numerical["readback_consistency"]["status"] == "compared"
     assert numerical["readback_consistency"]["compared_count"] == 5
     linearity = numerical["linearity_4x"]
     assert linearity["status"] == "ok"
@@ -293,6 +294,204 @@ def test_record_adoption_validates_writes_and_preserves_existing_files(
     assert summary["adoption"]["decision"] == "accepted_with_limitations"
     for path, digest in before.items():
         assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected_status"),
+    [
+        (
+            {"ok": None, "compared_count": 0, "readback_only_count": 0, "mismatches": []},
+            "not_available",
+        ),
+        (
+            {"ok": True, "compared_count": 0, "readback_only_count": 2, "mismatches": []},
+            "readback_only",
+        ),
+        (
+            {
+                "ok": False,
+                "compared_count": 1,
+                "readback_only_count": 0,
+                "mismatches": [{"metric": "max_total_deformation"}],
+            },
+            "mismatch",
+        ),
+        (
+            {"ok": False, "compared_count": 0, "readback_only_count": 0, "mismatches": []},
+            "not_available",
+        ),
+    ],
+)
+def test_review_readback_status_is_normalized_for_consumers(
+    tmp_path: Path, stored: dict, expected_status: str
+) -> None:
+    run_dir = _make_r01_run(tmp_path)
+    outcome = json.loads((run_dir / "pipeline_result.json").read_text(encoding="utf-8"))
+    outcome["verification"] = {
+        "numerical_checks": {"readback_consistency": stored}
+    }
+    (run_dir / "pipeline_result.json").write_text(
+        json.dumps(outcome), encoding="utf-8"
+    )
+    summary = build_review_summary(run_dir)
+    readback = summary["numerical_checks"]["readback_consistency"]
+    assert readback["status"] == expected_status
+    assert readback["ok"] == stored["ok"]
+    markdown = render_review_markdown(summary)
+    assert "### readback_consistency" in markdown
+
+
+def _with_run_identity(
+    run_dir: Path, *, case_id: str, run_id: str, model_sha256: str
+) -> None:
+    outcome = json.loads((run_dir / "pipeline_result.json").read_text(encoding="utf-8"))
+    outcome["case_id"] = case_id
+    outcome["run_id"] = run_id
+    outcome["input_hashes"] = {"model_sha256": model_sha256}
+    (run_dir / "pipeline_result.json").write_text(
+        json.dumps(outcome), encoding="utf-8"
+    )
+
+
+def _linked_convergence(
+    *, case_id: str, run_id: str, model_sha256: str, converged: bool = True
+) -> dict:
+    return {
+        "schema_version": "1.0",
+        "status": "succeeded",
+        "completion": "complete",
+        "completed_levels": [1, 2, 3],
+        "case_id": case_id,
+        "run_id": run_id,
+        "model_sha256": model_sha256,
+        "sizes_mm": [2.8, 2.0, 1.4],
+        "tolerance": 0.05,
+        "finest_pair": "L2-L3",
+        "finest_pair_max_relative_change": 0.01,
+        "converged": converged,
+        "decision_mode": "legacy",
+        "gci_grade": "pass",
+        "gci_converged": True,
+        "runs": [],
+        "error": None,
+    }
+
+
+def test_linked_convergence_matches_current_run_evidence(tmp_path: Path) -> None:
+    run_dir = _make_r01_run(tmp_path)
+    model_sha = "a" * 64
+    _with_run_identity(
+        run_dir, case_id="dz097", run_id="convA_L1", model_sha256=model_sha
+    )
+    good = _linked_convergence(
+        case_id="dz097", run_id="convA", model_sha256=model_sha
+    )
+    summary = build_review_summary(run_dir, convergence_result=good)
+    convergence = summary["numerical_checks"]["convergence"]
+    assert convergence["linked"] is True
+    assert convergence["linkage_verified"] is True
+    assert convergence["linkage_issues"] == []
+    assert convergence["converged"] is True
+    assert "convergence_linkage_mismatch" not in summary["unresolved_flags"]
+
+
+def test_linked_convergence_mismatch_fails_closed(tmp_path: Path) -> None:
+    run_dir = _make_r01_run(tmp_path)
+    _with_run_identity(
+        run_dir, case_id="dz097", run_id="convA_L1", model_sha256="a" * 64
+    )
+    bad = _linked_convergence(
+        case_id="other_case", run_id="otherConv", model_sha256="b" * 64
+    )
+    summary = build_review_summary(run_dir, convergence_result=bad)
+    convergence = summary["numerical_checks"]["convergence"]
+    assert convergence["linked"] is False
+    assert convergence["status"] == "linkage_mismatch"
+    assert convergence["linkage_verified"] is False
+    assert convergence["converged"] is None
+    issues = convergence["linkage_issues"]
+    assert any(item.startswith("case_id_mismatch") for item in issues)
+    assert any(item.startswith("run_id_mismatch") for item in issues)
+    assert "model_sha256_mismatch" in issues
+    assert "convergence_linkage_mismatch" in summary["unresolved_flags"]
+    assert "convergence_incomplete" not in summary["unresolved_flags"]
+
+    linked_path = tmp_path / "other_convergence.json"
+    linked_path.write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(ValueError, match="convergence_linkage_mismatch"):
+        record_adoption(
+            run_dir,
+            decision="accepted_for_engineering",
+            reason="use linked convergence",
+            scope=None,
+            operator="tester",
+            linked_convergence=str(linked_path),
+        )
+
+
+def test_local_convergence_result_in_own_directory_is_self_verified(
+    tmp_path: Path,
+) -> None:
+    run_dir = tmp_path / "convSelf"
+    run_dir.mkdir()
+    result = {
+        "status": "succeeded",
+        "completion": "complete",
+        "case_id": "dz097",
+        "run_id": "convSelf",
+        "run_dir": str(run_dir),
+        "model_sha256": "a" * 64,
+        "converged": True,
+        "sizes_mm": [2.8, 2.0, 1.4],
+        "tolerance": 0.05,
+    }
+    (run_dir / "convergence_result.json").write_text(
+        json.dumps(result), encoding="utf-8"
+    )
+    summary = build_review_summary(run_dir)
+    convergence = summary["numerical_checks"]["convergence"]
+    assert convergence["linked"] is True
+    assert convergence["linkage_verified"] is True
+    assert convergence["linkage_issues"] == []
+    assert "convergence_linkage_mismatch" not in summary["unresolved_flags"]
+
+
+def test_mesh_quality_stored_gate_requires_actual_bool_true(tmp_path: Path) -> None:
+    run_dir = _make_r01_run(
+        tmp_path,
+        case_extra={
+            "mesh": {
+                "decision": "explicit",
+                "gate_mode": "strict",
+                "quality_gates": {
+                    "min_element_quality": 0.1,
+                    "min_average_element_quality": 0.7,
+                    "max_skewness": 1.0,
+                    "max_aspect_ratio": 25.0,
+                    "max_jacobian_ratio": 40.0,
+                },
+            }
+        },
+    )
+    outcome = json.loads((run_dir / "pipeline_result.json").read_text(encoding="utf-8"))
+    outcome["metrics"]["mesh_quality_gates_passed"] = "true"
+    (run_dir / "pipeline_result.json").write_text(
+        json.dumps(outcome), encoding="utf-8"
+    )
+    summary = build_review_summary(run_dir)
+    assert summary["mesh_quality"]["status"] == "fail"
+    assert "mesh_quality_gate_failed" in summary["unresolved_flags"]
+
+    outcome["metrics"]["mesh_quality_gates_passed"] = True
+    (run_dir / "pipeline_result.json").write_text(
+        json.dumps(outcome), encoding="utf-8"
+    )
+    (run_dir / "mesh_extra.json").write_text(
+        json.dumps({"mesh_stats": {"nodes": 1, "elements": 1}}), encoding="utf-8"
+    )
+    missing_quality = build_review_summary(run_dir)
+    assert missing_quality["mesh_quality"]["status"] == "fail"
+    assert "mesh_quality_gate_failed" in missing_quality["unresolved_flags"]
 
 
 def test_cli_review_run_and_record_adoption(tmp_path: Path, capsys) -> None:

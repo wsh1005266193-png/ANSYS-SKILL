@@ -2,6 +2,28 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [1.3.4] - 2026-12-25
+
+### Fixed — 评审 P0/P1 整改（内核正确性 / 证据链 / 安全）
+
+- **版本与输入契约**：`__version__` 与包版本统一为 1.3.4；`BoltSpec.connection` 默认改为唯一支持的 `beam`（缺少 diameter/body 时由 pipeline/螺栓 resolver 明确提示补全字段）。
+- **回读与结果验证门**：`_validate_readback` 要求至少一个 `analysis_state`/`solution_state` 且全部为 `Solved`，不再让空回读绕过验证门；`compare_initial_and_readback` 保留 `readback_only_count>0 → ok=True` 的 steady→transient 链语义，但无任何可比指标时判失败并在 pipeline 区分 `readback_consistency_mismatch` / `readback_consistency_unverified`（`--allow-readback-mismatch` 可显式豁免）；回读比较 `to_dict` 增加 `status`。
+- **网格尺寸与预检一致性**：`--element-size-mm` 未显式传入时不再覆盖 `case.mesh.global_size_mm`；显式 CLI 值与 case 冲突时拒绝；`plan` 与 `run-case` 的 `thermal_static_chain`/稳态瞬态热链统一透传 `--allow-model-default-material`。
+- **run-case 证据链**：暂存/预检失败自动清理未进入求解的 run 目录，允许同 `run_id` 重试；evidence 哈希校验失败时同步把 `run_manifest.json` 改写为 failed；固定面 ID、力/压力载荷数量与面 ID、螺栓数量及 `material_mode` 与 resolved setup 对账（不匹配 fail-closed）；`pipeline_result.json` 的解析对缺文件/损坏/状态未知分别 fail-closed。
+- **装配与工程数据**：`start-case` 中断保留已生成证据并移出原 slot，普通失败回滚且清理失败显式报错；`create_study_dir` 子目录失败自清理；单模型 optimize 配置复制到 `01_geometry/geom/config.yaml` 并记录 SHA-256 后交由优化器读取副本；子技能根目录只允许 `SIM_GEOM_OPT_HOME`/包内路径（拒绝 cwd 劫持）；子进程环境白名单隔离；优化/装配失败只清理临时 partial 输出并原子替换；Engineering Data XML 先校验控制字符/well-formedness 再原子替换，材质库追加使用锁 + 临时文件校验 + 原子替换/回滚。
+- **网格**：导出的 `case_mesh_block.yaml` 增加 `decision: explicit`，仅 `capture_curvature` 时导出角度；mesh-only 控制回读支持 v252 空 `Location.Ids` 的 pre-mesh 回退并记录 `location_fallback_used`；圆柱面自动加密低于最小尺寸时跳过并记 `defeature_candidate`。
+- **后处理**：`export-viz` 仅导出含平动 DOF 的位移幅值（TEMP-only NSL 跳过并 warning）；峰值回退字符串支持 Pa/kPa/MPa/GPa 换算与未知单位 fail-closed；圆柱面定位增加轴向包围盒约束；坐标单位 mm/m 显式换算或 fail-closed；RST 头单位与 `unit_system.txt` 对账；主字段格式损坏不再降级 warning。
+- **收敛/复核**：review 对缺失 `mesh_extra`、manifest/transport/readback/linearity/modal 覆盖未验证状态 fail-closed；`write_review_summary`/`record_adoption` 拒绝缺失或非法 run 目录且不再凭空创建目录；linked convergence 校验 case/run/model 归属；partial 结果顶层 GCI 数值字段置空且报告不展示局部 pass；有效网格细分比不可用时 fail-closed；非渐近多网格按 Fs=3.0 重算；mesh quality gate 严格布尔校验；复用候选绑定 `pipeline_result_sha256`；`mesh-convergence` CLI 新增 `--qoi-metric`（可重复/逗号分隔）。
+- **study 并发安全**：`study.json` 读改写增加跨进程锁（`O_CREAT|O_EXCL` 锁文件 + 超时/陈旧锁回收），`record_run` 支持在同一事务内写入 `mesh_gate`，CLI run-case 不再分两次写入。
+- **子技能 sim-geom-opt**：深小孔增加深度约束，torus/sphere/局部圆柱弧仅凸面按圆角，新增多实体阈值/孔盖法向包络/倒角门控/非候选面存活校验等修复（详见其 CHANGELOG）。
+
+### 离线验证（2026-12-25）
+
+- `AWP_ROOT252="G:\Program Files\ANSYS Inc\v252" .venv/Scripts/python.exe -m pytest tests/unit -q` → **3788 passed, 1 skipped, 2 warnings**（skip 为 Windows 目录符号链接权限，warning 为 ansys-mapdl-reader PyVista deprecation）。
+- 子技能 `subskills/sim-geom-opt`：`PYTHONPATH=src ./.venv/Scripts/python.exe -X utf8 -m pytest -q` → **103 passed**。
+- UI：`npx tsc --noEmit` 通过；`npx vitest run` 45 passed；`cargo test` 17 passed；`npm run build` 通过；NSIS 0.3.4 构建/静默安装/启动冒烟见 UI `docs/ACCEPTANCE_v0.1.0.md` 与 `docs/PACKAGING.md`。
+- 本次为离线评审整改，未重新执行 v252 求解器真机回归。
+
 ## [1.3.3] - 2026-12-24
 
 ### Added — 离线 3D 可视化导出（export-viz，供独立 UI 3D 查看器）

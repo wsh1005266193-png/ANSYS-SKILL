@@ -18,6 +18,7 @@ from ...common.geometry import (
     validate_refinements_against_inventory,
 )
 from ...common.autosizing import suggest_refinements
+from ...common.methods import validate_methods_against_inventory
 from ...common.quality import QUALITY_METRICS, validate_quality_gates
 from ...common.selectors import resolve_face_selectors
 from ...common.sizing import (
@@ -51,6 +52,7 @@ def build_thermal_solid_plan(
     binding: dict[str, Any] | None = None
     if inventory is not None:
         validate_refinements_against_inventory(spec.refinements, inventory)
+        validate_methods_against_inventory(spec.methods, inventory)
         summary = summarize_inventory(inventory, raw_length_unit=spec.raw_length_unit)
         binding = check_inventory_model_binding(inventory, file_sha256(spec.model_path))
         if not binding["verified"] and not spec.allow_unverified_inventory:
@@ -180,6 +182,7 @@ def build_thermal_solid_plan(
         quality_plots=spec.quality_plots,
         method=spec.method,
         methods=spec.methods,
+        body_names=tuple(summary.body_names) if summary is not None else (),
         use_adaptive_sizing=spec.use_adaptive_sizing,
         mesh_optimization=spec.mesh_optimization,
         target_quality=spec.target_quality,

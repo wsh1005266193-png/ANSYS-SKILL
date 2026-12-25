@@ -87,9 +87,13 @@ class FeatureRules:
 class Tolerances:
     """Feature-size thresholds.
 
-    ``None`` means auto-derived from the model bounding-box diagonal and total
-    surface area.  Explicit values use the model's length / area units (mm /
-    mm^2 for a typical ANSYS STEP model).
+    ``None`` means auto-derived from each solid's own bounding-box diagonal and
+    surface area (multibody assemblies no longer apply one model-scale threshold
+    to every part).  Explicit values use the model's length / area units (mm /
+    mm^2 for a typical ANSYS STEP model) and apply absolutely to every solid.
+    ``small_hole_depth`` is a depth cap for small full-circle holes; the
+    effective limit is ``max(small_hole_depth, 8 * radius)`` so deep oil/cooling
+    passages are retained unless explicitly raised.
     """
 
     small_fillet_radius: float | None = None
@@ -97,6 +101,7 @@ class Tolerances:
     small_hole_radius: float | None = None
     small_boss_radius: float | None = None
     small_boss_height: float | None = None
+    small_hole_depth: float | None = None
     sliver_width: float | None = None
     tiny_face_area: float | None = None
     sliver_max_area: float | None = None
@@ -259,6 +264,7 @@ class ResolvedTolerances:
     sliver_max_area: float
     protection_margin: float
     max_volume_change_percent: float
+    small_hole_depth: float = float("inf")
 
     def to_dict(self) -> dict[str, float]:
         return {f.name: getattr(self, f.name) for f in fields(self)}
@@ -280,6 +286,7 @@ def resolve_tolerances(tolerances: Tolerances, model_size: ModelSize, mode: str)
         "small_hole_radius": 0.015 * diagonal,
         "small_boss_radius": 0.015 * diagonal,
         "small_boss_height": 0.03 * diagonal,
+        "small_hole_depth": 0.03 * diagonal,
         "sliver_width": 0.005 * diagonal,
         "tiny_face_area": 0.0003 * area,
         "sliver_max_area": 0.01 * area,

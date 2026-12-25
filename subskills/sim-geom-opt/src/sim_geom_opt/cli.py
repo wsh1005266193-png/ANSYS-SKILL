@@ -141,7 +141,11 @@ def main(argv: list[str] | None = None) -> int:
                     mode=args.mode,
                 )
             print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
-            return 0
+            # Exit code 3 = valid but incomplete optimization (status=partial):
+            # output STEP exists and passed write-back verification, yet some
+            # candidate features were not attempted (iteration cap / analysis
+            # failure).  Callers must not treat this as full success.
+            return 3 if result.status == "partial" else 0
         if args.command == "assemble":
             parts = _parse_part_args(args.part)
             with suppress_native_stdout():

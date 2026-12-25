@@ -16,6 +16,63 @@ from pathlib import Path
 import subprocess
 import sys
 from typing import Any, Sequence
+import uuid
+
+
+# 子技能只需要最小运行环境；父进程里的 PYTHONPATH/PYTHONHOME/PYTHONSTARTUP、
+# ANSYS_*、AWP_ROOT*、LD_LIBRARY_PATH、VIRTUAL_ENV 等一律不向隔离解释器传递，
+# 防止父环境污染或劫持子技能 venv 的导入解析。
+_ISOLATED_ENV_KEYS = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "WINDIR",
+        "SYSTEMDRIVE",
+        "COMSPEC",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "HOME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "USERNAME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "OS",
+    }
+)
+
+
+def _isolated_subprocess_env(optimizer_root: Path | None = None) -> dict[str, str]:
+    """Build a minimal whitelist environment for the isolated optimizer process.
+
+    - Only benign OS/runtime variables (PATH, SystemRoot, TEMP, LANG, ...) are
+      inherited; ``PYTHONPATH``/``PYTHONHOME``/``PYTHONSTARTUP``/``ANSYS_*``/
+      ``AWP_ROOT*``/``LD_LIBRARY_PATH``/``VIRTUAL_ENV`` and similar variables
+      are dropped rather than copied.
+    - ``PYTHONPATH`` is set exclusively to the subskill's ``src`` (when an
+      optimizer root is supplied), and user-site packages are disabled.
+    """
+    env: dict[str, str] = {}
+    for key, value in os.environ.items():
+        if key.upper() in _ISOLATED_ENV_KEYS:
+            env[key] = value
+    if os.name == "nt" and "SYSTEMROOT" not in env:
+        env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", r"C:\Windows")
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONNOUSERSITE"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if optimizer_root is not None:
+        env["PYTHONPATH"] = str((optimizer_root / "src").resolve())
+    return env
 
 
 OPTIMIZER_MODES: tuple[str, ...] = (
@@ -40,10 +97,12 @@ class GeometryOptimizationOutcome:
     warnings: tuple[str, ...]
     optimizer_root: str
     summary: dict[str, Any]
+    status: str = "succeeded"
+    partial_reasons: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "status": "succeeded",
+            "status": self.status,
             "output": self.output,
             "mode": self.mode,
             "counts_before": self.counts_before,
@@ -51,6 +110,7 @@ class GeometryOptimizationOutcome:
             "removed_feature_count": self.removed_feature_count,
             "warnings": list(self.warnings),
             "optimizer_root": self.optimizer_root,
+            "partial_reasons": list(self.partial_reasons),
             "summary": self.summary,
         }
 
@@ -65,13 +125,8 @@ def resolve_optimizer_root() -> Path:
     # .../ANSYS-SKILL/src/cae_auto/geometry_optimization.py -> .../ANSYS-SKILL
     if len(here.parents) > 2:
         candidates.append(here.parents[2] / "subskills" / "sim-geom-opt")
-    cwd = Path.cwd().resolve()
-    candidates.extend(
-        (
-            cwd / "subskills" / "sim-geom-opt",
-            cwd.parent / "subskills" / "sim-geom-opt",
-        )
-    )
+    # Do not search Path.cwd() / cwd.parent: running from an untrusted working
+    # directory must never execute arbitrary optimizer code.
     for candidate in candidates:
         entry = candidate / "src" / "sim_geom_opt" / "__main__.py"
         if entry.is_file():
@@ -126,6 +181,7 @@ def probe_optimizer_python(
     try:
         completed = subprocess.run(
             command,
+            env=_isolated_subprocess_env(None),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -256,69 +312,107 @@ def optimize_geometry_file(
     optimizer_root = resolve_optimizer_root()
     python_executable = resolve_optimizer_python(optimizer_root)
     probe_optimizer_python(python_executable, timeout_s=min(60, timeout_s))
+    # 子技能先写到同目录临时输出；全部校验通过后再原子替换到 target，
+    # 失败/超时/校验不通过时只清理本次临时文件，绝不触碰已有 target。
+    partial_target = _partial_output_path(target)
     command = build_optimize_command(
         python_executable,
         source,
-        target,
+        partial_target,
         mode=mode,
         config_path=resolved_config,
     )
-    env = os.environ.copy()
-    env["PYTHONUTF8"] = "1"
-    src_path = str(optimizer_root / "src")
-    previous_pythonpath = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = src_path + (os.pathsep + previous_pythonpath if previous_pythonpath else "")
+    env = _subprocess_env(optimizer_root)
     try:
-        completed = subprocess.run(
-            command,
-            cwd=str(optimizer_root),
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_s,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise GeometryOptimizationError(
-            f"SIM-GEOM-OPT 超时（{timeout_s}s），输出未确认生成: {target}"
-        ) from exc
-    except OSError as exc:
-        raise GeometryOptimizationError(f"无法启动 SIM-GEOM-OPT 解释器 {python_executable}: {exc}") from exc
+        try:
+            completed = subprocess.run(
+                command,
+                cwd=str(optimizer_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise GeometryOptimizationError(
+                f"SIM-GEOM-OPT 超时（{timeout_s}s），输出未确认生成: {target}"
+            ) from exc
+        except OSError as exc:
+            raise GeometryOptimizationError(
+                f"无法启动 SIM-GEOM-OPT 解释器 {python_executable}: {exc}"
+            ) from exc
 
-    if completed.returncode != 0:
-        detail = completed.stdout.strip() or completed.stderr.strip() or f"exit code {completed.returncode}"
-        raise GeometryOptimizationError(f"SIM-GEOM-OPT 拒绝或失败（rc={completed.returncode}）: {detail[-1600:]}")
-    try:
-        summary = json.loads(completed.stdout)
-    except json.JSONDecodeError as exc:
-        tail = completed.stdout.strip()[-800:] or completed.stderr.strip()[-800:]
-        raise GeometryOptimizationError(f"SIM-GEOM-OPT 输出不是有效 JSON: {tail}") from exc
-    if not isinstance(summary, dict) or summary.get("status") != "succeeded":
-        raise GeometryOptimizationError(f"SIM-GEOM-OPT 未报告成功: {str(summary)[:800]}")
-    if not target.is_file():
-        raise GeometryOptimizationError(f"SIM-GEOM-OPT 报告成功但输出模型不存在: {target}")
-    if target.stat().st_size <= 0:
-        raise GeometryOptimizationError(f"SIM-GEOM-OPT 输出模型为空文件: {target}")
-    raw_mode = summary.get("mode")
-    if not isinstance(raw_mode, str) or raw_mode not in OPTIMIZER_MODES:
-        raise GeometryOptimizationError(
-            f"SIM-GEOM-OPT 输出 mode 缺失或非法: {raw_mode!r}；允许值: {', '.join(OPTIMIZER_MODES)}"
-        )
-    if mode is not None and raw_mode != mode:
-        raise GeometryOptimizationError(
-            f"SIM-GEOM-OPT 输出 mode={raw_mode!r} 与请求 mode={mode!r} 不一致"
-        )
-    counts_before = _require_counts(summary.get("counts_before"), "counts_before")
-    counts_after = _require_counts(summary.get("counts_after"), "counts_after")
-    removed_raw = summary.get("removed_feature_count")
-    if isinstance(removed_raw, bool) or not isinstance(removed_raw, int) or removed_raw < 0:
-        raise GeometryOptimizationError(
-            "SIM-GEOM-OPT 输出 removed_feature_count 必须为非负整数，"
-            f"实际为 {removed_raw!r}"
-        )
-    warnings = _require_warnings(summary.get("warnings"))
+        if completed.returncode not in (0, 3):
+            detail = completed.stdout.strip() or completed.stderr.strip() or f"exit code {completed.returncode}"
+            raise GeometryOptimizationError(
+                f"SIM-GEOM-OPT 拒绝或失败（rc={completed.returncode}）: {detail[-1600:]}"
+            )
+        try:
+            summary = json.loads(completed.stdout)
+        except json.JSONDecodeError as exc:
+            tail = completed.stdout.strip()[-800:] or completed.stderr.strip()[-800:]
+            raise GeometryOptimizationError(f"SIM-GEOM-OPT 输出不是有效 JSON: {tail}") from exc
+        if not isinstance(summary, dict) or summary.get("status") not in ("succeeded", "partial"):
+            raise GeometryOptimizationError(f"SIM-GEOM-OPT 未报告成功: {str(summary)[:800]}")
+        outcome_status = str(summary.get("status"))
+        if completed.returncode == 3 and outcome_status != "partial":
+            raise GeometryOptimizationError(
+                "SIM-GEOM-OPT 退出码 3 与输出 status 不一致: "
+                f"{outcome_status!r}"
+            )
+        if not partial_target.is_file():
+            raise GeometryOptimizationError(
+                f"SIM-GEOM-OPT 报告 {outcome_status} 但输出模型不存在: {target}"
+            )
+        if partial_target.stat().st_size <= 0:
+            raise GeometryOptimizationError(f"SIM-GEOM-OPT 输出模型为空文件: {target}")
+        raw_mode = summary.get("mode")
+        if not isinstance(raw_mode, str) or raw_mode not in OPTIMIZER_MODES:
+            raise GeometryOptimizationError(
+                f"SIM-GEOM-OPT 输出 mode 缺失或非法: {raw_mode!r}；允许值: {', '.join(OPTIMIZER_MODES)}"
+            )
+        if mode is not None and raw_mode != mode:
+            raise GeometryOptimizationError(
+                f"SIM-GEOM-OPT 输出 mode={raw_mode!r} 与请求 mode={mode!r} 不一致"
+            )
+        counts_before = _require_counts(summary.get("counts_before"), "counts_before")
+        counts_after = _require_counts(summary.get("counts_after"), "counts_after")
+        removed_raw = summary.get("removed_feature_count")
+        if isinstance(removed_raw, bool) or not isinstance(removed_raw, int) or removed_raw < 0:
+            raise GeometryOptimizationError(
+                "SIM-GEOM-OPT 输出 removed_feature_count 必须为非负整数，"
+                f"实际为 {removed_raw!r}"
+            )
+        warnings = _require_warnings(summary.get("warnings"))
+        raw_partial_reasons = summary.get("partial_reasons", [])
+        if raw_partial_reasons is None:
+            raw_partial_reasons = []
+        if not isinstance(raw_partial_reasons, list) or any(
+            not isinstance(item, str) for item in raw_partial_reasons
+        ):
+            raise GeometryOptimizationError(
+                "SIM-GEOM-OPT 输出 partial_reasons 必须为字符串列表，"
+                f"实际为 {raw_partial_reasons!r}"
+            )
+        partial_reasons = tuple(raw_partial_reasons)
+        if outcome_status == "partial":
+            partial_note = (
+                "优化部分完成（partial）：输出 STEP 已生成并通过回写校验，"
+                "但部分候选特征未处理；请检查 partial_reasons/skipped_features"
+            )
+            if partial_note not in warnings:
+                warnings = warnings + (partial_note,)
+        if target.exists():
+            raise GeometryOptimizationError(f"输出路径已存在，拒绝覆盖: {target}")
+        os.replace(partial_target, target)
+    except BaseException:
+        _discard_partial(partial_target)
+        raise
+
+    summary["output"] = str(target)
     return GeometryOptimizationOutcome(
         output=str(target),
         mode=raw_mode,
@@ -328,18 +422,32 @@ def optimize_geometry_file(
         warnings=warnings,
         optimizer_root=str(optimizer_root),
         summary=summary,
+        status=outcome_status,
+        partial_reasons=partial_reasons,
     )
+
+
+def _partial_output_path(target: Path) -> Path:
+    """Return a same-directory partial output path that preserves the suffix.
+
+    The subskill rejects outputs without ``.step``/``.stp`` suffix, and
+    ``os.replace`` is only atomic within the same filesystem, so the partial
+    file must live next to the final target.
+    """
+    suffix = target.suffix or ".step"
+    stem = target.stem or "output"
+    return target.parent / f".{stem}.{os.getpid()}-{uuid.uuid4().hex[:10]}.partial{suffix}"
+
+
+def _discard_partial(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _subprocess_env(optimizer_root: Path) -> dict[str, str]:
-    env = os.environ.copy()
-    env["PYTHONUTF8"] = "1"
-    src_path = str(optimizer_root / "src")
-    previous_pythonpath = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = src_path + (
-        os.pathsep + previous_pythonpath if previous_pythonpath else ""
-    )
-    return env
+    return _isolated_subprocess_env(optimizer_root)
 
 
 def _run_sub_skill_json(
@@ -565,12 +673,22 @@ def assemble_geometry_parts(
     python_executable = resolve_optimizer_python(optimizer_root)
     probe_optimizer_python(python_executable, timeout_s=min(60, timeout_s))
     resolved_parts = [(str(label), str(Path(path).resolve())) for label, path in parts]
-    command = build_assemble_command(python_executable, resolved_parts, target)
-    payload = _run_sub_skill_json(
-        command,
-        optimizer_root=optimizer_root,
-        python_executable=python_executable,
-        timeout_s=timeout_s,
-        label="assemble",
-    )
-    return _validate_assembly_payload(payload, labels, target)
+    partial_target = _partial_output_path(target)
+    command = build_assemble_command(python_executable, resolved_parts, partial_target)
+    try:
+        payload = _run_sub_skill_json(
+            command,
+            optimizer_root=optimizer_root,
+            python_executable=python_executable,
+            timeout_s=timeout_s,
+            label="assemble",
+        )
+        validated = _validate_assembly_payload(payload, labels, partial_target)
+        if target.exists():
+            raise GeometryOptimizationError(f"输出路径已存在，拒绝覆盖: {target}")
+        os.replace(partial_target, target)
+    except BaseException:
+        _discard_partial(partial_target)
+        raise
+    validated["output"] = str(target)
+    return validated

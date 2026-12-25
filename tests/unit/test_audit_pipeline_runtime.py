@@ -145,7 +145,16 @@ def test_manifest_verification_failure_marks_outcome_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     raw = _valid_chain_raw()
-    after = {"readback_status": "OK"}
+    after = {
+        "readback_status": "OK",
+        "analysis_state": "Solved",
+        "solution_state": "Solved",
+        "static_result_TotalDeformation_maximum": "1.0E-04 [m]",
+        "static_result_EquivalentStress_maximum": "1.0E8 [Pa]",
+        "static_result_ForceReaction_total": "1.0E2 [N]",
+        "spectrum_result_DirectionalDeformation_maximum": "1.0E-6 [m]",
+        "spectrum_result_EquivalentStressPSD_maximum": "1.0E6 [Pa]",
+    }
     monkeypatch.setattr(
         pipeline_module,
         "run_workbench_mechanical_batch",
@@ -182,6 +191,9 @@ def test_manifest_verification_failure_marks_outcome_failed(
     result = json.loads((Path(outcome.run_dir) / "pipeline_result.json").read_text(encoding="utf-8"))
     assert result["status"] == "failed"
     assert result["metrics"] == {}
+    manifest = load_manifest(outcome.run_dir)
+    assert manifest.final_status.value == "failed"
+    assert manifest.stages[0].status.value == "failed"
 
 
 def test_cli_returns_nonzero_when_manifest_verification_fails(
@@ -212,7 +224,16 @@ def test_relative_run_root_resolves_run_dir_without_path_duplication(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     raw = _valid_chain_raw()
-    after = {"readback_status": "OK"}
+    after = {
+        "readback_status": "OK",
+        "analysis_state": "Solved",
+        "solution_state": "Solved",
+        "static_result_TotalDeformation_maximum": "1.0E-04 [m]",
+        "static_result_EquivalentStress_maximum": "1.0E8 [Pa]",
+        "static_result_ForceReaction_total": "1.0E2 [N]",
+        "spectrum_result_DirectionalDeformation_maximum": "1.0E-6 [m]",
+        "spectrum_result_EquivalentStressPSD_maximum": "1.0E6 [Pa]",
+    }
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
         pipeline_module,

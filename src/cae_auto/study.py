@@ -10,10 +10,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 STUDY_SCHEMA_VERSION = "1.0"
 STUDY_FILENAME = "study.json"
@@ -102,8 +105,12 @@ def create_study_dir(study_root: str | Path, study_id: str) -> Path:
         study_dir.mkdir(parents=True, exist_ok=False)
     except FileExistsError as exc:
         raise FileExistsError(f"study 目录已存在，拒绝复用: {study_dir}") from exc
-    for name in STUDY_SUBDIRS:
-        (study_dir / name).mkdir(exist_ok=False)
+    try:
+        for name in STUDY_SUBDIRS:
+            (study_dir / name).mkdir(exist_ok=False)
+    except BaseException:
+        shutil.rmtree(study_dir, ignore_errors=True)
+        raise
     return study_dir
 
 
@@ -147,6 +154,59 @@ def save_study(study_dir: str | Path, data: dict[str, Any]) -> None:
     write_json_atomic(directory / STUDY_FILENAME, data)
 
 
+_STUDY_LOCK_TIMEOUT_S = 15.0
+_STUDY_LOCK_STALE_S = 300.0
+_T = TypeVar("_T")
+
+
+@contextmanager
+def _study_lock(directory: Path, timeout_s: float = _STUDY_LOCK_TIMEOUT_S):
+    """跨进程排他锁（同目录 O_CREAT|O_EXCL 锁文件），防止 study.json 读改写丢记录。"""
+    lock_path = directory / f".{STUDY_FILENAME}.lock"
+    deadline = time.monotonic() + max(0.0, float(timeout_s))
+    while True:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            try:
+                age = time.time() - lock_path.stat().st_mtime
+                if age > _STUDY_LOCK_STALE_S:
+                    lock_path.unlink(missing_ok=True)
+                    continue
+            except FileNotFoundError:
+                continue
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"等待 study.json 锁超时: {lock_path}")
+            time.sleep(0.05)
+            continue
+        except OSError:
+            raise
+        try:
+            os.write(fd, f"{os.getpid()} {time.time():.6f}\n".encode("ascii"))
+        finally:
+            os.close(fd)
+        break
+    try:
+        yield
+    finally:
+        try:
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def update_study(
+    study_dir: str | Path, mutator: Callable[[dict[str, Any]], _T]
+) -> tuple[dict[str, Any], _T]:
+    """在排他锁内完成 study.json 的读取-修改-原子写，返回 (data, mutator 返回值)。"""
+    directory = Path(study_dir).expanduser().resolve()
+    with _study_lock(directory):
+        data = load_study(directory)
+        result = mutator(data)
+        save_study(directory, data)
+        return data, result
+
+
 def _relative_artifact_path(study_dir: Path, path: str | Path) -> str:
     """study 内产物存相对 study 目录的 POSIX 路径；study 外存绝对路径。"""
     target = Path(path).expanduser()
@@ -171,8 +231,12 @@ def record_run(
     inventory_sha256: str | None = None,
     metrics: dict[str, Any] | None = None,
     error: str | None = None,
+    mesh_decision: str | None = None,
 ) -> dict[str, Any]:
-    """按 run_id 去重追加/更新一条运行记录并保存 study.json。"""
+    """按 run_id 去重追加/更新一条运行记录并保存 study.json。
+
+    若传入 ``mesh_decision``，与运行记录在同一次加锁事务中写入。
+    """
     for name, value in (("run_id", run_id), ("kind", kind), ("status", status)):
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"{name} 必须为非空字符串，收到 {value!r}")
@@ -186,58 +250,68 @@ def record_run(
             raise ValueError(f"{name} 必须为字符串或 None，收到 {value!r}")
     if metrics is not None and not isinstance(metrics, dict):
         raise ValueError(f"metrics 必须为 dict 或 None，收到 {type(metrics).__name__}")
+    if mesh_decision is not None and mesh_decision not in MESH_GATE_DECISIONS:
+        raise ValueError(
+            f"mesh_gate.decision 必须为 {', '.join(MESH_GATE_DECISIONS)} 之一，"
+            f"收到 {mesh_decision!r}"
+        )
 
     directory = Path(study_dir).expanduser().resolve()
-    data = load_study(directory)
-    runs = data.get("runs")
-    if runs is None:
-        runs = []
-        data["runs"] = runs
-    elif not isinstance(runs, list):
-        raise ValueError("study.json 的 runs 必须是列表")
 
-    now = utc_now()
-    record: dict[str, Any] = {
-        "run_id": run_id,
-        "kind": kind,
-        "run_dir": _relative_artifact_path(directory, run_dir),
-        "status": status,
-        "case_sha256": case_sha256,
-        "model_sha256": model_sha256,
-        "inventory_sha256": inventory_sha256,
-        "metrics": {} if metrics is None else dict(metrics),
-        "error": error,
-        "recorded_at": now,
-        "updated_at": now,
-    }
-    if status == "succeeded":
-        case_info = data.get("case")
-        if isinstance(case_info, dict) and isinstance(case_sha256, str) and case_sha256:
-            case_info.setdefault("initial_sha256", case_info.get("sha256"))
-            case_info["confirmed_sha256"] = case_sha256
-            case_info["sha256"] = case_sha256
-            case_info["confirmed_at"] = now
-            case_info["confirmed_by"] = "run-case"
-            data["case"] = case_info
-        confirmed = data.get("confirmed_artifacts")
-        if not isinstance(confirmed, dict):
-            confirmed = {}
-            data["confirmed_artifacts"] = confirmed
-        for key, value in (
-            ("case_sha256", case_sha256),
-            ("model_sha256", model_sha256),
-            ("inventory_sha256", inventory_sha256),
-        ):
-            if isinstance(value, str) and value:
-                confirmed[key] = value
-    for index, existing in enumerate(runs):
-        if isinstance(existing, dict) and existing.get("run_id") == run_id:
-            record["recorded_at"] = existing.get("recorded_at", now)
-            runs[index] = record
-            break
-    else:
-        runs.append(record)
-    save_study(directory, data)
+    def apply(data: dict[str, Any]) -> dict[str, Any]:
+        runs = data.get("runs")
+        if runs is None:
+            runs = []
+            data["runs"] = runs
+        elif not isinstance(runs, list):
+            raise ValueError("study.json 的 runs 必须是列表")
+
+        now = utc_now()
+        record: dict[str, Any] = {
+            "run_id": run_id,
+            "kind": kind,
+            "run_dir": _relative_artifact_path(directory, run_dir),
+            "status": status,
+            "case_sha256": case_sha256,
+            "model_sha256": model_sha256,
+            "inventory_sha256": inventory_sha256,
+            "metrics": {} if metrics is None else dict(metrics),
+            "error": error,
+            "recorded_at": now,
+            "updated_at": now,
+        }
+        if status == "succeeded":
+            case_info = data.get("case")
+            if isinstance(case_info, dict) and isinstance(case_sha256, str) and case_sha256:
+                case_info.setdefault("initial_sha256", case_info.get("sha256"))
+                case_info["confirmed_sha256"] = case_sha256
+                case_info["sha256"] = case_sha256
+                case_info["confirmed_at"] = now
+                case_info["confirmed_by"] = "run-case"
+                data["case"] = case_info
+            confirmed = data.get("confirmed_artifacts")
+            if not isinstance(confirmed, dict):
+                confirmed = {}
+                data["confirmed_artifacts"] = confirmed
+            for key, value in (
+                ("case_sha256", case_sha256),
+                ("model_sha256", model_sha256),
+                ("inventory_sha256", inventory_sha256),
+            ):
+                if isinstance(value, str) and value:
+                    confirmed[key] = value
+        for index, existing in enumerate(runs):
+            if isinstance(existing, dict) and existing.get("run_id") == run_id:
+                record["recorded_at"] = existing.get("recorded_at", now)
+                runs[index] = record
+                break
+        else:
+            runs.append(record)
+        if mesh_decision is not None:
+            data["mesh_gate"] = {"decision": mesh_decision}
+        return record
+
+    _, record = update_study(directory, apply)
     return record
 
 
@@ -249,9 +323,11 @@ def set_mesh_gate(study_dir: str | Path, decision: str) -> dict[str, Any]:
             f"收到 {decision!r}"
         )
     directory = Path(study_dir).expanduser().resolve()
-    data = load_study(directory)
-    data["mesh_gate"] = {"decision": decision}
-    save_study(directory, data)
+
+    def apply(data: dict[str, Any]) -> None:
+        data["mesh_gate"] = {"decision": decision}
+
+    data, _ = update_study(directory, apply)
     return data
 
 

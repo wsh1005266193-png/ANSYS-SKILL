@@ -9,12 +9,33 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any, Mapping
 
 import yaml
 
 from cae_auto.post.rst_reader import RstReadError, locate_top_peak_nodes
+from cae_auto.quantity import parse_quantity
+
+# Stress text fallback: "0.46 MPa", "0.46[MPa]", "0.46 [ MPa ]".
+# Brackets are optional, but an explicit recognised unit is mandatory
+# (fail-closed: a bare number could be Pa or MPa, so it is skipped).
+_STRESS_TEXT_RE = re.compile(
+    r"^\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?)\s*"
+    r"(?:\[\s*([^\]]+?)\s*\]|([A-Za-z][A-Za-z0-9_^/\-]*))?\s*$"
+)
+
+# Supported unit-system names -> (length label, scale factor to mm).
+# Only mm and m systems are accepted; anything else fails closed instead of
+# silently treating raw coordinates as millimetres.
+_LENGTH_UNIT_SYSTEMS: dict[str, tuple[str, float]] = {
+    "standardnmm": ("mm", 1.0),
+    "standardmks": ("m", 1000.0),
+    "standardsi": ("m", 1000.0),
+    "mks": ("m", 1000.0),
+    "si": ("m", 1000.0),
+}
 
 
 def _read_json_mapping(path: Path) -> Mapping[str, Any] | None:
@@ -92,9 +113,44 @@ def _find_rst(run_dir: Path, results: Mapping[str, Any] | None) -> tuple[Path | 
     return None, "no_rst_found"
 
 
+def _parse_stress_text(raw: str, label: str, warnings: list[str]) -> float | None:
+    """Parse a stress quantity string into Pa; skip unknown/missing units conservatively."""
+    match = _STRESS_TEXT_RE.match(raw)
+    if not match:
+        warnings.append(
+            f"{label} 无法解析应力数量文本 {raw!r}（需要数值+[Pa|kPa|MPa|GPa]），已跳过"
+        )
+        return None
+    number_text = match.group(1)
+    unit = (match.group(2) or match.group(3) or "").strip()
+    try:
+        number = float(number_text)
+    except ValueError:
+        warnings.append(f"{label} 应力数值非法 {raw!r}，已跳过")
+        return None
+    if not math.isfinite(number):
+        warnings.append(f"{label} 应力数值非有限 {raw!r}，已跳过")
+        return None
+    if not unit:
+        warnings.append(
+            f"{label} 应力数量缺少单位 {raw!r}（不假定为 Pa 或 MPa），已跳过"
+        )
+        return None
+    value = parse_quantity(f"{number_text} [{unit}]", "stress_pa")
+    if value is None or not math.isfinite(value):
+        warnings.append(f"{label} 无法识别应力单位 {unit!r}（来自 {raw!r}），已跳过")
+        return None
+    return float(value)
+
+
 def _result_peak_fallback(
-    run_dir: Path, results: Mapping[str, Any] | None, outcome: Mapping[str, Any] | None
+    run_dir: Path,
+    results: Mapping[str, Any] | None,
+    outcome: Mapping[str, Any] | None,
+    warnings: list[str] | None = None,
 ) -> dict[str, Any] | None:
+    if warnings is None:
+        warnings = []
     candidates: list[tuple[str, float]] = []
     for source_name, source in (("results.json", results), ("pipeline_result.json", outcome)):
         if not isinstance(source, Mapping):
@@ -108,7 +164,13 @@ def _result_peak_fallback(
             ):
                 value = metrics.get(key)
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    candidates.append((f"{source_name}:{key}", float(value)))
+                    numeric = float(value)
+                    if math.isfinite(numeric):
+                        candidates.append((f"{source_name}:{key}", numeric))
+                    else:
+                        warnings.append(
+                            f"{source_name}:{key} 数值非有限 ({value!r})，已跳过"
+                        )
         for key in (
             "static_equivalent_stress_maximum",
             "max_equivalent_stress",
@@ -116,15 +178,10 @@ def _result_peak_fallback(
         ):
             raw = source.get(key)
             if isinstance(raw, str) and raw.strip():
-                number = raw.strip().split()[0]
-                try:
-                    value = float(number)
-                except ValueError:
-                    continue
-                unit = raw.strip()[len(number):].strip()
-                if "[MPa]" in unit:
-                    value *= 1e6
-                candidates.append((f"{source_name}:{key}", value))
+                label = f"{source_name}:{key}"
+                value = _parse_stress_text(raw, label, warnings)
+                if value is not None:
+                    candidates.append((label, value))
     if not candidates:
         return None
     source_key, value = candidates[0]
@@ -157,17 +214,130 @@ def _triple(value: Any) -> tuple[float, float, float] | None:
         return None
 
 
+def _resolve_length_unit(
+    unit_system: Mapping[str, str], warnings: list[str]
+) -> tuple[str | None, float | None, str | None]:
+    """Return (length_label, scale_to_mm, error_reason); fail closed on unknown systems."""
+    after = (unit_system.get("after") or "").strip()
+    requested = (unit_system.get("requested") or "").strip()
+    if after and requested and after != requested:
+        warnings.append(
+            f"unit_system.txt requested={requested!r} 与 after={after!r} 不一致，按 after 处理"
+        )
+    system = after or requested
+    if not system:
+        return None, None, "unit_system_missing: unit_system.txt 未记录 after/requested"
+    spec = _LENGTH_UNIT_SYSTEMS.get(system.strip().lower())
+    if spec is None:
+        return (
+            None,
+            None,
+            f"unsupported_unit_system: {system!r}（仅支持 mm/m 体系，不静默按 mm 处理）",
+        )
+    label, scale = spec
+    return label, scale, None
+
+
+def _axial_interval_from_points(
+    points: Any, axis_point: tuple[float, float, float], unit_axis: tuple[float, float, float]
+) -> tuple[float, float] | None:
+    if not isinstance(points, (list, tuple)) or not points:
+        return None
+    values: list[float] = []
+    for point in points:
+        p = _triple(point)
+        if p is None:
+            continue
+        values.append(_dot(_sub(p, axis_point), unit_axis))
+    if not values:
+        return None
+    return (min(values), max(values))
+
+
+def _axial_interval_from_bbox(
+    bbox: Any, axis_point: tuple[float, float, float], unit_axis: tuple[float, float, float]
+) -> tuple[float, float] | None:
+    if not isinstance(bbox, Mapping):
+        return None
+    bmin = _triple(bbox.get("min"))
+    bmax = _triple(bbox.get("max"))
+    if bmin is None or bmax is None:
+        return None
+    corners = [
+        (x, y, z)
+        for x in (bmin[0], bmax[0])
+        for y in (bmin[1], bmax[1])
+        for z in (bmin[2], bmax[2])
+    ]
+    return _axial_interval_from_points(corners, axis_point, unit_axis)
+
+
+def _face_axial_range_raw(
+    face: Mapping[str, Any],
+    body: Mapping[str, Any],
+    axis_point: tuple[float, float, float],
+    unit_axis: tuple[float, float, float],
+) -> tuple[float, float] | None:
+    """Axial interval (relative to axis_point, raw units) for a cylindrical face.
+
+    Priority: explicit face axial range -> face bbox -> face vertices ->
+    body bbox -> body vertices.  Returns None when no extent evidence exists.
+    """
+    for key in ("axis_range_raw", "axial_range_raw", "axial_bounds_raw"):
+        raw = face.get(key)
+        if isinstance(raw, (list, tuple)) and len(raw) == 2:
+            try:
+                lo, hi = float(raw[0]), float(raw[1])
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(lo) and math.isfinite(hi):
+                return (min(lo, hi), max(lo, hi))
+        if isinstance(raw, Mapping):
+            lo = raw.get("min")
+            hi = raw.get("max")
+            if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
+                flo, fhi = float(lo), float(hi)
+                if math.isfinite(flo) and math.isfinite(fhi):
+                    return (min(flo, fhi), max(flo, fhi))
+    for source in (face, body):
+        interval = _axial_interval_from_bbox(
+            source.get("bbox_raw"), axis_point, unit_axis
+        )
+        if interval is not None:
+            return interval
+        interval = _axial_interval_from_points(
+            source.get("vertices_raw"), axis_point, unit_axis
+        )
+        if interval is not None:
+            return interval
+    return None
+
+
 def _locate_face(
-    coord: Any, inventory: Mapping[str, Any] | None, *, tol_mm: float = 1e-3
+    coord: Any,
+    inventory: Mapping[str, Any] | None,
+    *,
+    tol_mm: float = 1e-3,
+    coord_scale_mm: float = 1.0,
 ) -> dict[str, Any]:
     peak_coord = _triple(coord)
     if peak_coord is None:
         return {"located": False, "reason": "peak_coord_unavailable"}
+    if not all(math.isfinite(value) for value in peak_coord):
+        return {"located": False, "reason": "peak_coord_nonfinite"}
     if not isinstance(inventory, Mapping):
         return {"located": False, "reason": "inventory_unavailable"}
     bodies = inventory.get("bodies")
     if not isinstance(bodies, list):
         return {"located": False, "reason": "inventory_bodies_unavailable"}
+    if not math.isfinite(float(coord_scale_mm)) or float(coord_scale_mm) <= 0.0:
+        raise ValueError(f"coord_scale_mm 必须为正的有限数: {coord_scale_mm!r}")
+    scale = float(coord_scale_mm)
+    peak_coord_mm = (
+        peak_coord[0] * scale,
+        peak_coord[1] * scale,
+        peak_coord[2] * scale,
+    )
     candidates: list[dict[str, Any]] = []
     for body_pos, body in enumerate(bodies):
         if not isinstance(body, Mapping):
@@ -189,6 +359,7 @@ def _locate_face(
             if (
                 not isinstance(radius, (int, float))
                 or isinstance(radius, bool)
+                or not math.isfinite(float(radius))
                 or axis_point is None
                 or axis_dir is None
             ):
@@ -201,49 +372,124 @@ def _locate_face(
                 axis_dir[1] / axis_len,
                 axis_dir[2] / axis_len,
             )
-            delta = _sub(peak_coord, axis_point)
-            axial = _dot(delta, unit_axis)
-            perp = (
-                delta[0] - axial * unit_axis[0],
-                delta[1] - axial * unit_axis[1],
-                delta[2] - axial * unit_axis[2],
+            radius_mm = float(radius) * scale
+            axis_point_mm = (
+                axis_point[0] * scale,
+                axis_point[1] * scale,
+                axis_point[2] * scale,
             )
-            radial_distance = _norm(perp)
-            distance_mm = abs(radial_distance - float(radius))
+            delta = _sub(peak_coord_mm, axis_point_mm)
+            raw_delta = _sub(peak_coord, axis_point)
+            raw_axial = _dot(raw_delta, unit_axis)
+            axial_mm = _dot(delta, unit_axis)
+            perp = (
+                delta[0] - axial_mm * unit_axis[0],
+                delta[1] - axial_mm * unit_axis[1],
+                delta[2] - axial_mm * unit_axis[2],
+            )
+            radial_distance_mm = _norm(perp)
+            distance_mm = abs(radial_distance_mm - radius_mm)
+            axial_range_raw = _face_axial_range_raw(
+                face, body, axis_point, unit_axis
+            )
+            axial_within_range: bool | None
+            axial_range_mm: list[float] | None
+            if axial_range_raw is not None:
+                lo_mm = axial_range_raw[0] * scale
+                hi_mm = axial_range_raw[1] * scale
+                axial_range_mm = [lo_mm, hi_mm]
+                axial_tol = max(
+                    float(tol_mm),
+                    1e-6 * max(abs(lo_mm), abs(hi_mm), 1.0),
+                )
+                axial_within_range = bool(
+                    lo_mm - axial_tol <= axial_mm <= hi_mm + axial_tol
+                )
+            else:
+                axial_range_mm = None
+                axial_within_range = None
+            centroid = _triple(face.get("centroid_raw"))
+            if centroid is not None:
+                centroid_mm = (
+                    centroid[0] * scale,
+                    centroid[1] * scale,
+                    centroid[2] * scale,
+                )
+                axial_centroid_mm = _dot(_sub(centroid_mm, axis_point_mm), unit_axis)
+            else:
+                axial_centroid_mm = None
             candidates.append(
                 {
                     "face_id": face.get("id"),
                     "body_index": body_index,
                     "body_name": body_name,
                     "surface_type": surface_type,
-                    "radius_mm": float(radius),
+                    "radius_raw": float(radius),
+                    "radius_mm": radius_mm,
                     "distance_mm": distance_mm,
-                    "radial_distance_mm": radial_distance,
-                    "axis_axial_offset_raw": axial,
+                    "radial_distance_mm": radial_distance_mm,
+                    "axis_axial_offset_raw": raw_axial,
+                    "axis_axial_offset_mm": axial_mm,
+                    "axial_range_raw": (
+                        [axial_range_raw[0], axial_range_raw[1]]
+                        if axial_range_raw is not None
+                        else None
+                    ),
+                    "axial_range_mm": axial_range_mm,
+                    "axial_range_known": axial_range_raw is not None,
+                    "axial_within_range": axial_within_range,
+                    "axial_centroid_offset_mm": axial_centroid_mm,
                     "axis_point_raw": list(axis_point),
                     "axis_direction_raw": list(unit_axis),
                 }
             )
     if not candidates:
         return {"located": False, "reason": "no_cylindrical_faces_in_inventory"}
-    candidates.sort(
-        key=lambda item: (
-            float(item["distance_mm"]),
-            int(item["face_id"]) if isinstance(item["face_id"], int) else 1 << 30,
+
+    def _sort_key(item: Mapping[str, Any]) -> tuple[Any, ...]:
+        within = item.get("axial_within_range")
+        range_rank = 0 if within is True else (1 if within is None else 2)
+        centroid_offset = item.get("axial_centroid_offset_mm")
+        centroid_dist = (
+            abs(float(centroid_offset))
+            if isinstance(centroid_offset, (int, float))
+            and math.isfinite(float(centroid_offset))
+            else math.inf
         )
-    )
+        face_id = item.get("face_id")
+        return (
+            range_rank,
+            float(item["distance_mm"]),
+            centroid_dist,
+            int(face_id) if isinstance(face_id, int) else 1 << 30,
+        )
+
+    candidates.sort(key=_sort_key)
     nearest = candidates[0]
-    located = float(nearest["distance_mm"]) <= float(tol_mm)
+    located = (
+        float(nearest["distance_mm"]) <= float(tol_mm)
+        and nearest.get("axial_within_range") is not False
+    )
     result: dict[str, Any] = {
         "located": located,
         "peak_coord": list(peak_coord),
+        "peak_coord_mm": list(peak_coord_mm),
+        "length_unit_scale_to_mm": scale,
         "tol_mm": float(tol_mm),
         "nearest_cylindrical_face": nearest,
         "nearest_candidates": candidates[:5],
     }
     if not located:
-        result["reason"] = "no_cylindrical_face_within_tolerance"
+        if nearest.get("axial_within_range") is False:
+            result["reason"] = "no_cylindrical_face_within_axial_range"
+        else:
+            result["reason"] = "no_cylindrical_face_within_tolerance"
         return result
+    result["axial_range_verified"] = bool(nearest.get("axial_range_known"))
+    if not nearest.get("axial_range_known"):
+        result["warning"] = (
+            "inventory 缺少该圆柱面的轴向范围/包围盒信息，轴向约束未校验"
+        )
     result.update(
         {
             "face_id": nearest["face_id"],
@@ -253,6 +499,8 @@ def _locate_face(
             "radius_mm": nearest["radius_mm"],
             "distance_mm": nearest["distance_mm"],
             "radial_distance_mm": nearest["radial_distance_mm"],
+            "axial_range_mm": nearest["axial_range_mm"],
+            "axial_within_range": nearest["axial_within_range"],
         }
     )
     return result
@@ -264,12 +512,15 @@ def _matching_radius_faces(
     body_index: Any,
     radius_mm: float,
     tol_mm: float = 1e-6,
+    coord_scale_mm: float = 1.0,
 ) -> list[int]:
     if not isinstance(inventory, Mapping):
         return []
     bodies = inventory.get("bodies")
     if not isinstance(bodies, list):
         return []
+    scale = float(coord_scale_mm)
+    tol = max(float(tol_mm), 1e-6 * max(abs(float(radius_mm)), 1.0))
     face_ids: list[int] = []
     for body_pos, body in enumerate(bodies):
         if not isinstance(body, Mapping):
@@ -290,15 +541,19 @@ def _matching_radius_faces(
             if (
                 isinstance(radius, (int, float))
                 and not isinstance(radius, bool)
+                and math.isfinite(float(radius))
                 and isinstance(face_id, int)
-                and abs(float(radius) - float(radius_mm)) <= tol_mm
+                and abs(float(radius) * scale - float(radius_mm)) <= tol
             ):
                 face_ids.append(int(face_id))
     return sorted(set(face_ids))
 
 
 def _suggest_refinements(
-    face_location: Mapping[str, Any], inventory: Mapping[str, Any] | None
+    face_location: Mapping[str, Any],
+    inventory: Mapping[str, Any] | None,
+    *,
+    coord_scale_mm: float = 1.0,
 ) -> dict[str, Any]:
     if not face_location.get("located"):
         return {
@@ -314,6 +569,7 @@ def _suggest_refinements(
         inventory,
         body_index=body_index,
         radius_mm=radius_mm,
+        coord_scale_mm=coord_scale_mm,
     )
     if isinstance(face_id, int) and face_id not in face_ids:
         face_ids = sorted(set(face_ids + [face_id]))
@@ -385,9 +641,11 @@ def locate_stress_peak(
         "rst_path": str(rst_path) if rst_path is not None else None,
         "rst_selection": rst_selection,
         "unit_system": unit_system,
+        "length_unit": None,
+        "length_unit_scale_to_mm": None,
         "unit_note": (
             "RST/结果数值按求解器一致单位输出（StandardNMM 下应力为 N/mm^2、坐标为 mm）；"
-            "不做隐式单位换算"
+            "不做隐式单位换算；仅几何定位内部按单位换算到 mm 并输出 mm 尺寸"
         ),
         "peaks": [],
         "top_peak": None,
@@ -395,28 +653,36 @@ def locate_stress_peak(
         "suggested_refinements": [],
         "suggested_refinements_yaml": "",
         "tier_suggestion": None,
+        "warnings": [],
         "case_mesh": (
             dict(case_snapshot.get("mesh"))
             if isinstance(case_snapshot.get("mesh"), Mapping)
             else {}
         ),
     }
+    warnings: list[str] = base["warnings"]
     if rst_path is None:
-        fallback = _result_peak_fallback(directory, results, outcome)
+        fallback = _result_peak_fallback(directory, results, outcome, warnings)
         base["reason"] = "no_rst_found"
         base["results_fallback"] = fallback
         return base
+    length_unit, scale_to_mm, unit_error = _resolve_length_unit(unit_system, warnings)
+    if unit_error is not None or scale_to_mm is None:
+        base["reason"] = unit_error or "unsupported_unit_system"
+        return base
+    base["length_unit"] = length_unit
+    base["length_unit_scale_to_mm"] = scale_to_mm
     try:
         peak_result = locate_top_peak_nodes(
             rst_path, kind=kind, set_index=set_index, top_n=top_n
         )
     except RstReadError as exc:
-        fallback = _result_peak_fallback(directory, results, outcome)
+        fallback = _result_peak_fallback(directory, results, outcome, warnings)
         base["reason"] = f"rst_read_error: {type(exc).__name__}: {exc}"
         base["results_fallback"] = fallback
         return base
     except Exception as exc:
-        fallback = _result_peak_fallback(directory, results, outcome)
+        fallback = _result_peak_fallback(directory, results, outcome, warnings)
         base["reason"] = f"peak_locate_error: {type(exc).__name__}: {exc}"
         base["results_fallback"] = fallback
         return base
@@ -432,8 +698,13 @@ def locate_stress_peak(
         top_peak.get("coord") if top_peak else None,
         inventory,
         tol_mm=face_tol_mm,
+        coord_scale_mm=scale_to_mm,
     )
-    suggestions = _suggest_refinements(face_location, inventory)
+    if face_location.get("located") and face_location.get("warning"):
+        warnings.append(str(face_location["warning"]))
+    suggestions = _suggest_refinements(
+        face_location, inventory, coord_scale_mm=scale_to_mm
+    )
     base.update(
         {
             "status": "ok",

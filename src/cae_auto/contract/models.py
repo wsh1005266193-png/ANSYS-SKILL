@@ -235,8 +235,21 @@ class BoltSpec(StrictModel):
     mobile_face_ids: list[int] | None = Field(default=None, min_length=1, max_length=1)
     scoping: Literal["direct", "remote_deformable"] = "direct"
     preload_N: NonNegativeFinite | None = None
-    connection: Literal["bonded_equivalent", "beam", "rigid_spider"] = "bonded_equivalent"
+    # 统一流水线当前唯一支持的连接类型；显式写 bonded_equivalent/rigid_spider
+    # 仍会被 classify_case 拒绝，但缺省值不再默默落到“必然被拒绝”的分支。
+    connection: Literal["bonded_equivalent", "beam", "rigid_spider"] = "beam"
     allow_non_cylindrical_faces: bool = False
+
+    def beam_missing_requirements(self) -> list[str]:
+        """描述默认/显式 beam 连接仍缺少的必填字段（中文提示片段）。"""
+        if self.connection != "beam":
+            return []
+        missing: list[str] = []
+        if self.diameter_mm is None and self.effective_diameter_mm is None:
+            missing.append("diameter_mm 或 effective_diameter_mm")
+        if self.reference_body is None or self.mobile_body is None:
+            missing.append("reference_body 与 mobile_body 选择器")
+        return missing
 
     @field_validator("axis")
     @classmethod
@@ -264,14 +277,23 @@ class BoltSpec(StrictModel):
             ):
                 raise ValueError(f"{label} 必须是正整数列表")
         if self.connection == "beam":
-            if self.diameter_mm is None and self.effective_diameter_mm is None:
-                raise ValueError(
-                    "connection=beam 时必须给 diameter_mm 或 effective_diameter_mm"
-                )
-            if self.reference_body is None or self.mobile_body is None:
-                raise ValueError(
-                    "connection=beam 时必须给 reference_body 与 mobile_body 选择器"
-                )
+            missing = self.beam_missing_requirements()
+            beam_fields_supplied = (
+                "connection" in self.model_fields_set
+                or self.diameter_mm is not None
+                or self.effective_diameter_mm is not None
+                or self.reference_body is not None
+                or self.mobile_body is not None
+                or self.material_properties is not None
+                or self.reference_face_ids is not None
+                or self.mobile_face_ids is not None
+                or self.preload_N is not None
+                or self.scoping != "direct"
+            )
+            # 省略 connection 且未给任何梁相关字段的极简声明保留解析兼容性，
+            # 由流水线 classify_case / 螺栓 resolver 给出完整的补字段提示。
+            if missing and beam_fields_supplied:
+                raise ValueError("connection=beam 时必须给 " + "、".join(missing))
         elif (
             self.reference_body is not None
             or self.mobile_body is not None

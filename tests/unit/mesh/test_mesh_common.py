@@ -22,6 +22,7 @@ from cae_auto.meshing.backends.mechanical_mesh import (
     ELEMENT_ORDERS,
     REFINEMENT_BEHAVIORS,
     REFINEMENT_KINDS,
+    BodyMethodPlan,
     MechanicalMeshPlan,
     RefinementPlan,
     applied_control_checks,
@@ -55,6 +56,7 @@ from cae_auto.meshing.common.quality import (
     parse_metric_value,
     validate_quality_gates,
 )
+from cae_auto.meshing.common.methods import validate_methods_against_inventory
 from cae_auto.meshing.common.sizing import (
     LEVELS,
     derive_base_global_size_mm,
@@ -219,6 +221,53 @@ def test_shipped_thermal_fluid_defaults_shape() -> None:
     limits = fluid["quality_limits"]
     for key in FLUID_LIMIT_KEYS:
         assert 0.0 <= limits[key] <= 1.0
+
+
+def test_defaults_path_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    custom = tmp_path / "custom_mesh_defaults.yaml"
+    custom.write_text(defaults_path().read_text(encoding="utf-8-sig"), encoding="utf-8")
+    monkeypatch.setenv("CAE_AUTO_MESH_DEFAULTS", str(custom))
+    assert defaults_path() == custom
+    cfg = structural_defaults()
+    assert cfg["element_order"] == "quadratic"
+
+
+def test_defaults_path_searches_ancestors_not_fixed_four_level_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cae_auto.meshing.common import defaults as defaults_module
+
+    fake_file = tmp_path / "pkg" / "nested" / "deep" / "defaults.py"
+    fake_file.parent.mkdir(parents=True)
+    fake_file.write_text("", encoding="utf-8")
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    expected = config_dir / "mesh_defaults.yaml"
+    expected.write_text(defaults_path().read_text(encoding="utf-8-sig"), encoding="utf-8")
+    monkeypatch.delenv("CAE_AUTO_MESH_DEFAULTS", raising=False)
+    monkeypatch.setattr(defaults_module, "__file__", str(fake_file))
+    assert defaults_path() == expected
+
+
+def test_defaults_path_uses_importlib_resources_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cae_auto.meshing.common import defaults as defaults_module
+
+    fake_pkg = tmp_path / "installed_pkg"
+    resource_dir = fake_pkg / "config"
+    resource_dir.mkdir(parents=True)
+    expected = resource_dir / "mesh_defaults.yaml"
+    expected.write_text(defaults_path().read_text(encoding="utf-8-sig"), encoding="utf-8")
+    fake_file = tmp_path / "elsewhere" / "defaults.py"
+    fake_file.parent.mkdir(parents=True)
+    fake_file.write_text("", encoding="utf-8")
+    monkeypatch.delenv("CAE_AUTO_MESH_DEFAULTS", raising=False)
+    monkeypatch.setattr(defaults_module, "__file__", str(fake_file))
+    monkeypatch.setattr(
+        defaults_module.importlib.resources, "files", lambda _package: fake_pkg
+    )
+    assert defaults_path() == expected
 
 
 def test_defaults_accessors_return_independent_copies() -> None:
@@ -1298,6 +1347,57 @@ def test_validate_refinements_legacy_inventory_without_face_ids_rejects_face_ref
     assert "不存在该 face id" in str(exc_info.value)
 
 
+def test_validate_methods_against_inventory_accepts_known_indices() -> None:
+    methods = [BodyMethodPlan(method="sweep", body_indices=(0, 1))]
+    assert validate_methods_against_inventory(methods, _inventory_with_face_ids()) is None
+    assert validate_methods_against_inventory([], _inventory_with_face_ids()) is None
+    assert validate_methods_against_inventory(None, _inventory_with_face_ids()) is None
+    assert (
+        validate_methods_against_inventory(
+            [{"body_indices": [1], "method": "sweep"}], _inventory_with_face_ids()
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "methods,keyword",
+    [
+        ([BodyMethodPlan(method="sweep", body_indices=(2,))], "超出"),
+        ([BodyMethodPlan(method="sweep", body_indices=(0, 9))], "超出"),
+        ([BodyMethodPlan(method="sweep", body_indices=(-1,))], "非负整数"),
+        (
+            [
+                BodyMethodPlan(method="sweep", body_indices=(0,)),
+                BodyMethodPlan(method="multi_zone", body_indices=(0,)),
+            ],
+            "重复选择 body",
+        ),
+        ([{"body_indices": [], "method": "sweep"}], "非空"),
+    ],
+)
+def test_validate_methods_against_inventory_rejects_bad_indices(
+    methods: list[Any], keyword: str
+) -> None:
+    with pytest.raises(ValueError) as exc_info:
+        validate_methods_against_inventory(methods, _inventory_with_face_ids())
+    assert keyword in str(exc_info.value)
+
+
+@pytest.mark.parametrize("bad_inventory", [[], None, "x", 1])
+def test_validate_methods_requires_mapping_inventory(bad_inventory: Any) -> None:
+    with pytest.raises(ValueError) as exc_info:
+        validate_methods_against_inventory([], bad_inventory)
+    assert "mapping" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("bad_inventory", [{}, {"bodies": []}, {"bodies": None}])
+def test_validate_methods_requires_nonempty_bodies(bad_inventory: dict[str, Any]) -> None:
+    with pytest.raises(ValueError) as exc_info:
+        validate_methods_against_inventory([], bad_inventory)
+    assert "bodies" in str(exc_info.value)
+
+
 @pytest.mark.parametrize(
     "payload,expected",
     [
@@ -1667,6 +1767,18 @@ def _good_metrics() -> dict[str, dict[str, Any]]:
 
 def _stats(nodes: Any = 1000, elements: Any = 500) -> dict[str, Any]:
     return {"nodes": nodes, "elements": elements}
+
+
+def _good_native() -> dict[str, Any]:
+    """Passing L1 native stats for strict/balanced gate tests."""
+    return {
+        name: {
+            "count_failed": 0,
+            "warning_count": 0,
+            "warning_percentage_failed": 0.0,
+        }
+        for name in ("ElementQuality", "Skewness", "AspectRatio")
+    }
 
 
 def test_quality_constants() -> None:
@@ -2087,7 +2199,7 @@ def test_normalize_mechanical_metrics_absent_or_null_metric_field_is_all_none() 
 
 def test_evaluate_quality_gates_all_pass_shape_and_json() -> None:
     gates = _gates()
-    result = evaluate_quality_gates(gates, _good_metrics(), _stats())
+    result = evaluate_quality_gates(gates, _good_metrics(), _stats(), native_stats=_good_native())
     assert result["passed"] is True
     assert result["failed_count"] == 0
     assert [check["name"] for check in result["checks"]] == [
@@ -2097,6 +2209,7 @@ def test_evaluate_quality_gates_all_pass_shape_and_json() -> None:
         "skewness_max",
         "aspect_ratio_max",
         "jacobian_ratio_max",
+        "native_error_count",
     ]
     for check in result["checks"]:
         assert set(check) == {"name", "actual", "comparator", "threshold", "passed", "detail"}
@@ -2146,7 +2259,7 @@ def test_each_quality_gate_at_threshold_passes_and_just_outside_fails(
     gates = _gates()
     passing_metrics = _good_metrics()
     passing_metrics[metric][field] = passing
-    ok = evaluate_quality_gates(gates, passing_metrics, _stats())
+    ok = evaluate_quality_gates(gates, passing_metrics, _stats(), native_stats=_good_native())
     assert ok["passed"] is True
     assert ok["failed_count"] == 0
     ok_check = next(check for check in ok["checks"] if check["name"] == check_name)
@@ -2156,7 +2269,7 @@ def test_each_quality_gate_at_threshold_passes_and_just_outside_fails(
 
     failing_metrics = _good_metrics()
     failing_metrics[metric][field] = failing
-    bad = evaluate_quality_gates(gates, failing_metrics, _stats())
+    bad = evaluate_quality_gates(gates, failing_metrics, _stats(), native_stats=_good_native())
     assert bad["passed"] is False
     assert bad["failed_count"] == 1
     failed = [check for check in bad["checks"] if not check["passed"]]
@@ -2179,7 +2292,7 @@ def test_each_quality_gate_failure_alone_fails_overall() -> None:
     for metric, field, value, check_name in cases:
         metrics = _good_metrics()
         metrics[metric][field] = value
-        result = evaluate_quality_gates(gates, metrics, _stats())
+        result = evaluate_quality_gates(gates, metrics, _stats(), native_stats=_good_native())
         assert result["passed"] is False
         assert result["failed_count"] == 1
         assert [check["name"] for check in result["checks"] if not check["passed"]] == [check_name]
@@ -2197,7 +2310,7 @@ def test_each_quality_gate_failure_alone_fails_overall() -> None:
 def test_missing_metric_fails_associated_checks(removed_metric: str, failed_names: list[str]) -> None:
     metrics = _good_metrics()
     del metrics[removed_metric]
-    result = evaluate_quality_gates(_gates(), metrics, _stats())
+    result = evaluate_quality_gates(_gates(), metrics, _stats(), native_stats=_good_native())
     assert result["passed"] is False
     assert result["failed_count"] == len(failed_names)
     failed = [check for check in result["checks"] if not check["passed"]]
@@ -2209,7 +2322,7 @@ def test_missing_metric_fails_associated_checks(removed_metric: str, failed_name
 
 
 def test_empty_metrics_mapping_fails_all_metric_checks_but_not_mesh_check() -> None:
-    result = evaluate_quality_gates(_gates(), {}, _stats())
+    result = evaluate_quality_gates(_gates(), {}, _stats(), native_stats=_good_native())
     assert result["passed"] is False
     assert result["failed_count"] == 5
     failed = {check["name"] for check in result["checks"] if not check["passed"]}
@@ -2239,7 +2352,7 @@ def test_metric_record_missing_required_field_fails(
 ) -> None:
     metrics = _good_metrics()
     metrics[metric] = record
-    result = evaluate_quality_gates(_gates(), metrics, _stats())
+    result = evaluate_quality_gates(_gates(), metrics, _stats(), native_stats=_good_native())
     assert result["passed"] is False
     assert result["failed_count"] == 1
     failed = [check for check in result["checks"] if not check["passed"]]
@@ -2262,7 +2375,7 @@ def test_normalize_then_evaluate_unparsable_metrics_fail_never_pass() -> None:
         "JacobianRatio": {"metric": "JacobianRatio"},
     }
     normalized = normalize_mechanical_metrics(raw_metrics)
-    result = evaluate_quality_gates(_gates(), normalized, _stats())
+    result = evaluate_quality_gates(_gates(), normalized, _stats(), native_stats=_good_native())
     assert result["passed"] is False
     assert result["failed_count"] == 5
     failed = [check for check in result["checks"] if not check["passed"]]
@@ -2289,7 +2402,7 @@ def test_normalize_then_evaluate_missing_metric_identity_fails_closed() -> None:
     normalized = normalize_mechanical_metrics(raw_metrics)
     for record in normalized.values():
         assert record == {"minimum": None, "maximum": None, "average": None, "standard_deviation": None}
-    result = evaluate_quality_gates(_gates(), normalized, _stats())
+    result = evaluate_quality_gates(_gates(), normalized, _stats(), native_stats=_good_native())
     assert result["passed"] is False
     assert result["failed_count"] == 5
     failed_names = [check["name"] for check in result["checks"] if not check["passed"]]
@@ -2306,7 +2419,7 @@ def test_evaluate_quality_gates_unparsable_raw_metric_fails_not_crashes() -> Non
     """Unparsable raw metric values must fail closed (never TypeError or pass)."""
     metrics = _good_metrics()
     metrics["ElementQuality"]["minimum"] = "not-a-number"
-    result = evaluate_quality_gates(_gates(), metrics, _stats())
+    result = evaluate_quality_gates(_gates(), metrics, _stats(), native_stats=_good_native())
     assert result["passed"] is False
     failed = [check for check in result["checks"] if not check["passed"]]
     assert [check["name"] for check in failed] == ["element_quality_min"]
@@ -2324,7 +2437,7 @@ def test_evaluate_quality_gates_uses_only_the_documented_fields() -> None:
     metrics["AspectRatio"]["average"] = 99.0
     metrics["JacobianRatio"]["minimum"] = 99.0
     metrics["JacobianRatio"]["average"] = 99.0
-    result = evaluate_quality_gates(_gates(), metrics, _stats())
+    result = evaluate_quality_gates(_gates(), metrics, _stats(), native_stats=_good_native())
     assert result["passed"] is True
     assert result["failed_count"] == 0
 
@@ -2355,7 +2468,7 @@ def test_evaluate_quality_gates_uses_only_the_documented_fields() -> None:
     ],
 )
 def test_empty_or_unparsable_mesh_stats_fail_nonempty_gate(bad_stats: dict[str, Any]) -> None:
-    result = evaluate_quality_gates(_gates(), _good_metrics(), bad_stats)
+    result = evaluate_quality_gates(_gates(), _good_metrics(), bad_stats, native_stats=_good_native())
     assert result["passed"] is False
     assert result["failed_count"] == 1
     failed = [check for check in result["checks"] if not check["passed"]]
@@ -2380,7 +2493,7 @@ def test_empty_or_unparsable_mesh_stats_fail_nonempty_gate(bad_stats: dict[str, 
 def test_parsable_nonempty_mesh_stats_pass(
     stats: dict[str, Any], expected_nodes: int, expected_elements: int
 ) -> None:
-    result = evaluate_quality_gates(_gates(), _good_metrics(), stats)
+    result = evaluate_quality_gates(_gates(), _good_metrics(), stats, native_stats=_good_native())
     assert result["passed"] is True
     assert result["failed_count"] == 0
     mesh_check = next(check for check in result["checks"] if check["name"] == "mesh_nonempty")
@@ -2394,7 +2507,7 @@ def test_parsable_nonempty_mesh_stats_pass(
 )
 def test_require_mesh_nonempty_false_disables_mesh_failure(empty_stats: dict[str, Any]) -> None:
     gates = _gates(require_mesh_nonempty=False)
-    result = evaluate_quality_gates(gates, _good_metrics(), empty_stats)
+    result = evaluate_quality_gates(gates, _good_metrics(), empty_stats, native_stats=_good_native())
     assert result["passed"] is True
     assert result["failed_count"] == 0
     mesh_check = next(check for check in result["checks"] if check["name"] == "mesh_nonempty")
@@ -2406,7 +2519,7 @@ def test_require_mesh_nonempty_false_still_fails_quality_metric() -> None:
     gates = _gates(require_mesh_nonempty=False)
     metrics = _good_metrics()
     metrics["Skewness"]["maximum"] = 0.99
-    result = evaluate_quality_gates(gates, metrics, {})
+    result = evaluate_quality_gates(gates, metrics, {}, native_stats=_good_native())
     assert result["passed"] is False
     assert result["failed_count"] == 1
     assert [check["name"] for check in result["checks"] if not check["passed"]] == ["skewness_max"]
@@ -2425,7 +2538,7 @@ def test_require_mesh_nonempty_false_still_fails_quality_metric() -> None:
 )
 def test_evaluate_quality_gates_validates_gates_first(bad_gates: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
-        evaluate_quality_gates(bad_gates, _good_metrics(), _stats())
+        evaluate_quality_gates(bad_gates, _good_metrics(), _stats(), native_stats=_good_native())
 
 
 # ===========================================================================
@@ -2901,9 +3014,12 @@ def test_render_mechanical_mesh_setup_control_application_order() -> None:
         (" 3.0 [cm] ", 30.0),
         ("1000 [um]", 1.0),
         ("2 [micron]", 0.002),
+        ("1000 [µm]", 1.0),
+        ("2 [μm]", 0.002),
+        ("1 [mil]", 0.0254),
+        ("1 [yd]", 914.4),
         ("1 [in]", 25.4),
         ("2 [ft]", 609.6),
-        ("1.25", 1.25),
         ("-2 [mm]", -2.0),
         ("1e-3 [m]", 1.0),
         ("1.5E2 [mm]", 150.0),
@@ -2935,10 +3051,15 @@ def test_parse_mechanical_length_mm_valid(raw: str, expected: float) -> None:
         "inf [mm]",
         "1.2.3 [mm]",
         "1 [micrometer]",
-        "1 [µm]",
         "0x10 [mm]",
         "1 [mm",
         "1 mm]",
+        # Missing units and ambiguous comma decimals fail closed (P1-10).
+        "1.25",
+        "0.002",
+        "1,5 [mm]",
+        "1,234 [mm]",
+        "1,234",
         None,
         1.5,
         0.002,
@@ -2954,10 +3075,11 @@ def test_parse_mechanical_length_mm_invalid_returns_none(raw: Any) -> None:
 
 def _controlled_plan() -> MechanicalMeshPlan:
     return _plan(
+        body_names=("Body0", "Body1", "Body2"),
         refinements=(
             RefinementPlan(kind="body", size_mm=0.5, behavior="soft", body_indices=(0, 2)),
             RefinementPlan(kind="face", size_mm=0.25, behavior="hard", face_ids=(10, 11)),
-        )
+        ),
     )
 
 
@@ -2974,6 +3096,13 @@ def _good_mechanical_result(plan: MechanicalMeshPlan | None = None) -> dict[str,
     """
     plan = plan or _controlled_plan()
     order_display = _ORDER_DISPLAY[plan.element_order]
+    body_names = list(plan.body_names)
+    if not body_names:
+        max_index = max(
+            (bi for refinement in plan.refinements for bi in refinement.body_indices),
+            default=-1,
+        )
+        body_names = [f"Body{index}" for index in range(max_index + 1)]
     controls: list[dict[str, Any]] = []
     for refinement in plan.refinements:
         if refinement.kind == "body":
@@ -2994,11 +3123,17 @@ def _good_mechanical_result(plan: MechanicalMeshPlan | None = None) -> dict[str,
                 "intended_size_mm": refinement.size_mm,
                 "intended_behavior": refinement.behavior,
                 "selected_entity_ids": list(ids),
+                "body_names": (
+                    [body_names[bi] for bi in refinement.body_indices]
+                    if refinement.kind == "body"
+                    else []
+                ),
                 "readback_before_mesh": copy.deepcopy(readback),
                 "readback": readback,
             }
         )
     return {
+        "body_names": body_names,
         "applied_global": {
             "element_size": f"{plan.global_size_mm} [mm]",
             "element_order": order_display,
@@ -3064,6 +3199,9 @@ def test_applied_control_checks_all_ok_for_synthetic_readback() -> None:
     expected_detail_keys = {
         "kind",
         "kind_and_selection_ok",
+        "body_names_ok",
+        "expected_body_names",
+        "selected_body_names",
         "requested_size_mm",
         "readback_size_mm",
         "size_ok",
@@ -3078,6 +3216,8 @@ def test_applied_control_checks_all_ok_for_synthetic_readback() -> None:
         "suppressed_ok",
         "selected_entity_ids",
         "readback_location_ids",
+        "readback_before_mesh_location_ids",
+        "location_fallback_used",
         "location_ok",
         "ok",
     }
@@ -3086,6 +3226,7 @@ def test_applied_control_checks_all_ok_for_synthetic_readback() -> None:
         for flag in (
             "ok",
             "kind_and_selection_ok",
+            "body_names_ok",
             "size_ok",
             "behavior_ok",
             "name_ok",
@@ -3102,6 +3243,8 @@ def test_applied_control_checks_all_ok_for_synthetic_readback() -> None:
     assert details[0]["readback_behavior"] == "Soft"
     assert details[0]["readback_name"] == "Body Sizing"
     assert details[0]["selected_entity_ids"] == [0, 2]
+    assert details[0]["selected_body_names"] == ["Body0", "Body2"]
+    assert details[0]["expected_body_names"] == ["Body0", "Body2"]
     assert details[0]["readback_location_ids"] == [0, 2]
     assert details[1]["requested_size_mm"] == pytest.approx(0.25)
     assert details[1]["requested_behavior"] == "hard"
@@ -3632,6 +3775,60 @@ def test_applied_control_checks_body_refinement_accepts_geometry_ids_from_script
     assert checks["refinement_details"][0]["location_ok"] is True
     assert checks["refinement_details"][0]["ok"] is True
     assert checks["all_ok"] is True
+
+
+def test_applied_control_checks_body_refinement_rejects_inventory_order_mismatch() -> None:
+    """P1-3: body_names must match the inventory order; a reordered Mechanical
+    geometry list must fail closed instead of silently sizing the wrong body."""
+    plan = _controlled_plan()
+    result = _good_mechanical_result(plan)
+    result["body_names"] = ["Body2", "Body1", "Body0"]
+    checks = applied_control_checks(plan, result)
+    detail0 = checks["refinement_details"][0]
+    assert detail0["body_names_ok"] is False
+    assert detail0["ok"] is False
+    assert checks["refinements_ok"] is False
+    assert checks["all_ok"] is False
+
+
+@pytest.mark.parametrize(
+    "bad_selected_names",
+    [
+        ["Body0", "Body1"],
+        ["Body2", "Body0"],
+        None,
+        "Body0",
+        ["Body0", ""],
+    ],
+)
+def test_applied_control_checks_body_refinement_rejects_selected_body_name_mismatch(
+    bad_selected_names: Any,
+) -> None:
+    plan = _controlled_plan()
+    result = _good_mechanical_result(plan)
+    result["controls"][0]["body_names"] = bad_selected_names
+    checks = applied_control_checks(plan, result)
+    detail0 = checks["refinement_details"][0]
+    assert detail0["body_names_ok"] is False
+    assert detail0["ok"] is False
+    assert checks["all_ok"] is False
+
+
+@pytest.mark.parametrize("missing_where", ["result", "control"])
+def test_applied_control_checks_body_refinement_missing_body_names_fails_closed(
+    missing_where: str,
+) -> None:
+    plan = _controlled_plan()
+    result = _good_mechanical_result(plan)
+    if missing_where == "result":
+        del result["body_names"]
+    else:
+        result["controls"][0].pop("body_names", None)
+    checks = applied_control_checks(plan, result)
+    detail0 = checks["refinement_details"][0]
+    assert detail0["body_names_ok"] is False
+    assert detail0["ok"] is False
+    assert checks["all_ok"] is False
 
 
 @pytest.mark.parametrize(

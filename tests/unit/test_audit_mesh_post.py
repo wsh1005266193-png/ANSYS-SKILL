@@ -182,7 +182,14 @@ def _record_for(
             "element_size": f"{plan.global_size_mm} [mm]",
         },
         "metrics": metrics if metrics is not None else _passing_metrics(),
-        "ansys_quality_stats": {},
+        "ansys_quality_stats": {
+            name: {
+                "count_failed": "0",
+                "warning_count": "0",
+                "warning_percentage_failed": "0.0",
+            }
+            for name in ("ElementQuality", "Skewness", "AspectRatio")
+        },
         "generate_seconds": 0.1,
         "level_total_seconds": 0.2,
     }

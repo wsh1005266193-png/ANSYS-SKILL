@@ -11,15 +11,15 @@
    ```
 
 3. 新建一个 YAML 配置，选择 `mode`，填写 `protected_regions` 和（可选）`tolerances`。
-4. 运行 `optimize`，确认 JSON 摘要中的 `removed_features`、`skipped_features`（及每项 `reason`）、`counts_before/after`、`warnings`。
+4. 运行 `optimize`，确认 JSON 摘要中的 `status`/`completed`、`removed_features`、`skipped_features`（及每项 `reason`）、`counts_before/after`、`warnings`。退出码：0 = 完整成功，2 = 拒绝/错误，3 = `status="partial"`（输出 STEP 有效但仍有候选未处理，`partial_reasons` 与 `diagnostics` 给出原因，不能当完整成功）。
 5. 将生成的 STEP 导入 ANSYS 做网格/求解确认。原模型不会被改动。
 
 ## 2. 选择模式
 
 - **结构静力/强度**：`mode: structural`。必须标出受力面、约束、接触/配合面（`kind: load / constraint / contact`）。小孔/小凸台默认在提供保护区后允许清理；若不曾提供任何保护区，工具自动降级为保守清理。
-- **稳态热**：`mode: thermal-steady`。标出热源（`heat_source`）、散热/冷却区域（`cooling`）、热接触（`thermal_contact`）。小孔、小凸台、平面薄片默认保留。
+- **稳态热**：`mode: thermal-steady`。标出热源（`heat_source`）、散热/冷却区域（`cooling`）、热接触（`thermal_contact`）。小孔、小凸台、非倒角平面薄片默认保留；几何识别的倒角/斜面仍由 `rules.chamfers`（默认 true）清理，需保留倒角时显式设 `rules.chamfers: false`。
 - **瞬态热**：`mode: thermal-transient`。规则同稳态热；热源/热接触附近的默认保护外扩更大（包围盒对角线的 2% 对 1%），也可用 `kind: thermal_mass` 标出近热源大热容结构。需要更大保护时逐区域写 `margin`。
-- **Icepak**：`mode: icepak`。标出 `heat_source`、`heatsink`、`fan`、`airflow`、`cooling`、`thermal_contact`；默认最保守，平面薄片（散热筋/PCB/导流面）一律保留，小孔/小凸台默认保留。
+- **Icepak**：`mode: icepak`。标出 `heat_source`、`heatsink`、`fan`、`airflow`、`cooling`、`thermal_contact`；默认最保守，非倒角平面薄片（散热筋/PCB/导流面）一律保留，小孔/小凸台默认保留；倒角同样受 `chamfers` 独立控制。
 
 ## 3. 怎么标保护区
 
@@ -56,11 +56,13 @@
 
 ## 4. 阈值怎么调
 
-- 不确定时先用默认自动阈值，运行后看 `removed_features` 中每类的中心、面数、半径。
+- 不确定时先用默认自动阈值，运行后看 `removed_features` 中每类的中心、面数、半径；`solid_tolerances` 给出每个实体实际使用的阈值（自动阈值按各实体 bbox 对角线/表面积分别推导，显式配置值为绝对值）。
+- 小孔除半径外还受深度约束：内凹整周圆柱需同时满足 `轴向长度 <= max(small_hole_depth, 8*半径)`；深油道/冷却孔默认保留，确实要删时提高 `small_hole_depth`。
 - 想更激进地删除小特征：增大对应 `small_*` / `sliver_max_area`，或把 `planar_slivers` 打开。
 - 想更保守：把 `small_*` 调小、关闭对应 `rules`、把关键区域加入 `protected_regions` 或 `protected_solids`。
+- 倒角语义：`rules.chamfers` 独立控制几何识别的平面倒角窄条/锥面及相邻倒角残片；`false` 时不会被 tiny/sliver 规则删除；`true` 时不依赖 `planar_slivers`/`sliver_faces`。`planar_slivers` 只控制非倒角平面碎面薄片。
 - `max_volume_change_percent` 为相对初始实体体积的总变化上限，默认 2.0；过小的值（如 0.001）会阻止几乎所有实际删除，可用于“只验证不改变几何”的干跑。
-- 热/Icepak 模型如果确实没有翅片/薄壁，可显式设置 `rules.planar_slivers: true` 清理平面碎面；如果存在翅片但想清理别的部分，保持 false 并用 `protected_regions` 保护翅片。
+- 热/Icepak 模型如果确实没有翅片/薄壁，可显式设置 `rules.planar_slivers: true` 清理非倒角平面碎面；如果存在翅片但想清理别的部分，保持 false 并用 `protected_regions` 保护翅片。若需保留倒角，设 `rules.chamfers: false`。
 
 ## 5. 示例
 
@@ -101,7 +103,10 @@ A：该圆角超出了 `small_fillet_radius`，或所在连续圆角带的一部
 A：当前是热/Icepak 模式默认保留；或没有保护区导致结构模式保守回退；或孔/凸台在 `protected_regions` 内；或半径/高度超过阈值，或孔底/顶盖与圆柱面未成组。
 
 **Q：`skipped_features` 是什么？**  
-A：候选特征组被尝试删除但被安全守卫拒绝，例如体积变化超限、包围盒变化超限、几何无效、no-op、删除会连带破坏受保护面、去特征后目标特征仍存在（可能被 OCC 合并/重分类）。这类特征保留在模型里，不会出现在 `removed_features`。
+A：候选特征组被尝试删除但被安全守卫拒绝，例如体积变化超限、包围盒变化超限、几何无效、no-op、删除会连带破坏受保护面或非候选面、去特征后目标特征仍存在（可能被 OCC 合并/重分类）。这类特征保留在模型里，不会出现在 `removed_features`。
+
+**Q：`status="partial"` 是什么意思？**
+A：回退优化达到迭代上限或几何重新分析异常，仍有候选特征未尝试处理；已优化部分仍通过写回校验并写出 STEP，但 `status=partial`、`completed=false`、CLI 退出码 3，`partial_reasons` 与 `diagnostics` 给出未处理原因/数量。上层可显式决定是否接受该中间结果（建议至少告警并复核），不得当成完整成功。
 
 ## 8. 真实模型验证（DZ097 腔体）
 

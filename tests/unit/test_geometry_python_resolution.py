@@ -123,7 +123,8 @@ def test_optimize_runs_probe_before_actual_optimizer(
         commands.append(list(command))
         if len(command) >= 2 and command[1] == "-c":
             return subprocess.CompletedProcess(command, 0, str(root / ".venv") + "\n", "")
-        output.write_bytes(b"optimized")
+        partial = Path(command[command.index("--output") + 1])
+        partial.write_bytes(b"optimized")
         return subprocess.CompletedProcess(
             command,
             0,

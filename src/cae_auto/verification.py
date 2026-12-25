@@ -41,7 +41,14 @@ class ReadbackComparison:
     readback_only_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
+        if self.ok is True:
+            status = "compared" if self.compared_count > 0 else "readback_only"
+        elif self.ok is False:
+            status = "mismatch"
+        else:
+            status = "not_available"
         return {
+            "status": status,
             "route": self.route,
             "rel_tol": self.rel_tol,
             "abs_tol": self.abs_tol,
@@ -921,9 +928,11 @@ def compare_initial_and_readback(
     if mismatches:
         ok: bool | None = False
     elif compared > 0 or readback_only_count > 0:
+        # readback-only specs are declared explicitly by the route and still
+        # provide evidence; zero shared and zero readback-only metrics is unverified.
         ok = True
     else:
-        ok = None
+        ok = False
     linearity = analyze_linearity_4x(raw, route=route, rel_tol=rel_tol)
     return ReadbackComparison(
         route=route,

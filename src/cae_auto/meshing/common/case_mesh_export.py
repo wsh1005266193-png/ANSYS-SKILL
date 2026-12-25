@@ -17,12 +17,14 @@ def case_mesh_dict_from_plan(
 ) -> dict[str, Any]:
     """Build a case.mesh explicit mapping from a MechanicalMeshPlan (medium level)."""
     mesh: dict[str, Any] = {
+        "decision": "explicit",
         "global_size_mm": float(plan.global_size_mm),
         "growth_rate": float(plan.growth_rate),
         "capture_curvature": bool(plan.capture_curvature),
-        "curvature_normal_angle_deg": float(plan.curvature_normal_angle_deg),
         "element_order": str(plan.element_order),
     }
+    if bool(plan.capture_curvature):
+        mesh["curvature_normal_angle_deg"] = float(plan.curvature_normal_angle_deg)
     if str(getattr(plan, "method", "program_controlled")) != "program_controlled":
         mesh["method"] = str(plan.method)
     _methods = list(getattr(plan, "methods", ()) or ())

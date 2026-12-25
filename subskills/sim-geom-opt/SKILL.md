@@ -46,7 +46,7 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
 
 1. 先 `inspect` 看面 ID/质心/包围盒；
 2. 选 `mode`，在 YAML 里写 `protected_regions`（载荷/约束/接触，或热源/散热/热接触/风道等）；
-3. 运行 `optimize`，检查 JSON 摘要中的删除特征、前后面数和警告；
+3. 运行 `optimize`，检查 JSON 摘要中的 `status`/`completed`、删除特征、前后面数、`partial_reasons`/`diagnostics` 和警告（退出码 0 成功 / 2 拒绝 / 3 partial；partial 输出 STEP 有效但未完整处理，不得当完整成功）；
 4. 将输出 STEP 导入 ANSYS 做网格和求解验证。
 
 详细配置、阈值含义、模式差异、限制与示例见 `README.md`、`docs/USER_GUIDE.md`、`docs/DESIGN.md`。
@@ -60,5 +60,5 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
 | thermal-transient | 删 | 保留 | 保留 | 保留 | 2% 包围盒对角线 |
 | icepak | 删 | 保留 | 保留 | 保留 | 1.5% 包围盒对角线 |
 
-热模式中“平面薄片”可能正是散热筋，因此默认不删；确认不是散热结构时才在 `rules.planar_slivers: true` 显式开启。详细边界和测试证据见 `README.md`。
+热模式中“非倒角平面薄片”可能正是散热筋，因此默认不删；确认不是散热结构时才在 `rules.planar_slivers: true` 显式开启。倒角/斜面由 `rules.chamfers` 独立门控（`false` 时不经 tiny/sliver 删除；热模式默认 `true` 仍会清理识别的倒角，需保留请显式关闭）。详细边界和测试证据见 `README.md`。
 

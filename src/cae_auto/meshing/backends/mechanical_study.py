@@ -49,10 +49,40 @@ _STUDY_CONVERGENCE_NOTE = (
 )
 
 
-def _quality_progression(runs: Sequence[Mapping[str, Any]], *, tolerance: float = 0.05) -> dict[str, Any]:
-    """L4 diagnostic: quality should not regress as the mesh is refined."""
+_DEFAULT_ABSOLUTE_TOLERANCES: dict[tuple[str, str], float] = {
+    ("ElementQuality", "minimum"): 0.01,
+    ("ElementQuality", "average"): 0.01,
+    ("Skewness", "maximum"): 0.02,
+    ("AspectRatio", "maximum"): 0.25,
+    ("JacobianRatio", "maximum"): 0.25,
+}
+
+
+def _quality_progression(
+    runs: Sequence[Mapping[str, Any]],
+    *,
+    tolerance: float = 0.05,
+    absolute_tolerances: Mapping[tuple[str, str], float] | None = None,
+) -> dict[str, Any]:
+    """L4 diagnostic: quality should not regress as the mesh is refined.
+
+    A pair is flagged only when *both* the relative change exceeds
+    ``tolerance`` and the absolute change exceeds the per-metric floor.  Worst
+    element maximum metrics (AspectRatio/Skewness) naturally fluctuate by a
+    few percent between refinement levels; the absolute floor keeps that noise
+    from turning a valid study into ``quality_failed``.
+    """
+    abs_tolerances = dict(_DEFAULT_ABSOLUTE_TOLERANCES)
+    if absolute_tolerances:
+        abs_tolerances.update(absolute_tolerances)
     if len(runs) < 2:
-        return {"enabled": False, "tolerance": tolerance, "ok": None, "violations": []}
+        return {
+            "enabled": False,
+            "tolerance": tolerance,
+            "absolute_tolerances": {f"{m}.{f}": v for (m, f), v in abs_tolerances.items()},
+            "ok": None,
+            "violations": [],
+        }
     higher_better = (("ElementQuality", "minimum"), ("ElementQuality", "average"))
     lower_better = (
         ("Skewness", "maximum"),
@@ -72,7 +102,14 @@ def _quality_progression(runs: Sequence[Mapping[str, Any]], *, tolerance: float 
                 continue
             denom = max(abs(float(prev_value)), 1e-300)
             delta = (float(curr_value) - float(prev_value)) / denom
-            regressed = delta < -tolerance if (metric_name, field) in higher_better else delta > tolerance
+            absolute_change = abs(float(curr_value) - float(prev_value))
+            relative_regressed = (
+                delta < -tolerance
+                if (metric_name, field) in higher_better
+                else delta > tolerance
+            )
+            abs_tolerance = abs_tolerances.get((metric_name, field), 0.0)
+            regressed = bool(relative_regressed and absolute_change > abs_tolerance)
             if regressed:
                 violations.append(
                     {
@@ -83,9 +120,17 @@ def _quality_progression(runs: Sequence[Mapping[str, Any]], *, tolerance: float 
                         "previous": float(prev_value),
                         "current": float(curr_value),
                         "relative_change": delta,
+                        "absolute_change": absolute_change,
+                        "absolute_tolerance": abs_tolerance,
                     }
                 )
-    return {"enabled": True, "tolerance": tolerance, "ok": not violations, "violations": violations}
+    return {
+        "enabled": True,
+        "tolerance": tolerance,
+        "absolute_tolerances": {f"{m}.{f}": v for (m, f), v in abs_tolerances.items()},
+        "ok": not violations,
+        "violations": violations,
+    }
 
 
 def _empty_controls(plan: MechanicalMeshPlan) -> dict[str, Any]:
@@ -451,7 +496,7 @@ def run_mechanical_study(
     summary_lines += [
         "",
         f"- 总体状态：**{overall_status}**；节点计数随档位严格递增：**{progression_ok}**（仅当全部档位实际生成网格且节点数逐档严格增加时为 true；不代表质量门槛或数值收敛通过）。",
-        f"- L4 质量单调性（2–5% 噪声容差）：**{quality_progression.get('ok')}**；violations：{len(quality_progression.get('violations') or [])}。",
+        f"- L4 质量单调性（相对 5% + 绝对下限双阈值）：**{quality_progression.get('ok')}**；violations：{len(quality_progression.get('violations') or [])}。",
         f"- {_STUDY_CONVERGENCE_NOTE}",
         "",
     ]

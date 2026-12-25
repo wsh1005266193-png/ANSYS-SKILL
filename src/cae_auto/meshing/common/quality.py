@@ -298,11 +298,12 @@ def evaluate_quality_gates(
 ) -> dict[str, Any]:
     """Evaluate gates against normalized metrics and mesh counts.
 
-    ``strict`` (default) keeps the legacy 6 worst-element checks; if native
-    stats are supplied, L1 native error=0 is also enforced.  ``balanced``
-    replaces the worst-element checks with native error=0 + native warning
-    percentage <= max_warning_percent + custom-threshold exceedance fraction
-    <= max_custom_exceedance_fraction. Missing/unparsable values fail closed.
+    ``strict`` (default) keeps the legacy 6 worst-element checks and always
+    enforces L1 native error=0; missing ``ansys_quality_stats`` fails closed
+    (the native check is never skipped).  ``balanced`` replaces the
+    worst-element checks with native error=0 + native warning percentage <=
+    max_warning_percent + custom-threshold exceedance fraction <=
+    max_custom_exceedance_fraction. Missing/unparsable values fail closed.
     """
     validated = validate_quality_gates(gates)
     if gate_mode not in ("strict", "balanced"):
@@ -412,15 +413,39 @@ def evaluate_quality_gates(
                 bool(custom_result.get("ok")),
                 "; ".join(custom_result.get("errors") or []) if not custom_result.get("ok") else "",
             )
-    elif gate_mode == "balanced":
+    else:
+        # Both modes fail closed when the native stats are missing/empty: the
+        # L1 error=0 check must never be silently skipped (strict would otherwise
+        # accept a mesh with failing elements when an old/truncated result has
+        # no ansys_quality_stats block).
         add(
             "native_error_count",
             None,
             "==",
             0,
             False,
-            "balanced 模式缺少 ansys_quality_stats，无法验证原生 error=0",
+            f"{gate_mode} 模式缺少 ansys_quality_stats，无法验证原生 error=0（fail-closed）",
         )
+        if gate_mode == "balanced":
+            add(
+                "native_warning_fraction",
+                None,
+                "<=",
+                float(max_warning_percent),
+                False,
+                "balanced 模式缺少 ansys_quality_stats，无法评估原生 warning 占比",
+            )
+            custom_result = evaluate_custom_exceedance(
+                custom_exceedance, max_fraction=max_custom_exceedance_fraction
+            )
+            add(
+                "custom_exceedance_fraction",
+                custom_result.get("actual"),
+                "<=",
+                float(max_custom_exceedance_fraction),
+                bool(custom_result.get("ok")),
+                "; ".join(custom_result.get("errors") or []) if not custom_result.get("ok") else "",
+            )
 
     failed = sum(1 for c in checks if not c["passed"])
     return {"passed": failed == 0, "failed_count": failed, "checks": checks, "gate_mode": gate_mode}

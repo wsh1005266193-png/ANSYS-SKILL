@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.4] - 2026-12-25
+
+### Fixed
+
+- P0 feature-retention hardening: convex-only torus/sphere/partial-cylinder fillet classification (concave O-ring grooves and spherical sockets retained; fixed torus centerline formula that mis-evaluated concave torus normal), and whole-circle small holes now require `axial_extent <= max(small_hole_depth, 8*radius)` with `small_hole_depth` auto `0.03*solid_diagonal`.
+- P1-1: auto thresholds, center tolerance and bbox tolerance are derived per solid from that solid's bbox diagonal/surface area; explicit YAML tolerances stay absolute. Summary adds `solid_tolerances`.
+- P1-2: hole/boss planar caps additionally require plane normal parallel to the cylinder axis (`|dot| >= 0.999`) and boundary radial envelope `<= 1.2*r`, preventing washer/pad top faces from being mislabeled `hole_cap`/`boss_cap`.
+- P1-3: `status="partial"` semantics documented and exposed: `completed=false`, `partial_reasons`, `diagnostics` (per-solid iteration limit / analysis error / unprocessed count / solid tolerances); CLI returns exit code 3 for partial; analysis errors no longer misreported as iteration-cap exhaustion.
+- P1-4: `rules.chamfers` is an independent gate for geometry-recognized chamfer strips/cones (and chamfer corner scraps); `chamfers=false` never falls back to tiny/sliver deletion; non-chamfer planar slivers remain gated by `planar_slivers` + `sliver_faces`; docs/rule matrix updated.
+- P1-5: every defeaturing attempt snapshots all non-candidate, non-protected faces and requires one-to-one survival of their analytic surface/identity after OCC rebuild (only seam-split full cylinders may reconstitute); moves to `skipped_features` with reason when violated.
+- Regression tests for P0/P1 items; test suite now 103 passed.
+
 ## [0.1.3] - 2026-12-22
 
 ### Added

@@ -285,14 +285,18 @@ def resolve_face_selectors(
 
     rule_results: list[dict[str, Any]] = []
     all_matched: set[int] = set()
+    total_skipped_no_valid_id = 0
     for index, rule in enumerate(normalized):
         name = rule["rule"]
         matched: set[int] = set()
         missing_counts: dict[str, int] = {}
+        skipped_no_valid_id = 0
         for body in bodies:
             for face in body.get("faces") or []:
                 face_id = face.get("id")
                 if isinstance(face_id, bool) or not isinstance(face_id, int):
+                    skipped_no_valid_id += 1
+                    missing_counts["id"] = missing_counts.get("id", 0) + 1
                     continue
                 is_match, missing = _match_face(rule, face, factor)
                 if missing is not None:
@@ -300,6 +304,7 @@ def resolve_face_selectors(
                     continue
                 if is_match:
                     matched.add(face_id)
+        total_skipped_no_valid_id += skipped_no_valid_id
         error: str | None = None
         if missing_counts:
             detail = ", ".join(
@@ -316,6 +321,7 @@ def resolve_face_selectors(
                 "rule": name,
                 "matched_face_ids": sorted_matched,
                 "error": error,
+                "skipped_no_valid_id": skipped_no_valid_id,
             }
         )
         all_matched.update(sorted_matched)
@@ -324,5 +330,6 @@ def resolve_face_selectors(
         "rules": rule_results,
         "matched_face_ids": sorted(all_matched),
         "geometry_features_available": geometry_features_available,
+        "skipped_no_valid_id": total_skipped_no_valid_id,
         "notes": notes,
     }

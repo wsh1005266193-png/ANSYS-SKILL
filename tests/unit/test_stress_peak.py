@@ -176,6 +176,7 @@ def _inventory_fixture() -> dict[str, Any]:
             {
                 "index": 0,
                 "name": "cavity",
+                "vertices_raw": [[-50.0, -60.0, 5.0], [0.0, 0.0, 20.0]],
                 "faces": [
                     {
                         "id": 877,
@@ -187,7 +188,12 @@ def _inventory_fixture() -> dict[str, Any]:
                     }
                 ],
             },
-            {"index": 1, "name": "cover", "faces": faces},
+            {
+                "index": 1,
+                "name": "cover",
+                "vertices_raw": [[-100.0, -100.0, 12.0], [100.0, 100.0, 26.0]],
+                "faces": faces,
+            },
         ],
     }
 
@@ -278,6 +284,10 @@ def test_locate_stress_peak_matches_face_and_suggests_refinements(
     assert result["face_location"]["body_index"] == 1
     assert result["face_location"]["radius_mm"] == pytest.approx(1.7)
     assert result["face_location"]["distance_mm"] < 1e-6
+    assert result["face_location"]["axial_range_verified"] is True
+    assert result["face_location"]["axial_within_range"] is True
+    assert result["length_unit"] == "mm"
+    assert result["length_unit_scale_to_mm"] == 1.0
 
     refinement = result["suggested_refinements"][0]
     assert refinement["target"] == "face"
@@ -436,3 +446,265 @@ def test_convergence_report_peak_table_and_distance(
     assert "## Peak locations (static equivalent stress, nodal)" in report
     assert "339080" in report
     assert "Distance to previous" in report
+
+
+# ---------------------------------------------------------------------------
+# P1-1: results.json stress string fallback units (Pa/kPa/MPa/GPa, optional brackets)
+# ---------------------------------------------------------------------------
+
+
+def _make_fallback_dir(
+    tmp_path: Path,
+    *,
+    results: dict[str, Any] | None = None,
+    outcome: dict[str, Any] | None = None,
+) -> Path:
+    run_dir = tmp_path / "fallback_run"
+    (run_dir / "input").mkdir(parents=True, exist_ok=True)
+    if results is not None:
+        (run_dir / "results.json").write_text(json.dumps(results), encoding="utf-8")
+    if outcome is not None:
+        (run_dir / "pipeline_result.json").write_text(json.dumps(outcome), encoding="utf-8")
+    return run_dir
+
+
+@pytest.mark.parametrize(
+    "raw, expected_pa",
+    [
+        ("12.5 [Pa]", 12.5),
+        ("12.5 Pa", 12.5),
+        ("0.5[kPa]", 500.0),
+        (" 0.46 MPa ", 460000.0),
+        ("0.46[ MPa ]", 460000.0),
+        ("2 [GPa]", 2e9),
+        ("2GPa", 2e9),
+    ],
+)
+def test_peak_fallback_parses_stress_unit_strings(
+    tmp_path: Path, raw: str, expected_pa: float
+) -> None:
+    run_dir = _make_fallback_dir(
+        tmp_path, results={"static_equivalent_stress_maximum": raw}
+    )
+    result = locate_stress_peak(run_dir)
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "no_rst_found"
+    assert result["results_fallback"]["value_Pa"] == pytest.approx(expected_pa)
+    assert result["warnings"] == []
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["3 [bar]", "0.46", "abc MPa", "NaN MPa", "inf MPa"],
+)
+def test_peak_fallback_rejects_unknown_missing_or_nonfinite_units(
+    tmp_path: Path, raw: str
+) -> None:
+    run_dir = _make_fallback_dir(
+        tmp_path, results={"static_equivalent_stress_maximum": raw}
+    )
+    result = locate_stress_peak(run_dir)
+    assert result["results_fallback"] is None
+    assert result["warnings"], "skipped stress string must be reported"
+    assert any("跳过" in warning for warning in result["warnings"])
+
+
+def test_peak_fallback_skips_nonfinite_numeric_and_keeps_valid_candidate(
+    tmp_path: Path,
+) -> None:
+    run_dir = _make_fallback_dir(
+        tmp_path,
+        results={"static_equivalent_stress_maximum": "3 [bar]"},
+        outcome={
+            "metrics": {
+                "max_equivalent_stress_Pa": float("nan"),
+                "static_equivalent_stress_max_Pa": 123.0,
+            }
+        },
+    )
+    result = locate_stress_peak(run_dir)
+    assert result["results_fallback"]["value_Pa"] == pytest.approx(123.0)
+    assert result["results_fallback"]["source"] == "pipeline_result.json:static_equivalent_stress_max_Pa"
+    assert len(result["warnings"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# P1-2: coaxial same-radius cylindrical faces constrained by axial range
+# ---------------------------------------------------------------------------
+
+
+def _write_location_run_dir(
+    tmp_path: Path,
+    inventory: dict[str, Any],
+    *,
+    unit_text: str | None = "requested=StandardNMM\nafter=StandardNMM\n",
+    with_rst: bool = True,
+) -> Path:
+    run_dir = tmp_path / "loc_run"
+    (run_dir / "input").mkdir(parents=True, exist_ok=True)
+    (run_dir / "input" / "inventory_snapshot.json").write_text(
+        json.dumps(inventory), encoding="utf-8"
+    )
+    if unit_text is not None:
+        (run_dir / "unit_system.txt").write_text(unit_text, encoding="utf-8")
+    solver_dir = run_dir / "proj" / "proj_files" / "dp0" / "SYS-1" / "MECH"
+    solver_dir.mkdir(parents=True)
+    if with_rst:
+        (solver_dir / "file.rst").write_bytes(b"fake-rst")
+    return run_dir
+
+
+def _coaxial_dual_cylinder_inventory(*, scale: float = 1.0) -> dict[str, Any]:
+    def s(value: float) -> float:
+        return value * scale
+
+    return {
+        "schema_version": "1.0",
+        "bodies": [
+            {
+                "index": 0,
+                "name": "lower_boss",
+                "vertices_raw": [[s(-3.0), s(-3.0), s(4.0)], [s(3.0), s(3.0), s(16.0)]],
+                "faces": [
+                    {
+                        "id": 200,
+                        "surface_type": "GeoSurfaceCylinder",
+                        "radius_raw": s(2.0),
+                        "axis_point_raw": [0.0, 0.0, 0.0],
+                        "axis_direction_raw": [0.0, 0.0, 1.0],
+                        "centroid_raw": [0.0, 0.0, s(10.0)],
+                    }
+                ],
+            },
+            {
+                "index": 1,
+                "name": "upper_boss",
+                "vertices_raw": [[s(-3.0), s(-3.0), s(20.0)], [s(3.0), s(3.0), s(32.0)]],
+                "faces": [
+                    {
+                        "id": 100,  # lower id: radial-only sorting would wrongly pick this
+                        "surface_type": "GeoSurfaceCylinder",
+                        "radius_raw": s(2.0),
+                        "axis_point_raw": [0.0, 0.0, 0.0],
+                        "axis_direction_raw": [0.0, 0.0, 1.0],
+                        "centroid_raw": [0.0, 0.0, s(26.0)],
+                    }
+                ],
+            },
+        ],
+    }
+
+
+def test_locate_face_rejects_coaxial_same_radius_outside_axial_range(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = _write_location_run_dir(tmp_path, _coaxial_dual_cylinder_inventory())
+    import cae_auto.post.peak as peak_module
+
+    def fake_peak(rst_path: Any, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "value_units": "raw",
+            "coord_units": "raw",
+            "peaks": [{"rank": 1, "value_si": 1.0, "coord": [2.0, 0.0, 10.0]}],
+        }
+
+    monkeypatch.setattr(peak_module, "locate_top_peak_nodes", fake_peak)
+    result = locate_stress_peak(run_dir)
+    location = result["face_location"]
+    assert location["located"] is True
+    assert location["face_id"] == 200
+    assert location["body_index"] == 0
+    assert location["axial_range_verified"] is True
+    assert location["axial_within_range"] is True
+    assert location["axial_range_mm"] == pytest.approx([4.0, 16.0])
+    by_id = {c["face_id"]: c for c in location["nearest_candidates"]}
+    assert by_id[100]["axial_within_range"] is False
+    assert by_id[100]["axial_range_mm"] == pytest.approx([20.0, 32.0])
+
+    # Peak outside both cylinders' axial ranges must not claim located=True.
+    location_out = peak_module._locate_face(
+        [2.0, 0.0, 50.0],
+        _coaxial_dual_cylinder_inventory(),
+        tol_mm=1e-3,
+    )
+    assert location_out["located"] is False
+    assert location_out["reason"] == "no_cylindrical_face_within_axial_range"
+
+
+# ---------------------------------------------------------------------------
+# P1-3: length units (mm/m supported, unknown unit systems fail closed)
+# ---------------------------------------------------------------------------
+
+
+def test_locate_stress_peak_converts_metre_inventory_and_coordinates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = _write_location_run_dir(
+        tmp_path,
+        _coaxial_dual_cylinder_inventory(scale=1e-3),
+        unit_text="requested=StandardMKS\nafter=StandardMKS\n",
+    )
+    import cae_auto.post.peak as peak_module
+
+    def fake_peak(rst_path: Any, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "value_units": "raw",
+            "coord_units": "raw",
+            "peaks": [{"rank": 1, "value_si": 1.0, "coord": [0.002, 0.0, 0.010]}],
+        }
+
+    monkeypatch.setattr(peak_module, "locate_top_peak_nodes", fake_peak)
+    result = locate_stress_peak(run_dir)
+    assert result["status"] == "ok"
+    assert result["length_unit"] == "m"
+    assert result["length_unit_scale_to_mm"] == 1000.0
+    location = result["face_location"]
+    assert location["located"] is True
+    assert location["face_id"] == 200
+    assert location["radius_mm"] == pytest.approx(2.0)
+    assert location["distance_mm"] < 1e-6
+    refinement = result["suggested_refinements"][0]
+    expected_base = round(2.0 * math.pi * 2.0 / 12.0, 2)
+    assert refinement["size_mm"] == pytest.approx(expected_base)
+    assert result["tier_suggestion"]["tier_sizes_mm"] == pytest.approx(
+        [
+            round(expected_base, 2),
+            round(expected_base * 0.674, 2),
+            round(expected_base * 0.472, 2),
+        ]
+    )
+
+
+def test_locate_stress_peak_fails_closed_for_unsupported_or_missing_unit_system(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import cae_auto.post.peak as peak_module
+
+    called = {"count": 0}
+
+    def fail_if_called(rst_path: Any, **kwargs: Any) -> dict[str, Any]:
+        called["count"] += 1
+        raise AssertionError("must not locate peaks with unsupported units")
+
+    monkeypatch.setattr(peak_module, "locate_top_peak_nodes", fail_if_called)
+
+    run_bad = _write_location_run_dir(
+        tmp_path / "bad",
+        _coaxial_dual_cylinder_inventory(),
+        unit_text="requested=StandardBIN\nafter=StandardBIN\n",
+    )
+    result = locate_stress_peak(run_bad)
+    assert result["status"] == "unavailable"
+    assert "unsupported_unit_system" in result["reason"]
+    assert result["length_unit"] is None
+    assert result["suggested_refinements"] == []
+
+    run_missing = _write_location_run_dir(
+        tmp_path / "missing_units",
+        _coaxial_dual_cylinder_inventory(),
+        unit_text=None,
+    )
+    result_missing = locate_stress_peak(run_missing)
+    assert result_missing["status"] == "unavailable"
+    assert "unit_system_missing" in result_missing["reason"]
+    assert called["count"] == 0

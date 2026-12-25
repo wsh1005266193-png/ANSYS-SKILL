@@ -181,6 +181,9 @@ def test_reuse_requires_explicit_allow_and_fingerprint_match(
         )
         assert marker["fingerprint"] == run["fingerprint"]
         assert marker["run_id"] == run["run_id"]
+        assert marker["pipeline_result_sha256"] == sha256_file(
+            level_dir / "pipeline_result.json"
+        )
 
     with pytest.raises(ValueError, match="allow-reuse"):
         run_mesh_convergence(
@@ -269,6 +272,77 @@ def test_reuse_rejects_fingerprint_mismatch_and_tampered_evidence(
     assert second["runs"][1]["reused"] is False
     assert "manifest_verification_failed" in second["runs"][1]["reuse"]["reason"]
     assert all(level["reused"] is False for level in second["reuse"]["levels"])
+
+
+def test_reuse_rejects_tampered_pipeline_result_and_unhashed_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    calls: list[str] = []
+    _install_realistic_run_case(
+        monkeypatch,
+        metrics_by_scale={
+            "max_equivalent_stress_Pa": {"L1": 100.0, "L2": 101.0},
+        },
+        calls=calls,
+    )
+    run_root = tmp_path / "runs"
+    first = run_mesh_convergence(
+        case_path,
+        run_id="convA",
+        run_root=run_root,
+        sizes=[2.8, 1.43],
+    )
+    assert first["status"] == "succeeded"
+
+    # Tamper pipeline_result.json only: manifest-evidenced files stay intact,
+    # so verification must come from the convergence marker's bound hash.
+    l1_dir = Path(first["runs"][0]["run_dir"])
+    l1_outcome = json.loads(
+        (l1_dir / "pipeline_result.json").read_text(encoding="utf-8")
+    )
+    l1_outcome["metrics"]["max_equivalent_stress_Pa"] = 9999.0
+    (l1_dir / "pipeline_result.json").write_text(
+        json.dumps(l1_outcome), encoding="utf-8"
+    )
+
+    calls.clear()
+    second = run_mesh_convergence(
+        case_path,
+        run_id="convB",
+        run_root=run_root,
+        sizes=[2.8, 1.43],
+        reuse_from=first["result_path"],
+        allow_reuse=True,
+    )
+    assert calls == ["convB_L1"]
+    assert second["runs"][0]["reused"] is False
+    assert (
+        second["runs"][0]["reuse"]["reason"] == "pipeline_result_sha256_mismatch"
+    )
+    assert second["runs"][1]["reused"] is True
+    assert second["runs"][0]["metrics"]["max_equivalent_stress_Pa"] == 100.0
+
+    # Legacy/tampered marker without a pipeline_result hash must fail closed.
+    l2_dir = Path(first["runs"][1]["run_dir"])
+    marker_path = l2_dir / LEVEL_FINGERPRINT_FILE
+    marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    marker.pop("pipeline_result_sha256", None)
+    marker_path.write_text(json.dumps(marker), encoding="utf-8")
+
+    calls.clear()
+    third = run_mesh_convergence(
+        case_path,
+        run_id="convC",
+        run_root=run_root,
+        sizes=[2.8, 1.43],
+        reuse_from=first["result_path"],
+        allow_reuse=True,
+    )
+    assert calls == ["convC_L1", "convC_L2"]
+    assert third["runs"][0]["reuse"]["reason"] == "pipeline_result_sha256_mismatch"
+    assert third["runs"][1]["reuse"]["reason"] == "pipeline_result_unhashed"
+    assert all(level["reused"] is False for level in third["reuse"]["levels"])
 
 
 def test_fingerprint_mismatch_when_mesh_setting_changes(

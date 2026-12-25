@@ -50,8 +50,24 @@ def _read_json(path: Path) -> Any:
         return None
 
 
+def _read_pipeline_outcome(directory: Path) -> tuple[dict[str, Any], str | None]:
+    """Read pipeline_result.json strictly and classify missing/corrupt evidence."""
+    path = directory / "pipeline_result.json"
+    if not path.is_file():
+        return {}, "pipeline_result_missing"
+    raw = _read_json(path)
+    if not isinstance(raw, Mapping):
+        return {}, "pipeline_result_invalid"
+    result = dict(raw)
+    status = result.get("status")
+    if not isinstance(status, str) or not status.strip():
+        return result, "solver_status_unknown"
+    return result, None
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.parent.is_dir():
+        raise FileNotFoundError(f"目标目录不存在（拒绝创建）: {path.parent}")
     fd, temp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
     )
@@ -176,33 +192,40 @@ def _summarize_mesh_quality(
         "checks": [],
         "reference_comparison": None,
     }
-    if not isinstance(extra, Mapping):
-        return summary
-
-    quality = extra.get("quality") if isinstance(extra.get("quality"), Mapping) else {}
-    checks_reference = _quality_checks(quality, reference_gates)
-    failed_reference = [item["name"] for item in checks_reference if item["passed"] is False]
-    reference_comparison = {
-        "profile": "structural_defaults",
-        "gate_mode_reference": "strict",
-        "checks": checks_reference,
-        "failed_count": len(failed_reference),
-        "failed_names": failed_reference,
-    }
-    summary.update(
-        {
-            "mesh_stats": extra.get("mesh_stats"),
-            "quality": quality,
+    extra_map = extra if isinstance(extra, Mapping) else {}
+    quality = extra_map.get("quality") if isinstance(extra_map.get("quality"), Mapping) else {}
+    if isinstance(extra, Mapping):
+        checks_reference = _quality_checks(quality, reference_gates)
+        failed_reference = [item["name"] for item in checks_reference if item["passed"] is False]
+        reference_comparison = {
+            "profile": "structural_defaults",
+            "gate_mode_reference": "strict",
             "checks": checks_reference,
-            "reference_comparison": reference_comparison,
+            "failed_count": len(failed_reference),
+            "failed_names": failed_reference,
         }
-    )
+        summary.update(
+            {
+                "mesh_stats": extra.get("mesh_stats"),
+                "quality": quality,
+                "checks": checks_reference,
+                "reference_comparison": reference_comparison,
+            }
+        )
     gate_result_present = "mesh_quality_gates_passed" in metrics
     gates_enabled = gate_result_present or bool(case_gates)
     if gates_enabled:
         active_checks = _quality_checks(quality, active_gates)
         if gate_result_present:
-            passed = bool(metrics.get("mesh_quality_gates_passed"))
+            # A stored boolean is not enough evidence by itself: require an
+            # actual bool True plus quality data and every active gate True.
+            # Strings such as "false" must never be coerced by bool().
+            passed = (
+                metrics.get("mesh_quality_gates_passed") is True
+                and bool(quality)
+                and bool(active_checks)
+                and all(item.get("passed") is True for item in active_checks)
+            )
         else:
             passed = bool(active_checks) and all(
                 item.get("passed") is True for item in active_checks
@@ -213,13 +236,17 @@ def _summarize_mesh_quality(
         summary["active_checks"] = active_checks
         summary["checks"] = active_checks
         summary["failed_names"] = [
-            item["name"] for item in active_checks if item["passed"] is False
+            item["name"] for item in active_checks if item["passed"] is not True
         ]
     else:
-        summary["status"] = "not_enabled"
+        summary["status"] = "not_available" if not isinstance(extra, Mapping) else "not_enabled"
         summary["enabled"] = False
         summary["advisory_only"] = True
-        summary["failed_names"] = failed_reference
+        summary["failed_names"] = (
+            [item["name"] for item in summary.get("checks", []) if item.get("passed") is False]
+            if isinstance(extra, Mapping)
+            else []
+        )
     return summary
 
 
@@ -261,8 +288,273 @@ def _modal_coverage_from_snapshot(
     )
 
 
-def _summarize_convergence(convergence_result: Mapping[str, Any]) -> dict[str, Any]:
-    return {
+def _normalize_readback_status(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """Ensure readback_consistency carries a status consistent with ok/counts.
+
+    ``verification.ReadbackComparison.to_dict()`` historically omitted status;
+    the review summary is the UI/consumer contract and must always expose one.
+    """
+    normalized = dict(summary)
+    status = normalized.get("status")
+    if isinstance(status, str) and status.strip():
+        return normalized
+    ok = normalized.get("ok")
+    mismatches = normalized.get("mismatches")
+    compared = normalized.get("compared_count")
+    readback_only = normalized.get("readback_only_count")
+    compared_count = (
+        compared
+        if isinstance(compared, int) and not isinstance(compared, bool)
+        else 0
+    )
+    readback_only_count = (
+        readback_only
+        if isinstance(readback_only, int) and not isinstance(readback_only, bool)
+        else 0
+    )
+    if ok is True:
+        if compared_count > 0:
+            resolved_status = "compared"
+        elif readback_only_count > 0:
+            resolved_status = "readback_only"
+        else:
+            resolved_status = "not_available"
+    elif ok is False and bool(mismatches):
+        resolved_status = "mismatch"
+    else:
+        resolved_status = "not_available"
+    normalized["status"] = resolved_status
+    return normalized
+
+
+def _normalized_sha256(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip().lower()
+    return None
+
+
+def _read_mapping_file(path: Path) -> Mapping[str, Any]:
+    loaded = _read_json(path)
+    return loaded if isinstance(loaded, Mapping) else {}
+
+
+def _model_sha256_for_run(run_dir: Path) -> str | None:
+    outcome = _read_mapping_file(run_dir / "pipeline_result.json")
+    input_hashes = outcome.get("input_hashes")
+    if isinstance(input_hashes, Mapping):
+        digest = _normalized_sha256(input_hashes.get("model_sha256"))
+        if digest:
+            return digest
+    manifest = _read_mapping_file(run_dir / "run_manifest.json")
+    inputs = manifest.get("inputs")
+    if isinstance(inputs, list):
+        for item in inputs:
+            if not isinstance(item, Mapping):
+                continue
+            role = str(item.get("role", "")).lower()
+            if role in ("model", "geometry"):
+                digest = _normalized_sha256(item.get("sha256"))
+                if digest:
+                    return digest
+    inventory = _read_mapping_file(run_dir / "input" / "inventory_snapshot.json")
+    digest = _normalized_sha256(inventory.get("model_sha256"))
+    return digest
+
+
+def _load_study_for_run(run_dir: Path) -> tuple[Path | None, Mapping[str, Any]]:
+    for parent in [run_dir, *run_dir.parents]:
+        study_file = parent / "study.json"
+        if study_file.is_file():
+            data = _read_mapping_file(study_file)
+            if data:
+                return parent, data
+    return None, {}
+
+
+def _convergence_linkage_issues(
+    run_dir: Path, convergence_result: Mapping[str, Any]
+) -> list[str]:
+    """Validate that a convergence result belongs to the current run evidence.
+
+    Checks case_id, run_id relation and model_sha256 against pipeline_result /
+    manifest / study evidence available for ``run_dir``. Any missing or
+    mismatching evidence reports an issue (fail-closed), except a self-contained
+    local convergence_result.json in its own convergence directory.
+    """
+    directory = run_dir.expanduser().resolve()
+    issues: list[str] = []
+    outcome = _read_mapping_file(directory / "pipeline_result.json")
+    manifest = _read_mapping_file(directory / "run_manifest.json")
+    snapshot = _load_case_snapshot(directory)
+    _, study_data = _load_study_for_run(directory)
+
+    conv_run_id_raw = convergence_result.get("run_id")
+    conv_run_id = (
+        conv_run_id_raw.strip()
+        if isinstance(conv_run_id_raw, str) and conv_run_id_raw.strip()
+        else None
+    )
+    if conv_run_id is None:
+        issues.append("run_id_missing")
+
+    # Self-owned local result in a convergence directory (no per-run solver
+    # evidence to compare against) is not a cross-run link; accept only when
+    # its run_id matches the directory name and its recorded run_dir is local.
+    has_current_evidence = bool(outcome or manifest or snapshot)
+    result_run_dir_raw = convergence_result.get("run_dir")
+    result_run_dir: Path | None = None
+    if isinstance(result_run_dir_raw, str) and result_run_dir_raw.strip():
+        try:
+            result_run_dir = Path(result_run_dir_raw).expanduser().resolve()
+        except OSError:
+            result_run_dir = None
+    if (
+        not has_current_evidence
+        and conv_run_id is not None
+        and conv_run_id == directory.name
+        and (result_run_dir is None or result_run_dir == directory)
+    ):
+        return []
+
+    case_candidates: list[str] = []
+    for source in (outcome, manifest, snapshot):
+        value = source.get("case_id")
+        if isinstance(value, str) and value.strip():
+            case_candidates.append(value.strip())
+    expected_case_id = case_candidates[0] if case_candidates else None
+    actual_case_id_raw = convergence_result.get("case_id")
+    actual_case_id = (
+        actual_case_id_raw.strip()
+        if isinstance(actual_case_id_raw, str) and actual_case_id_raw.strip()
+        else None
+    )
+    if actual_case_id is None:
+        issues.append("case_id_missing")
+    elif expected_case_id is None:
+        issues.append("case_id_unverified")
+    elif actual_case_id != expected_case_id:
+        issues.append(f"case_id_mismatch:{expected_case_id}!={actual_case_id}")
+
+    current_run_ids: set[str] = {directory.name}
+    for source in (outcome, manifest):
+        value = source.get("run_id")
+        if isinstance(value, str) and value.strip():
+            current_run_ids.add(value.strip())
+
+    linked_run_ids: set[str] = set()
+    linked_run_dirs: list[Path] = []
+    runs = convergence_result.get("runs")
+    if isinstance(runs, list):
+        for entry in runs:
+            if not isinstance(entry, Mapping):
+                continue
+            raw_id = entry.get("run_id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                linked_run_ids.add(raw_id.strip())
+            raw_dir = entry.get("run_dir")
+            if isinstance(raw_dir, str) and raw_dir.strip():
+                try:
+                    linked_run_dirs.append(Path(raw_dir).expanduser().resolve())
+                except OSError:
+                    continue
+
+    study_convergence_ids: set[str] = set()
+    study_runs = study_data.get("runs")
+    if isinstance(study_runs, list):
+        for entry in study_runs:
+            if not isinstance(entry, Mapping):
+                continue
+            entry_conv_id = entry.get("convergence_run_id")
+            if isinstance(entry_conv_id, str):
+                study_convergence_ids.add(entry_conv_id)
+
+    run_related = False
+    if conv_run_id is not None:
+        if conv_run_id in current_run_ids or current_run_ids & linked_run_ids:
+            run_related = True
+        elif any(
+            current_id == f"{conv_run_id}_L{index}"
+            for index in range(1, 10)
+            for current_id in current_run_ids
+        ):
+            run_related = True
+        elif conv_run_id in study_convergence_ids and any(
+            isinstance(entry, Mapping)
+            and entry.get("run_id") in current_run_ids
+            and entry.get("convergence_run_id") == conv_run_id
+            for entry in (study_runs if isinstance(study_runs, list) else [])
+        ):
+            # level run registered in study.json with this convergence run id
+            run_related = True
+        if directory in linked_run_dirs:
+            run_related = True
+        if not run_related:
+            issues.append(f"run_id_mismatch:{conv_run_id}")
+
+    expected_model = _model_sha256_for_run(directory)
+    if expected_model is None:
+        study_model = study_data.get("model")
+        if isinstance(study_model, Mapping):
+            final = study_model.get("final")
+            if isinstance(final, Mapping):
+                expected_model = _normalized_sha256(final.get("sha256"))
+    if expected_model is None:
+        for entry in study_runs if isinstance(study_runs, list) else []:
+            if (
+                isinstance(entry, Mapping)
+                and entry.get("run_id") in current_run_ids
+            ):
+                candidate = _normalized_sha256(entry.get("model_sha256"))
+                if candidate:
+                    expected_model = candidate
+                    break
+
+    candidate_models: set[str] = set()
+    direct_model = _normalized_sha256(convergence_result.get("model_sha256"))
+    if direct_model:
+        candidate_models.add(direct_model)
+    for linked_run_dir in linked_run_dirs:
+        digest = _model_sha256_for_run(linked_run_dir)
+        if digest:
+            candidate_models.add(digest)
+    if isinstance(study_data.get("convergence_studies"), list):
+        for entry in study_data["convergence_studies"]:
+            if (
+                isinstance(entry, Mapping)
+                and conv_run_id is not None
+                and entry.get("run_id") == conv_run_id
+            ):
+                digest = _normalized_sha256(entry.get("model_sha256"))
+                if digest:
+                    candidate_models.add(digest)
+    if isinstance(study_runs, list):
+        for entry in study_runs:
+            if (
+                isinstance(entry, Mapping)
+                and entry.get("convergence_run_id") == conv_run_id
+            ):
+                digest = _normalized_sha256(entry.get("model_sha256"))
+                if digest:
+                    candidate_models.add(digest)
+
+    if expected_model is None:
+        issues.append("model_sha256_unverified")
+    elif not candidate_models:
+        issues.append("model_sha256_missing")
+    elif any(digest != expected_model for digest in candidate_models):
+        issues.append("model_sha256_mismatch")
+    return issues
+
+
+def _summarize_convergence(
+    convergence_result: Mapping[str, Any], *, run_dir: Path | None = None
+) -> dict[str, Any]:
+    linkage_issues = (
+        _convergence_linkage_issues(run_dir, convergence_result)
+        if run_dir is not None
+        else []
+    )
+    summary: dict[str, Any] = {
         "linked": True,
         "run_id": convergence_result.get("run_id"),
         "status": convergence_result.get("status"),
@@ -280,8 +572,28 @@ def _summarize_convergence(convergence_result: Mapping[str, Any]) -> dict[str, A
         "partial_finest_pair_max_relative_change": convergence_result.get(
             "partial_finest_pair_max_relative_change"
         ),
+        "gci_grade": convergence_result.get("gci_grade"),
+        "gci_converged": convergence_result.get("gci_converged"),
+        "linkage_verified": None if run_dir is None else not linkage_issues,
+        "linkage_issues": linkage_issues,
         "error": convergence_result.get("error"),
     }
+    if linkage_issues:
+        # Fail closed: a mismatched link must not attach another case/run's
+        # convergence conclusion to the current run.
+        summary.update(
+            {
+                "linked": False,
+                "status": "linkage_mismatch",
+                "converged": None,
+                "finest_pair": None,
+                "finest_pair_max_relative_change": None,
+                "gci_grade": None,
+                "gci_converged": None,
+                "error": "convergence linkage mismatch: " + "; ".join(linkage_issues),
+            }
+        )
+    return summary
 
 
 def _unresolved_flags(
@@ -290,21 +602,50 @@ def _unresolved_flags(
     verification: Mapping[str, Any],
     numerical_checks: Mapping[str, Any],
     mesh_quality: Mapping[str, Any],
+    outcome_error: str | None = None,
 ) -> list[str]:
     flags: list[str] = []
+    if outcome_error:
+        flags.append(outcome_error)
     status = outcome.get("status")
-    if status is not None and status != "succeeded":
+    if not isinstance(status, str) or not status.strip():
+        if "pipeline_result_missing" not in flags and "pipeline_result_invalid" not in flags:
+            flags.append("solver_status_unknown")
+    elif status != "succeeded":
         flags.append("solver_execution_failed")
+    # Evidence-chain verification must be explicitly True, not merely "not False".
+    if outcome.get("manifest_verified") is not True:
+        flags.append("manifest_not_verified")
+    if outcome.get("transport_ok") is not True:
+        flags.append("transport_not_ok")
     readback = numerical_checks.get("readback_consistency")
-    if isinstance(readback, Mapping) and readback.get("ok") is False:
-        flags.append("readback_mismatch")
+    if isinstance(readback, Mapping):
+        if readback.get("ok") is False:
+            flags.append("readback_mismatch")
+        elif readback.get("ok") is not True:
+            flags.append("readback_unverified")
+    else:
+        flags.append("readback_unverified")
     linearity = numerical_checks.get("linearity_4x")
-    if isinstance(linearity, Mapping) and linearity.get("status") == "review":
-        flags.append("linearity_4x_ratio_review")
+    if isinstance(linearity, Mapping):
+        linearity_status = linearity.get("status")
+        if linearity_status == "review":
+            flags.append("linearity_4x_ratio_review")
+        elif linearity_status not in ("ok", "not_applicable"):
+            flags.append("linearity_unverified")
+    else:
+        flags.append("linearity_unverified")
     coverage = numerical_checks.get("modal_coverage")
-    if isinstance(coverage, Mapping) and coverage.get("sufficient") is False:
-        flags.append("modal_coverage_insufficient")
+    if isinstance(coverage, Mapping):
+        if coverage.get("sufficient") is False:
+            flags.append("modal_coverage_insufficient")
+        elif coverage.get("sufficient") is not True and coverage.get("required_hz") is not None:
+            flags.append("modal_coverage_unverified")
+    else:
+        coverage = {}
     convergence = numerical_checks.get("convergence")
+    if isinstance(convergence, Mapping) and convergence.get("linkage_verified") is False:
+        flags.append("convergence_linkage_mismatch")
     if isinstance(convergence, Mapping) and convergence.get("linked") is True:
         if convergence.get("status") != "succeeded" or convergence.get("completion") == "partial":
             flags.append("convergence_incomplete")
@@ -312,8 +653,11 @@ def _unresolved_flags(
             flags.append("convergence_not_converged")
         elif convergence.get("converged") is None:
             flags.append("convergence_unverified")
-    if mesh_quality.get("status") == "fail":
+    mesh_status = mesh_quality.get("status")
+    if mesh_status == "fail":
         flags.append("mesh_quality_gate_failed")
+    elif mesh_status not in ("pass", "not_enabled"):
+        flags.append("mesh_quality_unverified")
     # Preserve deterministic ordering while removing possible duplicates.
     return list(dict.fromkeys(flags))
 
@@ -327,8 +671,9 @@ def build_review_summary(
     """Build the four-column offline review summary for one run directory."""
 
     directory = Path(run_dir).expanduser().resolve()
-    outcome_raw = _read_json(directory / "pipeline_result.json")
-    outcome: Mapping[str, Any] = outcome_raw if isinstance(outcome_raw, Mapping) else {}
+    if not directory.is_dir():
+        raise FileNotFoundError(f"run_dir 不存在: {directory}")
+    outcome, outcome_error = _read_pipeline_outcome(directory)
     resolution_raw = _read_json(directory / "pipeline_resolution.json")
     resolution: Mapping[str, Any] = resolution_raw if isinstance(resolution_raw, Mapping) else {}
     raw = _read_json(directory / "results.json")
@@ -372,11 +717,15 @@ def build_review_summary(
     mesh_quality = _summarize_mesh_quality(directory, outcome, case_snapshot)
 
     if isinstance(convergence_result, Mapping):
-        convergence_summary = _summarize_convergence(convergence_result)
+        convergence_summary = _summarize_convergence(
+            convergence_result, run_dir=directory
+        )
     else:
         local_convergence = _read_json(directory / "convergence_result.json")
         if isinstance(local_convergence, Mapping):
-            convergence_summary = _summarize_convergence(local_convergence)
+            convergence_summary = _summarize_convergence(
+                local_convergence, run_dir=directory
+            )
         else:
             convergence_summary = {
                 "linked": False,
@@ -395,6 +744,7 @@ def build_review_summary(
             readback_summary = {"ok": None, "error": str(exc), "mismatches": []}
     if not isinstance(readback_summary, Mapping):
         readback_summary = {"ok": None, "status": "not_available", "mismatches": []}
+    readback_summary = _normalize_readback_status(readback_summary)
 
     linearity_summary = stored_checks.get("linearity_4x")
     if not isinstance(linearity_summary, Mapping):
@@ -435,7 +785,9 @@ def build_review_summary(
         if isinstance(linked_ref, str) and linked_ref.strip():
             resolved = _find_linked_convergence(directory, linked_ref)
             if resolved is not None:
-                convergence_summary = _summarize_convergence(resolved)
+                convergence_summary = _summarize_convergence(
+                    resolved, run_dir=directory
+                )
                 numerical_checks["convergence"] = convergence_summary
 
     unresolved = _unresolved_flags(
@@ -443,6 +795,7 @@ def build_review_summary(
         verification=stored_verification,
         numerical_checks=numerical_checks,
         mesh_quality=mesh_quality,
+        outcome_error=outcome_error,
     )
     adoption["unresolved_flags"] = unresolved
 
@@ -635,6 +988,13 @@ def write_review_summary(
     """Write review_summary.json and review_summary.md; return both paths."""
 
     directory = Path(run_dir).expanduser().resolve()
+    if not directory.is_dir():
+        raise FileNotFoundError(f"run_dir 不存在: {directory}")
+    _, outcome_error = _read_pipeline_outcome(directory)
+    if outcome_error is not None:
+        raise ValueError(
+            f"无法生成复核摘要：{outcome_error}（缺少或损坏的 pipeline_result.json，dir={directory}）"
+        )
     summary = build_review_summary(
         directory, convergence_result=convergence_result, inventory=inventory
     )
@@ -734,6 +1094,11 @@ def record_adoption(
     directory = Path(run_dir).expanduser().resolve()
     if not directory.is_dir():
         raise FileNotFoundError(f"run_dir 不存在: {directory}")
+    _, outcome_error = _read_pipeline_outcome(directory)
+    if outcome_error is not None:
+        raise ValueError(
+            f"无法记录采用结论：{outcome_error}（缺少或损坏的 pipeline_result.json，dir={directory}）"
+        )
     convergence_result: Mapping[str, Any] | None = None
     linked_ref: str | None = None
     if linked_convergence is not None and str(linked_convergence).strip():

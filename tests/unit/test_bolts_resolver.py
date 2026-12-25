@@ -322,7 +322,11 @@ def test_preload_and_non_beam_bolt_are_rejected_by_resolver() -> None:
     preload["bolts"][0]["preload_N"] = 1000.0
     with pytest.raises(UnsupportedBoltsScope, match="preload_N"):
         build_bolt_connection_from_case(_case(bolts=preload["bolts"]), _inventory())
-    bonded = {"id": "B1", "position_mm": [15.0, 15.0, 10.0]}
+    bonded = {
+        "id": "B1",
+        "position_mm": [15.0, 15.0, 10.0],
+        "connection": "bonded_equivalent",
+    }
     with pytest.raises(UnsupportedBoltsScope, match="connection='beam'"):
         build_bolt_connection_from_case(_case(bolts=[bonded]), _inventory())
 
@@ -383,8 +387,12 @@ def test_direct_static_loads_resolver_still_rejects_bolts() -> None:
 
 def test_pipeline_rejects_bolt_outside_static_routes_and_accepts_multimaterial() -> None:
     base = _case_payload()
-    # default connection bonded_equivalent is rejected explicitly
-    bonded = {"id": "B1", "position_mm": [15.0, 15.0, 10.0]}
+    # 显式 bonded_equivalent 仍被统一流水线拒绝
+    bonded = {
+        "id": "B1",
+        "position_mm": [15.0, 15.0, 10.0],
+        "connection": "bonded_equivalent",
+    }
     with pytest.raises(pipeline.UnsupportedPipelineCase, match="螺栓"):
         pipeline.classify_case(_case(bolts=[bonded]))
     # beam bolts + two materials now route to static_multimaterial (P0-2)

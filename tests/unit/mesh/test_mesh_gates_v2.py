@@ -97,23 +97,45 @@ def test_custom_exceedance_rejects_unapplied_or_missing_threshold() -> None:
 
 def test_strict_mode_keeps_six_checks_and_adds_native_l1_when_provided() -> None:
     mesh_stats = {"nodes": 100, "elements": 200}
+    # P1-7: strict mode must not skip the L1 native error=0 check when the
+    # ansys_quality_stats block is missing/empty (fail-closed).
     plain = evaluate_quality_gates(GATES, _metrics(), mesh_stats)
-    assert plain["passed"] is True
+    assert plain["passed"] is False
     assert plain["gate_mode"] == "strict"
     names = [c["name"] for c in plain["checks"]]
     assert "element_quality_min" in names
-    assert "native_error_count" not in names
+    assert "native_error_count" in names
+    plain_native = next(c for c in plain["checks"] if c["name"] == "native_error_count")
+    assert plain_native["passed"] is False
+    assert "ansys_quality_stats" in plain_native["detail"]
 
     with_native = evaluate_quality_gates(GATES, _metrics(), mesh_stats, native_stats=_native())
     assert with_native["passed"] is True
     assert "native_error_count" in [c["name"] for c in with_native["checks"]]
 
-    strict_fail = evaluate_quality_gates(GATES, _metrics(eq_min=0.01), mesh_stats)
+    strict_fail = evaluate_quality_gates(
+        GATES, _metrics(eq_min=0.01), mesh_stats, native_stats=_native()
+    )
     assert strict_fail["passed"] is False
 
     native_fail = evaluate_quality_gates(GATES, _metrics(), mesh_stats, native_stats=_native(ar_err=1))
     assert native_fail["passed"] is False
     assert any(c["name"] == "native_error_count" and not c["passed"] for c in native_fail["checks"])
+
+
+@pytest.mark.parametrize("missing_native", [None, {}, [], "bad"])
+def test_strict_missing_native_stats_fails_closed(missing_native) -> None:
+    result = evaluate_quality_gates(
+        GATES,
+        _metrics(),
+        {"nodes": 100, "elements": 200},
+        native_stats=missing_native,
+    )
+    assert result["gate_mode"] == "strict"
+    assert result["passed"] is False
+    native_check = next(c for c in result["checks"] if c["name"] == "native_error_count")
+    assert native_check["passed"] is False
+    assert "fail-closed" in native_check["detail"]
 
 
 def test_balanced_mode_uses_fractions_not_worst_element() -> None:
@@ -200,3 +222,37 @@ def test_l4_quality_progression_flags_regressions_beyond_tolerance() -> None:
     assert prog_bad["ok"] is False
     assert any(v["metric"] == "ElementQuality" for v in prog_bad["violations"])
     assert _quality_progression([{"level": "medium", "metrics": _metrics()}])["ok"] is None
+
+
+def test_l4_quality_progression_ignores_small_max_metric_fluctuation() -> None:
+    # P1-2: AR max 3.0 -> 3.2 (+6.7%) is normal worst-element noise and must not
+    # be reported as a regression when the absolute change is below the floor.
+    runs = [
+        {"level": "coarse", "metrics": _metrics(eq_min=0.80, eq_avg=0.90, skew=0.20, ar=3.0)},
+        {"level": "medium", "metrics": _metrics(eq_min=0.80, eq_avg=0.90, skew=0.205, ar=3.2)},
+    ]
+    prog = _quality_progression(runs, tolerance=0.05)
+    assert prog["ok"] is True
+    assert prog["violations"] == []
+    assert "AspectRatio.maximum" in prog["absolute_tolerances"]
+
+
+def test_l4_quality_progression_still_flags_large_regressions() -> None:
+    runs = [
+        {"level": "coarse", "metrics": _metrics(eq_min=0.80, eq_avg=0.90, skew=0.20, ar=2.0)},
+        {"level": "fine", "metrics": _metrics(eq_min=0.85, eq_avg=0.90, skew=0.20, ar=5.0)},
+    ]
+    prog = _quality_progression(runs, tolerance=0.05)
+    assert prog["ok"] is False
+    assert any(
+        v["metric"] == "AspectRatio" and v["field"] == "maximum"
+        for v in prog["violations"]
+    )
+
+    eq_runs = [
+        {"level": "coarse", "metrics": _metrics(eq_min=0.80)},
+        {"level": "fine", "metrics": _metrics(eq_min=0.75)},
+    ]
+    eq_prog = _quality_progression(eq_runs, tolerance=0.05)
+    assert eq_prog["ok"] is False
+    assert any(v["metric"] == "ElementQuality" for v in eq_prog["violations"])

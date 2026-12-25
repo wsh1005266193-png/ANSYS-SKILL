@@ -18,6 +18,7 @@ from typing import Any, Mapping, Sequence
 
 from ..common.quality import QUALITY_METRICS
 
+from ..common.case_controls import parse_length_mm as _parse_length_mm
 from ..common.methods import METHOD_ENUMS, METHOD_NAMES
 
 ELEMENT_ORDERS = ("quadratic", "linear", "program_controlled")
@@ -100,6 +101,10 @@ class MechanicalMeshPlan:
     quality_plots: str = "primary"
     method: str = "program_controlled"
     methods: tuple[BodyMethodPlan, ...] = ()
+    # Optional inventory-ordered body names for fail-closed identity checks of
+    # body refinements after the Mechanical readback (Mechanical's geometry
+    # order need not match the inventory order).
+    body_names: tuple[str, ...] = ()
     use_adaptive_sizing: bool = False
     mesh_optimization: bool = False
     target_quality: float | None = None
@@ -138,6 +143,12 @@ class MechanicalMeshPlan:
                 if idx in seen_bodies:
                     raise ValueError(f"methods 重复选择 body {idx}；拒绝重叠方法控制")
                 seen_bodies.add(idx)
+        if self.body_names:
+            if not isinstance(self.body_names, (tuple, list)):
+                raise ValueError("body_names 必须是字符串 tuple")
+            for name in self.body_names:
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError(f"body_names 只能含非空字符串，实际含 {name!r}")
         if not isinstance(self.use_adaptive_sizing, bool):
             raise ValueError("use_adaptive_sizing 必须是布尔值")
         if not isinstance(self.mesh_optimization, bool):
@@ -324,6 +335,7 @@ def main(out):
         spec = REFINEMENTS[idx]
         sizing = mesh.AddSizing()
         control_objects.append(sizing)
+        selected_body_names = []
         if spec["kind"] == "body":
             ids = []
             for body_index in spec["body_indices"]:
@@ -331,6 +343,7 @@ def main(out):
                 if bi < 0 or bi >= len(bodies):
                     raise RuntimeError("body index out of range: %d (body count=%d)" % (bi, len(bodies)))
                 ids.append(int(bodies[bi].GetGeoBody().Id))
+                selected_body_names.append(clean(getattr(bodies[bi], "Name", "")))
         elif spec["kind"] == "face":
             ids = [int(x) for x in spec["face_ids"]]
         else:
@@ -359,6 +372,7 @@ def main(out):
             "intended_size_mm": float(spec["size_mm"]),
             "intended_behavior": spec["behavior"],
             "selected_entity_ids": ids,
+            "body_names": selected_body_names,
             "readback_before_mesh": readback,
             "readback": readback,
         })
@@ -694,7 +708,7 @@ def read_methods(method_objects, method_specs):
     return records
 
 
-def read_controls(controls, specs, control_objects):
+def read_controls(controls, specs, control_objects, selected_body_names=None):
     if len(controls) != len(specs) or len(controls) != len(control_objects):
         raise RuntimeError("read_controls length mismatch: selected=%d specs=%d objects=%d" % (len(controls), len(specs), len(control_objects)))
     records = []
@@ -716,6 +730,7 @@ def read_controls(controls, specs, control_objects):
             "intended_size_mm": float(specs[ci]["size_mm"]),
             "intended_behavior": specs[ci]["behavior"],
             "selected_entity_ids": controls[ci],
+            "body_names": selected_body_names[ci] if selected_body_names is not None else [],
             "readback": rb,
         })
     return records
@@ -746,7 +761,7 @@ try:
     for pi in range(len(PLANS)):
         spec = PLANS[pi]
         level = spec["level"]
-        rec = {"level": level, "requested": spec, "errors": []}
+        rec = {"level": level, "requested": spec, "errors": [], "body_names": out["body_names"]}
         t_level = time.time()
 
         # remove previous level's sizing controls, then clear generated mesh
@@ -813,9 +828,11 @@ try:
         rec["methods_before_mesh"] = read_methods(method_objects, method_specs)
 
         selected_ids = []
+        selected_body_names = []
         for ri in range(len(spec["refinements"])):
             r = spec["refinements"][ri]
             sizing = mesh.AddSizing()
+            selected_for_control = []
             if r["kind"] == "body":
                 ids = []
                 for body_index in r["body_indices"]:
@@ -823,6 +840,7 @@ try:
                     if bi < 0 or bi >= len(bodies):
                         raise RuntimeError("body index out of range: %d (body count=%d)" % (bi, len(bodies)))
                     ids.append(int(bodies[bi].GetGeoBody().Id))
+                    selected_for_control.append(clean(getattr(bodies[bi], "Name", "")))
             elif r["kind"] == "face":
                 ids = [int(x) for x in r["face_ids"]]
             else:
@@ -837,6 +855,7 @@ try:
                 sizing.Behavior = SizingBehavior.Soft
             control_objects.append(sizing)
             selected_ids.append(ids)
+            selected_body_names.append(selected_for_control)
 
         mesh.ElementSize = Quantity(float(spec["global_size_mm"]), "mm")
         rec["applied_global_before_mesh"] = {
@@ -865,7 +884,7 @@ try:
             "target_quality": safe_attr(mesh, "TargetQuality"),
         }
         rec["methods"] = read_methods(method_objects, method_specs)
-        rec["controls"] = read_controls(selected_ids, spec["refinements"], control_objects)
+        rec["controls"] = read_controls(selected_ids, spec["refinements"], control_objects, selected_body_names)
         rec["mesh"] = {
             "nodes": clean(mesh.Nodes),
             "elements": clean(mesh.Elements),
@@ -1199,30 +1218,14 @@ def read_mechanical_mesh_result(run_dir: str | Path) -> dict[str, Any]:
     return data
 
 
-_QTY = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
-
-
 def parse_mechanical_length_mm(text: Any) -> float | None:
-    """Parse a Mechanical Quantity readback such as '0.002 [m]' into mm."""
-    if not isinstance(text, str):
-        return None
-    match = _QTY.match(text)
-    if not match:
-        return None
-    value = float(match.group(1))
-    unit = (match.group(2) or "mm").strip().lower()
-    factors = {
-        "m": 1000.0,
-        "mm": 1.0,
-        "cm": 10.0,
-        "um": 0.001,
-        "micron": 0.001,
-        "in": 25.4,
-        "ft": 304.8,
-    }
-    if unit not in factors:
-        return None
-    return value * factors[unit]
+    """Parse a Mechanical Quantity readback such as '0.002 [m]' into mm.
+
+    Delegates to :func:`common.case_controls.parse_length_mm` so the mesh-only
+    backend and ``case.mesh explicit`` share one fail-closed parser (missing
+    units, comma decimals and unknown units return ``None``).
+    """
+    return _parse_length_mm(text)
 
 
 def _as_number(value: Any) -> float | None:
@@ -1387,6 +1390,12 @@ def applied_control_checks(plan: MechanicalMeshPlan, result: Mapping[str, Any]) 
         methods_ok = False
 
     controls_result = result.get("controls") if isinstance(result.get("controls"), list) else []
+    raw_body_names = result.get("body_names")
+    result_body_names_valid = (
+        isinstance(raw_body_names, list)
+        and all(isinstance(name, str) and bool(name.strip()) for name in raw_body_names)
+    )
+    result_body_names = list(raw_body_names) if result_body_names_valid else []
     refinements_ok = len(controls_result) == len(plan.refinements)
     refinement_details: list[dict[str, Any]] = []
     if refinements_ok:
@@ -1397,6 +1406,9 @@ def applied_control_checks(plan: MechanicalMeshPlan, result: Mapping[str, Any]) 
                 continue
             rb = observed.get("readback", {}) if isinstance(observed.get("readback"), Mapping) else {}
             selected = observed.get("selected_entity_ids")
+            selected_body_names = observed.get("body_names")
+            body_names_ok = True
+            expected_body_names: list[str] = []
             if expected.kind == "body":
                 # body_indices are mapped by the script to live geo body IDs;
                 # the readback location IDs must equal those mapped IDs.
@@ -1407,6 +1419,41 @@ def applied_control_checks(plan: MechanicalMeshPlan, result: Mapping[str, Any]) 
                 )
                 selected_ids = [int(x) for x in selected] if selected_valid else []
                 kind_ok = observed.get("kind") == "body" and selected_valid
+                observed_names_valid = (
+                    isinstance(selected_body_names, list)
+                    and len(selected_body_names) == len(expected.body_indices)
+                    and all(
+                        isinstance(name, str) and bool(name.strip())
+                        for name in selected_body_names
+                    )
+                )
+                if not observed_names_valid:
+                    body_names_ok = False
+                else:
+                    body_names_ok = bool(
+                        result_body_names_valid
+                        and all(
+                            bi >= 0
+                            and bi < len(result_body_names)
+                            and result_body_names[bi] == selected_body_names[position]
+                            for position, bi in enumerate(expected.body_indices)
+                        )
+                    )
+                if plan.body_names:
+                    if len(plan.body_names) <= max(expected.body_indices, default=-1):
+                        expected_body_names = []
+                        body_names_ok = False
+                    else:
+                        expected_body_names = [
+                            plan.body_names[bi] for bi in expected.body_indices
+                        ]
+                        body_names_ok = bool(
+                            body_names_ok
+                            and result_body_names_valid
+                            and result_body_names == list(plan.body_names)
+                            and observed_names_valid
+                            and list(selected_body_names) == expected_body_names
+                        )
             else:
                 selected_valid = (
                     isinstance(selected, list)
@@ -1423,19 +1470,45 @@ def applied_control_checks(plan: MechanicalMeshPlan, result: Mapping[str, Any]) 
             name_ok = name_actual in _SIZING_NAMES[expected.kind]
             type_ok = str(rb.get("type", "")).strip() == "ElementSize"
             suppressed_ok = str(rb.get("suppressed", "")).strip() == "False"
+            before_rb = (
+                observed.get("readback_before_mesh")
+                if isinstance(observed.get("readback_before_mesh"), Mapping)
+                else {}
+            )
             location = rb.get("location_ids")
-            location_ok = (
+            location_after_ok = (
                 isinstance(location, list)
                 and "location_ids_error" not in rb
                 and all(isinstance(x, int) and not isinstance(x, bool) for x in location)
                 and bool(selected_ids)
                 and sorted(int(x) for x in location) == sorted(selected_ids)
             )
-            ok = bool(kind_ok and size_ok and behavior_ok and name_ok and type_ok and suppressed_ok and location_ok)
+            before_location = before_rb.get("location_ids")
+            location_before_ok = (
+                isinstance(before_location, list)
+                and "location_ids_error" not in before_rb
+                and all(isinstance(x, int) and not isinstance(x, bool) for x in before_location)
+                and bool(selected_ids)
+                and sorted(int(x) for x in before_location) == sorted(selected_ids)
+            )
+            # v252 quirk: after GenerateMesh a face sizing may read back Location.Ids
+            # as an empty list.  Accept the pre-mesh binding in that specific case
+            # (same rule as case_controls.py for the case.mesh path).
+            location_fallback_used = bool(
+                not location_after_ok
+                and isinstance(location, list)
+                and len(location) == 0
+                and location_before_ok
+            )
+            location_ok = bool(location_after_ok or location_fallback_used)
+            ok = bool(kind_ok and body_names_ok and size_ok and behavior_ok and name_ok and type_ok and suppressed_ok and location_ok)
             refinement_details.append(
                 {
                     "kind": expected.kind,
                     "kind_and_selection_ok": bool(kind_ok),
+                    "body_names_ok": bool(body_names_ok),
+                    "expected_body_names": expected_body_names,
+                    "selected_body_names": selected_body_names if isinstance(selected_body_names, list) else [],
                     "requested_size_mm": float(expected.size_mm),
                     "readback_size_mm": actual_size,
                     "size_ok": bool(size_ok),
@@ -1450,6 +1523,8 @@ def applied_control_checks(plan: MechanicalMeshPlan, result: Mapping[str, Any]) 
                     "suppressed_ok": bool(suppressed_ok),
                     "selected_entity_ids": selected_ids,
                     "readback_location_ids": location,
+                    "readback_before_mesh_location_ids": before_location,
+                    "location_fallback_used": location_fallback_used,
                     "location_ok": bool(location_ok),
                     "ok": ok,
                 }

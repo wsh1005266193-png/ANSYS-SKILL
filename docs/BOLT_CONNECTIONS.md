@@ -10,7 +10,7 @@
 ## 1. 当前支持范围（已真机验证）
 
 - 路由（v0.12.0）：**单材料 `static_loads`** 与 **多材料 `static_multimaterial`**（≥2 材料 MatML 逐 body 赋材，支持 gravity / 任意多个 force / pressure；moment 拒绝）；均可用 `bolts` 简化梁连接。材料只写 `grade` 时走 `config/material_library.yaml`。
-- `bolts[].connection`：只支持 `beam`；`bonded_equivalent` / `rigid_spider` 仍被统一流水线拒绝。
+- `bolts[].connection`：只支持 `beam`（v1.3.4 起默认值即为 `beam`，省略时仍需补全 `diameter_mm`/`effective_diameter_mm` 与 `reference_body`/`mobile_body`）；`bonded_equivalent` / `rigid_spider` 仍被统一流水线拒绝。
 - 每个螺栓：
   - 自动按 `position_mm` + `axis` + `diameter_mm` 找到参考零件（如腔体）和移动零件（如盖板）
     上各一个同轴圆柱孔面；

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +37,74 @@ _DECISIONS = ("skip", "optimize")
 _DEFAULT_OPTIMIZER_MODE = "structural"
 _INVENTORY_RUN_ID = "inv01"
 _ASSEMBLY_BODY_VOLUME_REL_TOL = 2.0e-3
+
+
+def _handle_start_case_failure(study_dir: Path, exc: BaseException) -> None:
+    """Handle a start-case failure without destroying evidence on interruption.
+
+    - KeyboardInterrupt / SystemExit: keep the partial study, rename it out of the
+      requested study slot (``<id>.interrupted-<UTC>``) so the same id can be retried.
+    - Normal exception before study.json exists: roll back the incomplete directory;
+      cleanup failure is reported explicitly instead of silently swallowed.
+    - Once study.json exists the study is committed and is never rolled back.
+    """
+    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        target = study_dir.with_name(f"{study_dir.name}.interrupted-{stamp}")
+        try:
+            study_dir.rename(target)
+            kept = target
+        except OSError:
+            kept = study_dir
+            try:
+                (kept / "INTERRUPTED").write_text(
+                    f"interrupted: {type(exc).__name__}\n", encoding="utf-8"
+                )
+            except OSError:
+                pass
+        print(
+            f"[interrupted] 保留未完成的 study（已移出原 slot）: {kept}",
+            file=sys.stderr,
+        )
+        return
+    if (study_dir / "study.json").is_file():
+        return
+    try:
+        shutil.rmtree(study_dir)
+    except FileNotFoundError:
+        return
+    except OSError as cleanup_exc:
+        raise RuntimeError(
+            f"清理失败的 study 目录出错（已保留现场便于处理）: {study_dir}: {cleanup_exc}"
+        ) from cleanup_exc
+
+
+def _create_study_dir_checked(study_root: str | Path, study_id: str) -> Path:
+    """Create a study directory and guarantee no partial residue blocks retries.
+
+    ``study.create_study_dir`` already tries to clean up after itself, but its
+    cleanup swallows errors.  If anything is still left at the requested slot
+    after a non-``FileExistsError`` failure, remove it here and surface a clear
+    error instead of leaving a directory that later reports "已存在，拒绝复用".
+    A pre-existing directory is never touched: ``FileExistsError`` propagates
+    untouched.
+    """
+    directory = study_dir_for(study_root, study_id)
+    try:
+        return create_study_dir(study_root, study_id)
+    except FileExistsError:
+        raise
+    except BaseException as exc:
+        if directory.exists():
+            try:
+                shutil.rmtree(directory)
+            except OSError as cleanup_exc:
+                raise RuntimeError(
+                    "创建 study 目录失败且清理残留失败: "
+                    f"{directory}; 原始错误 {type(exc).__name__}: {exc}; "
+                    f"清理错误 {type(cleanup_exc).__name__}: {cleanup_exc}"
+                ) from exc
+        raise
 
 
 def start_case(
@@ -89,7 +159,7 @@ def start_case(
         raise FileExistsError(f"study 目录已存在，拒绝复用: {target_study_dir}")
 
     # 2. 建立 study 目录结构
-    study_dir = create_study_dir(study_root, study_id)
+    study_dir = _create_study_dir_checked(study_root, study_id)
     try:
         created_at = utc_now()
 
@@ -105,13 +175,29 @@ def start_case(
 
         # 4. 模型级门 1：skip 或 optimize
         optimized = False
+        optimization_status: str | None = None
+        optimization_warnings: list[str] = []
+        config_snapshot: dict[str, Any] | None = None
         if decision == "optimize":
-            final_path = study_dir / "01_geometry" / "final.step"
+            geometry_dir = study_dir / "01_geometry"
+            config_for_optimizer = resolved_config
+            if resolved_config is not None:
+                config_copy_dir = geometry_dir / "geom"
+                config_copy_dir.mkdir(parents=True, exist_ok=True)
+                config_copy = config_copy_dir / "config.yaml"
+                config_copy_sha256 = _copy_verified(resolved_config, config_copy)
+                config_snapshot = {
+                    "path": _relative_to_study(study_dir, config_copy),
+                    "sha256": config_copy_sha256,
+                    "source_path": str(resolved_config),
+                }
+                config_for_optimizer = config_copy
+            final_path = geometry_dir / "final.step"
             outcome = optimize_geometry_file(
                 source_copy,
                 final_path,
                 mode=selected_mode,
-                config_path=resolved_config,
+                config_path=config_for_optimizer,
                 timeout_s=timeout_s,
             )
             to_dict = getattr(outcome, "to_dict", None)
@@ -122,11 +208,32 @@ def start_case(
             if outcome_status is None:
                 outcome_status = optimization_payload.get("status")
             payload_status = optimization_payload.get("status")
-            if outcome_status != "succeeded" or payload_status not in (None, "succeeded"):
+            if outcome_status not in ("succeeded", "partial") or payload_status not in (
+                None,
+                "succeeded",
+                "partial",
+            ):
                 raise RuntimeError(
                     f"几何优化未成功: status={outcome_status!r}, "
                     f"payload.status={payload_status!r}"
                 )
+            if (
+                outcome_status != "succeeded"
+                and payload_status not in (None, outcome_status)
+            ):
+                raise RuntimeError(
+                    f"几何优化状态不一致: outcome.status={outcome_status!r}, "
+                    f"payload.status={payload_status!r}"
+                )
+            partial_reasons = optimization_payload.get("partial_reasons")
+            if not isinstance(partial_reasons, list):
+                partial_reasons = []
+            raw_warnings = optimization_payload.get("warnings")
+            if isinstance(raw_warnings, list):
+                optimization_warnings.extend(
+                    item for item in raw_warnings if isinstance(item, str)
+                )
+            optimization_status = outcome_status
             if not final_path.is_file() or final_path.stat().st_size <= 0:
                 raise RuntimeError(
                     f"几何优化报告成功但输出模型不存在或为空: {final_path}"
@@ -196,6 +303,18 @@ def start_case(
         case_sha256 = sha256_file(case_path)
 
         # 7. 写 study.json
+        geometry_gate: dict[str, Any] = {
+            "decision": decision,
+            "mode": selected_mode if decision == "optimize" else None,
+            # 兼容旧字段：保留原始配置绝对路径；冻结副本+哈希见 config_snapshot
+            "config": str(resolved_config) if resolved_config is not None else None,
+            "config_snapshot": config_snapshot,
+            "executed_at": gate_executed_at,
+        }
+        if decision == "optimize":
+            geometry_gate["status"] = optimization_status or "succeeded"
+            geometry_gate["partial_reasons"] = list(partial_reasons)
+            geometry_gate["warnings"] = list(optimization_warnings)
         study: dict[str, Any] = {
             "schema_version": STUDY_SCHEMA_VERSION,
             "study_id": study_id,
@@ -210,12 +329,7 @@ def start_case(
                 },
                 "optimized": optimized,
             },
-            "geometry_gate": {
-                "decision": decision,
-                "mode": selected_mode if decision == "optimize" else None,
-                "config": str(resolved_config) if resolved_config is not None else None,
-                "executed_at": gate_executed_at,
-            },
+            "geometry_gate": geometry_gate,
             "inventory": {
                 "path": inventory_path.relative_to(study_dir).as_posix(),
                 "sha256": inventory_sha256,
@@ -229,8 +343,8 @@ def start_case(
             "runs": [],
         }
         save_study(study_dir, study)
-    except BaseException:
-        shutil.rmtree(study_dir, ignore_errors=True)
+    except BaseException as exc:
+        _handle_start_case_failure(study_dir, exc)
         raise
 
     # 8. 返回摘要
@@ -409,7 +523,7 @@ def start_case_assembly(
     if target_study_dir.exists():
         raise FileExistsError(f"study 目录已存在，拒绝复用: {target_study_dir}")
 
-    study_dir = create_study_dir(study_root, study_id)
+    study_dir = _create_study_dir_checked(study_root, study_id)
     try:
         created_at = utc_now()
         geometry_dir = study_dir / "01_geometry"
@@ -438,10 +552,11 @@ def start_case_assembly(
 
             config_study_rel: str | None = None
             config_source_path: str | None = None
+            config_sha256: str | None = None
             if decision.config_path is not None:
                 geom_configs_dir.mkdir(parents=True, exist_ok=True)
                 config_copy = geom_configs_dir / f"{part.id}.yaml"
-                _copy_verified(decision.config_path, config_copy)
+                config_sha256 = _copy_verified(decision.config_path, config_copy)
                 config_study_rel = _relative_to_study(study_dir, config_copy)
                 config_source_path = str(decision.config_path)
 
@@ -453,6 +568,7 @@ def start_case_assembly(
                 "config": (
                     {
                         "path": config_study_rel,
+                        "sha256": config_sha256,
                         "source_path": config_source_path,
                     }
                     if config_study_rel is not None
@@ -497,10 +613,22 @@ def start_case_assembly(
                 if outcome_status is None:
                     outcome_status = optimization_payload.get("status")
                 payload_status = optimization_payload.get("status")
-                if outcome_status != "succeeded" or payload_status not in (None, "succeeded"):
+                if outcome_status not in ("succeeded", "partial") or payload_status not in (
+                    None,
+                    "succeeded",
+                    "partial",
+                ):
                     raise RuntimeError(
                         f"子零件 {part.id!r} 几何优化未成功: status={outcome_status!r}, "
                         f"payload.status={payload_status!r}"
+                    )
+                if (
+                    outcome_status != "succeeded"
+                    and payload_status not in (None, outcome_status)
+                ):
+                    raise RuntimeError(
+                        f"子零件 {part.id!r} 几何优化状态不一致: "
+                        f"outcome.status={outcome_status!r}, payload.status={payload_status!r}"
                     )
                 if not optimized_path.is_file() or optimized_path.stat().st_size <= 0:
                     raise RuntimeError(
@@ -692,8 +820,8 @@ def start_case_assembly(
             "runs": [],
         }
         save_study(study_dir, study)
-    except BaseException:
-        shutil.rmtree(study_dir, ignore_errors=True)
+    except BaseException as exc:
+        _handle_start_case_failure(study_dir, exc)
         raise
 
     return {

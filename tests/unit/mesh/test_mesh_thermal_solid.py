@@ -1229,6 +1229,43 @@ def test_build_thermal_solid_plan_validates_refinements_against_inventory(tmp_pa
     assert "超出" in str(exc_info.value)
 
 
+def test_build_thermal_solid_plan_validates_methods_against_inventory(tmp_path: Path) -> None:
+    raw = _base_spec(
+        global_size_mm=2.0,
+        inventory="inv.json",
+        methods=[{"target": "body", "body_indices": [0, 2], "method": "sweep"}],
+    )
+    spec_path = _write_spec(tmp_path, raw)
+    too_few_bodies = _inventory_with_entities(bodies=2, face_ids=(10,))
+    too_few_bodies["model_sha256"] = file_sha256(tmp_path / "model.step")
+    (tmp_path / "inv.json").write_text(json.dumps(too_few_bodies), encoding="utf-8")
+    spec = load_thermal_spec(spec_path)
+    with pytest.raises(ValueError) as exc_info:
+        build_thermal_solid_plan(
+            spec, level="medium", defaults=thermal_solid_defaults(), inventory=too_few_bodies
+        )
+    assert "超出" in str(exc_info.value)
+    assert "methods" in str(exc_info.value)
+
+
+def test_build_thermal_solid_plan_records_inventory_body_names(tmp_path: Path) -> None:
+    raw = _base_spec(
+        global_size_mm=2.0,
+        inventory="inv.json",
+        methods=[{"target": "body", "body_indices": [1], "method": "sweep"}],
+    )
+    spec_path = _write_spec(tmp_path, raw)
+    inventory = _inventory_with_entities(bodies=2, face_ids=(10,))
+    inventory["model_sha256"] = file_sha256(tmp_path / "model.step")
+    (tmp_path / "inv.json").write_text(json.dumps(inventory), encoding="utf-8")
+    spec = load_thermal_spec(spec_path)
+    plan = build_thermal_solid_plan(
+        spec, level="medium", defaults=thermal_solid_defaults(), inventory=inventory
+    )
+    assert plan.mechanical.body_names == ("Body0", "Body1")
+    assert plan.mechanical.methods[0].body_indices == (1,)
+
+
 def test_build_thermal_solid_plan_records_and_checks_inventory_model_binding(tmp_path: Path) -> None:
     spec_path = _write_spec(tmp_path, _base_spec(inventory="inv.json"))
     model_hash = file_sha256(tmp_path / "model.step")
@@ -1522,7 +1559,14 @@ def test_run_thermal_solid_study_runs_all_levels_in_one_session_and_single_level
                     "controls": [],
                     "mesh": {"nodes": str(node_counts[lv]), "elements": str(element_counts[lv]), "element_order": order, "element_size": f"{plan.global_size_mm} [mm]"},
                     "metrics": metrics,
-                    "ansys_quality_stats": {},
+                    "ansys_quality_stats": {
+                        name: {
+                            "count_failed": "0",
+                            "warning_count": "0",
+                            "warning_percentage_failed": "0.0",
+                        }
+                        for name in ("ElementQuality", "Skewness", "AspectRatio")
+                    },
                     "generate_seconds": 0.1,
                     "level_total_seconds": 0.2,
                 }

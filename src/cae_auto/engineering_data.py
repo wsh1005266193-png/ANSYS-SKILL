@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from html import escape
 import json
@@ -19,8 +20,11 @@ import math
 import os
 from pathlib import Path
 import tempfile
-from typing import Any, Sequence
+import threading
+import time
+from typing import Any, Sequence, Iterator
 import uuid
+import xml.etree.ElementTree as ET
 
 from cae_auto.materials import (
     ENV_LIBRARY_PATH as ENV_MATERIAL_LIBRARY_PATH,
@@ -157,12 +161,45 @@ def _num(value: float) -> str:
     return repr(value)
 
 
+def _require_xml_safe_text(value: str, *, field: str) -> str:
+    """Reject characters that are illegal in XML 1.0 text (control chars/surrogates)."""
+    if not isinstance(value, str):
+        raise MaterialLibraryError(f"Engineering Data {field} 必须为字符串，实际为 {type(value).__name__}")
+    for char in value:
+        code = ord(char)
+        if code in (0x09, 0x0A, 0x0D):
+            continue
+        if code < 0x20 or code == 0x7F or 0xD800 <= code <= 0xDFFF or code in (0xFFFE, 0xFFFF):
+            raise MaterialLibraryError(
+                f"Engineering Data {field} 含非法 XML 控制字符 U+{code:04X}: {value!r}"
+            )
+    return value
+
+
+def _validate_matml_xml(xml: str) -> None:
+    """Verify generated MatML is well-formed and free of illegal control characters."""
+    for char in xml:
+        code = ord(char)
+        if code < 0x20 and char not in "\t\n\r":
+            raise MaterialLibraryError(
+                f"生成的 Engineering Data XML 含非法控制字符 U+{code:04X}"
+            )
+        if code == 0x7F:
+            raise MaterialLibraryError("生成的 Engineering Data XML 含非法控制字符 U+007F")
+    try:
+        ET.fromstring(xml)
+    except ET.ParseError as exc:
+        raise MaterialLibraryError(f"生成的 Engineering Data XML 非法（非 well-formed）: {exc}") from exc
+
+
 def _validate_material(material: EngineeringDataMaterial) -> None:
     name = material.name
     if not name or not name.isascii() or len(name) > 64:
         raise MaterialLibraryError(
             f"Engineering Data 材料名必须为 1-64 字符 ASCII: {name!r}"
         )
+    _require_xml_safe_text(name, field="材料名")
+    _require_xml_safe_text(material.description or "", field="description")
     if not math.isfinite(material.youngs_modulus_Pa) or material.youngs_modulus_Pa <= 0:
         raise MaterialLibraryError(f"材料 {name!r} 的 E 必须为正有限数")
     if not (-1.0 < material.poisson_ratio < 0.5):
@@ -344,6 +381,7 @@ def build_materials_xml(materials: Sequence[EngineeringDataMaterial]) -> str:
   </Materials>
 </EngineeringData>
 """
+    _validate_matml_xml(xml)
     return xml
 
 
@@ -407,6 +445,9 @@ def sync_engineering_data_library(
             handle.write(xml)
             handle.flush()
             os.fsync(handle.fileno())
+        # 再从磁盘回读校验一次（以实际落盘的 UTF-8 字节为准）；任何失败都
+        # 在 os.replace 之前抛出，原用户库文件保持不变。
+        _validate_matml_xml(temp_path.read_text(encoding="utf-8"))
         os.replace(temp_path, target)
     except BaseException:
         temp_path.unlink(missing_ok=True)
@@ -517,49 +558,147 @@ def material_library_file_path() -> Path:
     return DEFAULT_LIBRARY_PATH
 
 
-def append_material_entry_to_library(entry: dict[str, Any]) -> Path:
-    """把新牌号追加到 material_library.yaml（保留原文件文本/注释），并校验可加载。"""
-    library_path = material_library_file_path()
-    if not library_path.is_file():
-        raise MaterialLibraryError(f"材质库文件不存在: {library_path}")
-    existing = load_material_library(library_path)
-    grade = str(entry.get("grade") or "")
-    if not grade.strip():
-        raise MaterialLibraryError("新材质必须提供非空 grade")
-    if existing.get(grade) is not None:
-        raise MaterialLibraryError(
-            f"材质库已存在牌号/别名 {grade!r}；如需修改请直接编辑 {library_path}"
-        )
-    original = library_path.read_bytes()
-    text = original.decode("utf-8")
-    if not text.endswith("\n"):
-        text += "\n"
-    if not text.endswith("\n\n"):
-        text += "\n"
-    new_text = text + format_library_entry_yaml(entry)
+_APPEND_THREAD_LOCK = threading.RLock()
+_LIBRARY_LOCK_TIMEOUT_S = 30.0
+
+
+def _write_temp_bytes(target: Path, data: bytes) -> Path:
+    """Write *data* to a same-directory temp file, fsync it, and return its path."""
     fd, temp_name = tempfile.mkstemp(
-        prefix=f".{library_path.name}.", suffix=".tmp", dir=str(library_path.parent)
+        prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
     )
     temp_path = Path(temp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(new_text)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_path, library_path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+    return temp_path
+
+
+def _atomic_replace_bytes(target: Path, data: bytes) -> None:
+    """Atomically replace *target* with *data* via temp file + os.replace."""
+    temp_path = _write_temp_bytes(target, data)
+    try:
+        os.replace(temp_path, target)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def _library_append_lock(
+    library_path: Path, *, timeout_s: float = _LIBRARY_LOCK_TIMEOUT_S
+) -> Iterator[None]:
+    """Serialize library read-modify-write across threads and processes.
+
+    A separate ``.<name>.lock`` file is locked (not the YAML itself, because
+    ``os.replace`` swaps the inode on POSIX and Windows refuses to replace a
+    file that is currently open/locked).
+    """
+    lock_path = library_path.with_name(f".{library_path.name}.lock")
+    with _APPEND_THREAD_LOCK:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "a+b") as handle:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                deadline = time.monotonic() + timeout_s
+                while True:
+                    try:
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as exc:
+                        if time.monotonic() >= deadline:
+                            raise MaterialLibraryError(
+                                f"等待材质库写锁超时（{timeout_s}s）: {lock_path}"
+                            ) from exc
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    try:
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def append_material_entry_to_library(entry: dict[str, Any]) -> Path:
+    """把新牌号追加到 material_library.yaml（保留原文件文本/注释），并校验可加载。
+
+    写入流程：锁内读取原文件 → 写候选临时文件 → 用 ``load_material_library``
+    校验临时文件 → 校验通过才原子 ``os.replace`` 覆盖库文件 → 重读校验；替换后
+    校验失败则用临时文件 + ``os.replace`` 原子回滚到原始字节。
+    """
+    library_path = material_library_file_path()
+    if not library_path.is_file():
+        raise MaterialLibraryError(f"材质库文件不存在: {library_path}")
+    with _library_append_lock(library_path):
+        existing = load_material_library(library_path)
+        grade = str(entry.get("grade") or "")
+        if not grade.strip():
+            raise MaterialLibraryError("新材质必须提供非空 grade")
+        if existing.get(grade) is not None:
+            raise MaterialLibraryError(
+                f"材质库已存在牌号/别名 {grade!r}；如需修改请直接编辑 {library_path}"
+            )
+        original = library_path.read_bytes()
+        try:
+            text = original.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise MaterialLibraryError(f"材质库不是有效 UTF-8 文本: {library_path}: {exc}") from exc
+        if not text.endswith("\n"):
+            text += "\n"
+        if not text.endswith("\n\n"):
+            text += "\n"
+        new_text = text + format_library_entry_yaml(entry)
+        temp_path = _write_temp_bytes(library_path, new_text.encode("utf-8"))
+        try:
+            try:
+                candidate = load_material_library(temp_path)
+            except Exception as exc:
+                raise MaterialLibraryError(
+                    f"追加内容校验失败，材质库未修改: {exc}"
+                ) from exc
+            if candidate.get(grade) is None:
+                raise MaterialLibraryError(
+                    f"追加后未能加载新牌号 {grade!r}，材质库未修改"
+                )
+            os.replace(temp_path, library_path)
+        finally:
+            temp_path.unlink(missing_ok=True)
         reset_material_library_cache()
         try:
             updated = load_material_library(library_path)
-        except Exception:
-            library_path.write_bytes(original)
+            if updated.get(grade) is None:
+                raise MaterialLibraryError(f"追加后未能加载新牌号 {grade!r}")
+        except Exception as exc:
+            _atomic_replace_bytes(library_path, original)
             reset_material_library_cache()
-            raise
-        if updated.get(grade) is None:
-            library_path.write_bytes(original)
-            reset_material_library_cache()
-            raise MaterialLibraryError(f"追加后未能加载新牌号 {grade!r}，已回滚材质库")
-    finally:
-        temp_path.unlink(missing_ok=True)
+            if isinstance(exc, MaterialLibraryError) and "追加后未能加载新牌号" in str(exc):
+                raise MaterialLibraryError(
+                    f"{exc}，已原子回滚材质库"
+                ) from exc
+            raise MaterialLibraryError(
+                f"追加后校验失败，已原子回滚材质库: {exc}"
+            ) from exc
     return library_path
 
 

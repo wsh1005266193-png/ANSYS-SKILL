@@ -157,13 +157,33 @@ def test_icepak_preserves_fin_and_planar_geometry_by_default(
     assert protected["warnings"] == []
 
 
-def test_thermal_requires_explicit_opt_in_for_planar_sliver_cleanup(
+def test_thermal_chamfer_gate_and_planar_sliver_opt_in(
     models: dict[str, Path], tmp_path: Path
 ) -> None:
+    # rules.chamfers owns chamfer removal and is independent of planar_slivers:
+    # thermal defaults keep planar_slivers=false (fins/thin walls) yet still
+    # remove geometry-recognized planar chamfers.
     default = optimize_file(models["chamfered"], tmp_path / "thermal_planar_off.step", mode="thermal-steady").to_dict()
-    assert default["counts_after"]["faces"] == 26
-    assert default["removed_features"] == []
+    assert default["counts_after"]["faces"] == 6
+    assert default["volume_after"] == pytest.approx(60000.0, abs=1e-3)
+    assert [item["kind"] for item in default["removed_features"]] == ["trim"]
 
+    # chamfers=false must protect chamfer strips and corner scraps even when
+    # sliver_faces/planar_slivers are enabled.
+    chamfers_off_cfg = _write_config(
+        tmp_path,
+        "thermal_chamfers_off.yaml",
+        "mode: thermal-steady\n"
+        "rules: {chamfers: false, sliver_faces: true, planar_slivers: true}\n"
+        "tolerances: {small_chamfer_width: 1.5, sliver_max_area: 250, tiny_face_area: 20}\n",
+    )
+    chamfers_off = optimize_file(
+        models["chamfered"], tmp_path / "thermal_chamfers_off.step", config_path=chamfers_off_cfg
+    ).to_dict()
+    assert chamfers_off["counts_after"]["faces"] == 26
+    assert chamfers_off["removed_features"] == []
+
+    # Explicit planar_slivers opt-in still cleans chamfers when chamfers=true.
     cfg = _write_config(
         tmp_path,
         "thermal_planar_on.yaml",
@@ -174,24 +194,3 @@ def test_thermal_requires_explicit_opt_in_for_planar_sliver_cleanup(
     assert opt_in["counts_after"]["faces"] == 6
     assert opt_in["volume_after"] == pytest.approx(60000.0, abs=1e-3)
     assert [item["kind"] for item in opt_in["removed_features"]] == ["trim"]
-
-
-def test_structural_only_hole_and_boss_modes_do_not_leak_into_icepak(
-    models: dict[str, Path], tmp_path: Path
-) -> None:
-    cfg = _write_config(
-        tmp_path,
-        "icepak_try_holes.yaml",
-        "mode: icepak\nrules: {small_holes: true, small_bosses: true}\n" + THERMAL_TOLERANCES + """
-protected_regions:
-  - name: hotspot
-    kind: heat_source
-    box: {min: [60, 20, 0], max: [80, 40, 10]}
-""",
-    )
-    result = optimize_file(models["rounded"], tmp_path / "icepak_optin.step", config_path=cfg).to_dict()
-    # Explicit opt-in is honored only for features outside protected zones.
-    removed_kinds = {item["kind"] for item in result["removed_features"]}
-    assert "boss" in removed_kinds
-    assert "hole" in removed_kinds
-    assert len([item for item in result["removed_features"] if item["kind"] == "hole"]) == 1

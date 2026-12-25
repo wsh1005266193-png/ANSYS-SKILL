@@ -7,7 +7,9 @@ and validates them, it never mixes values across domains.
 from __future__ import annotations
 
 import copy
+import importlib.resources
 import math
+import os
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -15,19 +17,61 @@ from .methods import METHOD_NAMES
 from .yaml_io import load_yaml_mapping
 
 _CONFIG_RELATIVE_PATH = Path("config") / "mesh_defaults.yaml"
+_ENV_DEFAULTS_PATH = "CAE_AUTO_MESH_DEFAULTS"
 
 
 class MeshDefaultsError(ValueError):
     """The mesh defaults file is missing, malformed or out of range."""
 
 
+def _resource_candidate() -> Path | None:
+    """Locate ``config/mesh_defaults.yaml`` inside an installed package."""
+    try:
+        resource = importlib.resources.files("cae_auto").joinpath(
+            "config", "mesh_defaults.yaml"
+        )
+        candidate = resource if isinstance(resource, Path) else Path(str(resource))
+        if candidate.is_file():
+            return candidate
+    except Exception:
+        pass
+    return None
+
+
+def _candidate_defaults_paths() -> list[Path]:
+    env_value = os.environ.get(_ENV_DEFAULTS_PATH)
+    if env_value and env_value.strip():
+        return [Path(env_value.strip()).expanduser()]
+    candidates: list[Path] = []
+    pkg_candidate = _resource_candidate()
+    if pkg_candidate is not None:
+        candidates.append(pkg_candidate)
+    here = Path(__file__).resolve()
+    for parent in (here.parent, *here.parents):
+        candidates.append(parent / _CONFIG_RELATIVE_PATH)
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for candidate in candidates:
+        if candidate not in seen:
+            seen.add(candidate)
+            unique.append(candidate)
+    return unique
+
+
 def _repo_root() -> Path:
-    # src/cae_auto/meshing/common/defaults.py -> repository root
-    return Path(__file__).resolve().parents[4]
+    """Best-effort repository/install root containing ``config/mesh_defaults.yaml``."""
+    for parent in (Path(__file__).resolve().parent, *Path(__file__).resolve().parents):
+        if (parent / _CONFIG_RELATIVE_PATH).is_file():
+            return parent
+    return Path.cwd()
 
 
 def defaults_path() -> Path:
-    return _repo_root() / _CONFIG_RELATIVE_PATH
+    candidates = _candidate_defaults_paths()
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0] if candidates else _repo_root() / _CONFIG_RELATIVE_PATH
 
 
 def _require_mapping(value: Any, label: str) -> dict[str, Any]:

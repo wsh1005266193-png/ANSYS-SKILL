@@ -42,7 +42,7 @@ def test_resolve_mesh_options_propagates_auto_retry() -> None:
     from cae_auto.contract.models import CaseSpec
 
     case = CaseSpec.model_validate(raw)
-    mesh_options, size = pipeline._resolve_mesh_options(case, element_size_mm=2.0)
+    mesh_options, size = pipeline._resolve_mesh_options(case, element_size_mm=None)
     assert isinstance(mesh_options, MeshOptions)
     assert mesh_options.auto_retry is True
     assert size == pytest.approx(1.75)
@@ -70,7 +70,7 @@ def test_run_case_auto_retry_reports_not_attempted(
         "final_modal_state": "Solved",
         "final_rs_state": "Solved",
     }
-    after = {"readback_status": "OK"}
+    after = {"readback_status": "OK", "analysis_state": "Solved", "solution_state": "Solved", "responsespectrum_result_DirectionalDeformation_maximum": "1.0E-07 [m]", "responsespectrum_result_EquivalentStressRS_maximum": "1.0E5 [Pa]"}
     extra = {
         "mesh_controls": {
             "expected": {

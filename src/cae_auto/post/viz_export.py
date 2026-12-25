@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -23,6 +24,7 @@ import numpy as np
 
 from .peak import _find_rst, _read_unit_system
 from .rst_reader import (
+    RstFieldError,
     RstFormatError,
     RstReadError,
     STRESS_COMPONENT_LABELS,
@@ -30,6 +32,9 @@ from .rst_reader import (
     _canonical_stress_columns,
     _check_set_index,
     _open_result,
+    _result_dofs,
+    _text,
+    displacement_magnitude,
     equivalent_stress,
 )
 
@@ -58,10 +63,113 @@ def _read_optional_json(path: Path) -> Mapping[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _unit_metadata(run_dir: Path) -> dict[str, str]:
+def _rst_header_units(rst: Any) -> str:
+    if rst is None:
+        return ""
+    header = getattr(rst, "_resultheader", None)
+    if not isinstance(header, Mapping):
+        return ""
+    return _text(header.get("units"))
+
+
+def _classify_rst_units(text: str) -> str | None:
+    """Classify RST header ``units`` text as StandardNMM / StandardMKS / generic.
+
+    Returns None for an unrecognised non-empty label (conservative conflict).
+    """
+    raw = text.strip()
+    if not raw:
+        return "generic"
+    lowered = raw.lower()
+    compact = re.sub(r"[\s_\-]+", "", lowered)
+    if lowered in {"user defined", "user-defined", "userdefined", "user", "unknown", "n/a", "none"}:
+        return "generic"
+    if compact in {"userdefined", "user", "unknown", "na", "none"}:
+        return "generic"
+    if "standardnmm" in compact:
+        return "StandardNMM"
+    if "standardmks" in compact or "standardsi" in compact:
+        return "StandardMKS"
+    tokens = [token for token in re.split(r"[,;/\s]+", lowered) if token]
+    if "mm" in tokens:
+        return "StandardNMM"
+    if tokens and tokens[0] == "m":
+        return "StandardMKS"
+    if "mks" in tokens or "si" in tokens:
+        return "StandardMKS"
+    return None
+
+
+def _expected_unit_class(system: str) -> str | None:
+    key = system.strip().lower()
+    if key == "standardnmm":
+        return "StandardNMM"
+    if key in {"standardmks", "standardsi", "mks", "si"}:
+        return "StandardMKS"
+    return None
+
+
+def _unknown_unit_metadata(
+    system: str, header_units: str, unit_check: str, note: str
+) -> dict[str, str]:
+    return {
+        "system": "unknown",
+        "length": "unknown",
+        "stress": "unknown",
+        "displacement": "unknown",
+        "temperature": "unknown",
+        "note": note,
+        "unit_system_file": system,
+        "rst_header_units": header_units,
+        "unit_check": unit_check,
+    }
+
+
+def _unit_metadata(
+    run_dir: Path, rst: Any = None, warnings: list[str] | None = None
+) -> dict[str, str]:
+    if warnings is None:
+        warnings = []
     info = _read_unit_system(run_dir)
     system = info.get("after") or info.get("requested") or "unknown"
-    if system == "StandardNMM":
+    header_units = _rst_header_units(rst)
+    expected = _expected_unit_class(system)
+    unit_check = "unverified"
+    if header_units.strip():
+        classified = _classify_rst_units(header_units)
+        if classified is None:
+            warnings.append(
+                f"RST 头 units={header_units!r} 无法识别，无法与 unit_system.txt "
+                f"({system!r}) 对账；单位标签降级为 unknown"
+            )
+            return _unknown_unit_metadata(
+                system, header_units, "conflict_unrecognised", "RST header units unrecognised"
+            )
+        if classified == "generic":
+            unit_check = "unverified_generic"
+        elif expected is None:
+            warnings.append(
+                f"unit_system.txt 记录的系统 {system!r} 无法与 RST 头 units={header_units!r} 对账；"
+                "单位标签保持 unknown"
+            )
+            return _unknown_unit_metadata(
+                system, header_units, "file_system_unknown", "unit_system.txt system not recognised"
+            )
+        elif classified != expected:
+            warnings.append(
+                f"单位不一致: unit_system.txt={system!r} 但 RST 头 units={header_units!r}"
+                f"（判别为 {classified}）；单位标签降级为 unknown"
+            )
+            return _unknown_unit_metadata(
+                system, header_units, "conflict", "unit_system.txt conflicts with RST header units"
+            )
+        else:
+            unit_check = "verified"
+    elif rst is not None:
+        warnings.append("RST 头未提供 units 字段，单位体系未与 unit_system.txt 对账")
+        unit_check = "unverified_missing"
+
+    if system == "StandardNMM" and unit_check != "conflict":
         return {
             "system": "StandardNMM",
             "length": "mm",
@@ -69,6 +177,8 @@ def _unit_metadata(run_dir: Path) -> dict[str, str]:
             "displacement": "mm",
             "temperature": "°C",
             "note": "RST solver-native units as stored by ANSYS (no SI conversion)",
+            "rst_header_units": header_units,
+            "unit_check": unit_check,
         }
     return {
         "system": system,
@@ -77,6 +187,8 @@ def _unit_metadata(run_dir: Path) -> dict[str, str]:
         "displacement": "unknown",
         "temperature": "unknown",
         "note": "unit system not recorded as StandardNMM; values are raw RST solver units",
+        "rst_header_units": header_units,
+        "unit_check": unit_check,
     }
 
 
@@ -200,6 +312,8 @@ def _field_payloads(
     seqv_mesh: np.ndarray | None = None
 
     if "ENS" in available:
+        # Main field: any read/format error must fail the export, not degrade to
+        # a warning and still report "succeeded" with missing equivalent stress.
         try:
             nnum, components = rst.nodal_stress(set_index)
             nnum_arr = np.asarray(nnum, dtype=np.int64)
@@ -209,31 +323,51 @@ def _field_payloads(
             canonical = _canonical_stress_columns(comps, list(STRESS_COMPONENT_LABELS))
             seqv = equivalent_stress(canonical)
             seqv_mesh = _align_to_mesh(nnum_arr, seqv, mesh_node_ids)
-            entries.append(
-                {
-                    "key": "equivalent_stress",
-                    "label": "等效应力 (von Mises)",
-                    "unit": units.get("stress", "unknown"),
-                    "mesh_values": seqv_mesh,
-                }
-            )
-        except RstReadError as exc:
-            warnings.append(f"equivalent_stress 不可用: {exc}")
+        except RstReadError:
+            raise
+        except Exception as exc:
+            raise RstFormatError(
+                f"读取等效应力主字段失败: {type(exc).__name__}: {exc}"
+            ) from exc
+        entries.append(
+            {
+                "key": "equivalent_stress",
+                "label": "等效应力 (von Mises)",
+                "unit": units.get("stress", "unknown"),
+                "mesh_values": seqv_mesh,
+            }
+        )
 
     if "NSL" in available:
         try:
-            nnum, vectors = rst.nodal_displacement(set_index)
-            nnum_arr = np.asarray(nnum, dtype=np.int64)
-            disp = np.asarray(vectors, dtype=np.float64)
-            if disp.ndim == 1:
-                disp = disp.reshape(-1, 1)
-            if disp.ndim != 2 or disp.shape[0] != nnum_arr.shape[0]:
-                raise RstFormatError(f"nodal_displacement 形状异常: {disp.shape}")
-            if disp.shape[1] >= 3:
-                magnitude = np.linalg.norm(disp[:, :3], axis=1)
-            else:
-                magnitude = np.abs(disp[:, 0])
-            aligned = _align_to_mesh(nnum_arr, magnitude, mesh_node_ids)
+            dofs = _result_dofs(rst, set_index)
+        except RstReadError:
+            raise
+        except Exception as exc:
+            raise RstFormatError(
+                f"读取 NSL 结果 DOF 失败: {type(exc).__name__}: {exc}"
+            ) from exc
+        if not any(label in ("UX", "UY", "UZ") for label in dofs):
+            warnings.append(
+                "displacement_magnitude 跳过：NSL 结果 DOF 不含平动分量（"
+                + ",".join(dofs)
+                + "）"
+            )
+        else:
+            try:
+                nnum, vectors = rst.nodal_displacement(set_index)
+                nnum_arr = np.asarray(nnum, dtype=np.int64)
+                disp = np.asarray(vectors, dtype=np.float64)
+                if disp.ndim == 1:
+                    disp = disp.reshape(-1, 1)
+                magnitude = displacement_magnitude(disp, dofs)
+                aligned = _align_to_mesh(nnum_arr, magnitude, mesh_node_ids)
+            except RstReadError:
+                raise
+            except Exception as exc:
+                raise RstFormatError(
+                    f"读取位移主字段失败: {type(exc).__name__}: {exc}"
+                ) from exc
             entries.append(
                 {
                     "key": "displacement_magnitude",
@@ -242,8 +376,6 @@ def _field_payloads(
                     "mesh_values": aligned,
                 }
             )
-        except RstReadError as exc:
-            warnings.append(f"displacement_magnitude 不可用: {exc}")
 
     if "EPT" in available or "TEMP" in available:
         try:
@@ -253,7 +385,12 @@ def _field_payloads(
             else:
                 tnum, tvals = mesh_node_ids, raw
             tnum_arr = np.asarray(tnum, dtype=np.int64)
-            temp = np.asarray(tvals, dtype=np.float64)
+            try:
+                temp = np.asarray(tvals, dtype=np.float64)
+            except (TypeError, ValueError) as exc:
+                raise RstFormatError(
+                    f"nodal_temperature 数据无法解析为数值: {type(exc).__name__}: {exc}"
+                ) from exc
             if temp.ndim == 2:
                 if temp.shape[1] < 1:
                     raise RstFormatError("nodal_temperature 形状异常")
@@ -269,7 +406,11 @@ def _field_payloads(
                     "mesh_values": aligned,
                 }
             )
-        except Exception as exc:  # reader API varies across versions
+        except RstFieldError as exc:
+            warnings.append(f"temperature 可选字段不可用: {exc}")
+        except (RstFormatError, RstReadError, ValueError, TypeError):
+            raise
+        except Exception as exc:  # optional reader API varies across versions
             warnings.append(f"temperature 不可用: {type(exc).__name__}: {exc}")
 
     surface_index = _lookup_mesh_indices(surface_node_ids, mesh_node_ids)
@@ -446,9 +587,10 @@ def export_run_viz(
         raise VizExportError(f"输出路径需要文件名后缀（例如 .json）: {output_path}")
     output_path = output_path.resolve()
 
-    units = _unit_metadata(directory)
     _p, rst_obj = _open_result(rst, read_mesh=True, parse_vtk=True)
     try:
+        unit_warnings: list[str] = []
+        units = _unit_metadata(directory, rst_obj, unit_warnings)
         payload, summary_fields = build_viz_payload(
             rst_obj,
             set_index=set_index,
@@ -461,6 +603,8 @@ def export_run_viz(
                 "set_index": int(set_index),
             },
         )
+        if unit_warnings:
+            payload["warnings"] = unit_warnings + payload["warnings"]
     finally:
         # Never call rst._cfile.close() explicitly (reader 0.56 double-close crash);
         # releasing the reference is the documented safe path.

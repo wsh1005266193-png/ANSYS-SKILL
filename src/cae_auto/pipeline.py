@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import shutil
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
@@ -123,6 +124,8 @@ from cae_auto.planning.shared_model_resolver import (
     build_shared_model_setup_from_case,
 )
 from cae_auto.run_manifest import (
+    FinalStatus,
+    StageStatus,
     atomic_write_json,
     begin_stage,
     capture_solver_environment,
@@ -229,11 +232,22 @@ def mesh_gate(case: CaseSpec) -> dict[str, Any]:
     }
 
 
-def _resolve_mesh_options(case: CaseSpec, *, element_size_mm: float) -> tuple[Any, float]:
-    """Resolve (MeshOptions | None, effective element size mm) for run-case/plan."""
+def _resolve_mesh_options(
+    case: CaseSpec, *, element_size_mm: float | None
+) -> tuple[Any, float]:
+    """Resolve (MeshOptions | None, effective element size mm) for run-case/plan.
+
+    ``element_size_mm=None`` means the caller did not pass ``--element-size-mm``;
+    the default 2.0 is only applied when neither CLI nor case.mesh.global_size_mm
+    provides a size.  An explicit CLI value that conflicts with
+    ``case.mesh.global_size_mm`` is rejected instead of silently ignored.
+    """
+    explicit_size = (
+        None if element_size_mm is None else _validate_element_size_mm(element_size_mm)
+    )
     spec = case.mesh
     if spec is None or spec.decision == "default":
-        return None, element_size_mm
+        return None, (explicit_size if explicit_size is not None else 2.0)
     if spec.decision == "ask":
         raise UnsupportedPipelineCase(
             "网格方案尚未决策（mesh.decision=ask）：请先询问用户（default / explicit / convergence），"
@@ -243,17 +257,19 @@ def _resolve_mesh_options(case: CaseSpec, *, element_size_mm: float) -> tuple[An
         raise UnsupportedPipelineCase(
             "case.mesh.decision=convergence：请运行 mesh-convergence 做网格收敛研究；run-case 不直接执行"
         )
-    effective_size = element_size_mm
-    if spec.global_size_mm is not None:
-        if (
-            abs(element_size_mm - 2.0) > 1e-12
-            and abs(element_size_mm - float(spec.global_size_mm)) > 1e-12
-        ):
+    if explicit_size is None:
+        effective_size = (
+            float(spec.global_size_mm) if spec.global_size_mm is not None else 2.0
+        )
+    elif spec.global_size_mm is not None:
+        if abs(explicit_size - float(spec.global_size_mm)) > 1e-12:
             raise ValueError(
                 f"网格尺寸冲突：case.mesh.global_size_mm={spec.global_size_mm} 与 "
-                f"--element-size-mm={element_size_mm} 不一致；只保留一个"
+                f"--element-size-mm={explicit_size} 不一致；只保留一个"
             )
         effective_size = float(spec.global_size_mm)
+    else:
+        effective_size = explicit_size
     from cae_auto.ansys.mesh_script import MeshOptions
 
     refinements = tuple(
@@ -489,10 +505,15 @@ def preview_case(
     inventory_path: str | Path | None = None,
     allow_unverified_inventory: bool = False,
     allow_model_default_material: bool = False,
-    element_size_mm: float = 2.0,
+    element_size_mm: float | None = None,
 ) -> dict[str, Any]:
     """Offline intake plan: list requested analyses, selectors and current blockers."""
-    element_size_mm = _validate_element_size_mm(element_size_mm)
+    cli_element_size_mm = (
+        None if element_size_mm is None else _validate_element_size_mm(element_size_mm)
+    )
+    element_size_mm = (
+        cli_element_size_mm if cli_element_size_mm is not None else 2.0
+    )
     bundle = load_case_file(case_path, check_model_exists=False)
     case = bundle.case
     inv_path = Path(inventory_path) if inventory_path else bundle.source_path.parent / "observed_inventory.json"
@@ -697,7 +718,7 @@ def preview_case(
     mesh_decision = mesh_gate_info.get("decision", "default")
     if mesh_decision not in ("ask", "convergence"):
         try:
-            _resolve_mesh_options(case, element_size_mm=element_size_mm)
+            _resolve_mesh_options(case, element_size_mm=cli_element_size_mm)
         except ValueError as exc:
             blockers.append(f"mesh: {exc}")
     if isinstance(inventory_data, dict):
@@ -721,7 +742,7 @@ def preview_case(
         if mesh_decision in ("default", "explicit"):
             try:
                 mesh_options_for_check, _ = _resolve_mesh_options(
-                    case, element_size_mm=element_size_mm
+                    case, element_size_mm=cli_element_size_mm
                 )
             except ValueError as exc:
                 blockers.append(f"mesh: {exc}")
@@ -901,6 +922,13 @@ def classify_case(
             raise UnsupportedPipelineCase(
                 f"螺栓 {bolt.id!r} 的 connection={bolt.connection!r} 尚未接入统一流水线；"
                 "当前仅支持 connection='beam' 的简化等效梁连接"
+            )
+        missing_beam = bolt.beam_missing_requirements()
+        if missing_beam:
+            raise UnsupportedPipelineCase(
+                f"螺栓 {bolt.id!r} 使用 connection='beam'（默认值）但缺少 "
+                + "、".join(missing_beam)
+                + "；请补全 diameter_mm/effective_diameter_mm 与 reference_body/mobile_body"
             )
     if case.requested_metrics:
         raise UnsupportedPipelineCase(
@@ -1166,18 +1194,38 @@ def _validate_readback(after: dict[str, Any]) -> str | None:
     for key in ("error", "analysis_error", "materials_error"):
         if after.get(key):
             return f"readback 含失败标记 {key}={after[key]!r}"
-    # Every analysis/solution state field that the readback actually emitted
-    # must be Solved; missing fields remain the script owner's responsibility.
-    for key, value in after.items():
-        if key in ("analysis_state", "solution_state") or key.endswith(
-            ("_analysis_state", "_solution_state")
-        ):
-            if value != "Solved":
-                return f"readback 状态 {key}={value!r} 不是 Solved"
+    state_keys = [
+        key
+        for key in after
+        if key in ("analysis_state", "solution_state")
+        or key.endswith(("_analysis_state", "_solution_state"))
+    ]
+    if not state_keys:
+        return "readback 缺少分析/求解状态字段（analysis_state/solution_state）"
+    # Every analysis/solution state field present in the readback must be Solved;
+    # a readback carrying only readback_status=OK without any state is rejected above.
+    for key in state_keys:
+        value = after[key]
+        if value != "Solved":
+            return f"readback 状态 {key}={value!r} 不是 Solved"
     return None
 
 
-def _validate_metrics(metrics: dict[str, Any]) -> str | None:
+_VALID_MATERIAL_MODES = frozenset(
+    {
+        "model_default_unmodified",
+        "modified_single_material_in_place",
+        "imported_engineering_data_matml_per_body",
+        "explicit_thermal_override",
+        "library_thermal_override",
+        "explicit_unified_override",
+    }
+)
+
+
+def _validate_metrics(
+    metrics: dict[str, Any], *, resolution: dict[str, Any] | None = None
+) -> str | None:
     if not isinstance(metrics, dict) or not metrics:
         return "指标摘要为空"
     numeric_count = 0
@@ -1210,8 +1258,18 @@ def _validate_metrics(metrics: dict[str, Any]) -> str | None:
         return "指标摘要中没有数值指标"
     if "material_mode" in metrics:
         mode = metrics["material_mode"]
-        if not isinstance(mode, str) or not mode:
+        if not isinstance(mode, str) or mode not in _VALID_MATERIAL_MODES:
             return f"material_mode 缺失或非法: {mode!r}"
+        if (
+            isinstance(resolution, dict)
+            and isinstance(resolution.get("material_mode"), str)
+            and resolution["material_mode"]
+            and not _material_modes_compatible(resolution["material_mode"], mode)
+        ):
+            return (
+                f"material_mode={mode!r} 与 resolved setup 不一致: "
+                f"{resolution['material_mode']!r}"
+            )
     if "material" in metrics and not isinstance(metrics["material"], dict):
         return f"material 摘要缺失或非法: {metrics['material']!r}"
     return None
@@ -1260,7 +1318,198 @@ def _validate_shared_model_result_keys(
     return None
 
 
-def _validate_route_evidence(route: str, raw: dict[str, Any]) -> str | None:
+def _normalize_face_ids(value: Any) -> tuple[int, ...] | None:
+    """Normalize raw fixed/load face IDs from list or ' | '/',' separated text."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        parts = [part.strip() for part in re.split(r"[|,;\s]+", value.strip()) if part.strip()]
+        items: list[Any] = parts
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        return None
+    result: list[int] = []
+    for item in items:
+        if isinstance(item, bool):
+            return None
+        if isinstance(item, int):
+            if item < 0:
+                return None
+            result.append(item)
+        elif isinstance(item, str):
+            try:
+                number = int(item)
+            except ValueError:
+                return None
+            if number < 0:
+                return None
+            result.append(number)
+        else:
+            return None
+    return tuple(result)
+
+
+def _collect_audits(node: Any, out: dict[str, tuple[int, ...]], depth: int = 0) -> None:
+    if depth > 5:
+        return
+    if isinstance(node, dict):
+        audits = node.get("audits")
+        if isinstance(audits, list):
+            for audit in audits:
+                if not isinstance(audit, dict):
+                    continue
+                selector = audit.get("selector")
+                ids = _normalize_face_ids(audit.get("resolved_ids"))
+                if isinstance(selector, str) and selector.strip() and ids is not None:
+                    out.setdefault(selector, ids)
+        for key, value in node.items():
+            if key == "audits":
+                continue
+            if isinstance(value, (dict, list)):
+                _collect_audits(value, out, depth + 1)
+    elif isinstance(node, list):
+        for value in node:
+            if isinstance(value, (dict, list)):
+                _collect_audits(value, out, depth + 1)
+
+
+def _material_modes_compatible(expected: str, actual: str) -> bool:
+    if expected == actual:
+        return True
+    # 部分 resolver 用概念模式（explicit_thermal_override 等）描述材料来源，
+    # 而 Mechanical 脚本实际记录的是落地方式（modified_single_material_in_place /
+    # imported_engineering_data_matml_per_body）；这两类表示同一材料写法。
+    override_modes = {
+        "explicit_thermal_override",
+        "library_thermal_override",
+        "explicit_unified_override",
+    }
+    script_modes = {
+        "modified_single_material_in_place",
+        "imported_engineering_data_matml_per_body",
+    }
+    return expected in override_modes and actual in (override_modes | script_modes)
+
+
+def _validate_resolution_reconciliation(
+    route: str,
+    raw: dict[str, Any],
+    *,
+    case: Any = None,
+    resolution: dict[str, Any] | None = None,
+) -> str | None:
+    """Compare solver-reported fixed faces / loads / bolts with resolved setup."""
+    audit_map: dict[str, tuple[int, ...]] = {}
+    if isinstance(resolution, dict):
+        _collect_audits(resolution, audit_map)
+    if isinstance(resolution, dict):
+        res_mode = resolution.get("material_mode")
+        if (
+            isinstance(res_mode, str)
+            and res_mode
+            and "material_mode" in raw
+            and not _material_modes_compatible(res_mode, raw.get("material_mode"))
+        ):
+            return (
+                f"results.json material_mode={raw.get('material_mode')!r} "
+                f"与 resolved setup={res_mode!r} 不一致"
+            )
+    if case is None:
+        return None
+
+    def audit_ids(selector: Any) -> tuple[int, ...] | None:
+        if not isinstance(selector, str):
+            return None
+        ids = audit_map.get(selector)
+        if ids is not None:
+            return ids
+        rules = getattr(case, "selection_rules", None) or {}
+        rule = rules.get(selector) if isinstance(rules, dict) else None
+        if rule is not None:
+            raw_ids = getattr(rule, "ids", None)
+            if raw_ids is None and isinstance(rule, dict):
+                raw_ids = rule.get("ids")
+            return _normalize_face_ids(raw_ids)
+        return None
+
+    supports = getattr(case, "supports", None) or []
+    raw_fixed = raw.get("fixed_face_ids")
+    if raw_fixed is not None and supports:
+        expected = audit_ids(getattr(supports[0], "target", None))
+        if expected is not None:
+            actual = _normalize_face_ids(raw_fixed)
+            if actual is None:
+                return f"results.json fixed_face_ids 非法: {raw_fixed!r}"
+            if set(actual) != set(expected):
+                return (
+                    f"results.json fixed_face_ids={sorted(set(actual))} 与 resolved setup "
+                    f"{sorted(set(expected))} 不一致"
+                )
+
+    loads = getattr(case, "loads", None) or []
+    force_specs = [item for item in loads if getattr(item, "type", None) == "force"]
+    pressure_specs = [item for item in loads if getattr(item, "type", None) == "pressure"]
+    for raw_key, specs, label in (
+        ("force_loads", force_specs, "force"),
+        ("pressure_loads", pressure_specs, "pressure"),
+    ):
+        records = raw.get(raw_key)
+        if not isinstance(records, list):
+            continue
+        if len(records) != len(specs):
+            return (
+                f"results.json {raw_key} 数量 {len(records)} 与 case {label} 载荷数量 "
+                f"{len(specs)} 不一致"
+            )
+        expected_pairs: list[tuple[int, ...]] = []
+        computable = True
+        for spec in specs:
+            expected = audit_ids(getattr(spec, "target", None))
+            if expected is None:
+                computable = False
+                break
+            expected_pairs.append(expected)
+        if not computable:
+            continue
+        for index, (record, expected) in enumerate(zip(records, expected_pairs)):
+            if not isinstance(record, dict):
+                return f"results.json {raw_key}[{index}] 不是对象: {record!r}"
+            if "face_ids" not in record:
+                continue
+            actual = _normalize_face_ids(record.get("face_ids"))
+            if actual is None or set(actual) != set(expected):
+                return (
+                    f"results.json {raw_key}[{index}].face_ids={record.get('face_ids')!r} "
+                    f"与 resolved setup {sorted(set(expected))} 不一致"
+                )
+    for raw_key, expected_count in (
+        ("force_load_count", len(force_specs)),
+        ("pressure_load_count", len(pressure_specs)),
+        ("bolt_count", len(getattr(case, "bolts", None) or ())),
+    ):
+        if raw_key not in raw:
+            continue
+        actual_count = raw.get(raw_key)
+        if (
+            isinstance(actual_count, bool)
+            or not isinstance(actual_count, int)
+            or actual_count != expected_count
+        ):
+            return (
+                f"results.json {raw_key}={actual_count!r} 与 resolved setup "
+                f"期望 {expected_count} 不一致"
+            )
+    return None
+
+
+def _validate_route_evidence(
+    route: str,
+    raw: dict[str, Any],
+    *,
+    case: Any = None,
+    resolution: dict[str, Any] | None = None,
+) -> str | None:
     """Route-specific semantic checks that go beyond metric parsing."""
 
     if not isinstance(raw, dict) or not raw:
@@ -1278,6 +1527,11 @@ def _validate_route_evidence(route: str, raw: dict[str, Any]) -> str | None:
         for bolt in bolts:
             if not isinstance(bolt, dict) or not bolt.get("bolt_id"):
                 return f"bolts 记录非法: {bolt!r}"
+    reconciliation_error = _validate_resolution_reconciliation(
+        route, raw, case=case, resolution=resolution
+    )
+    if reconciliation_error is not None:
+        return reconciliation_error
     if route == "shared_model":
         raw_kinds = raw.get("kinds") or []
         if isinstance(raw_kinds, str):
@@ -1368,6 +1622,7 @@ def _build_workflow_resolved(
             case.model_copy(update={"workflow": None}),
             inventory,
             element_size_mm=element_size_mm,
+            allow_model_default_material=allow_model_default_material,
         )
     if route == "static_fatigue":
         return build_fatigue_static_setup_from_case(
@@ -2236,7 +2491,7 @@ def run_case(
     run_id: str,
     inventory_path: str | Path | None = None,
     run_root: str | Path | None = None,
-    element_size_mm: float = 2.0,
+    element_size_mm: float | None = None,
     allow_model_default_material: bool = False,
     allow_unverified_inventory: bool = False,
     timeout_s: int = 1800,
@@ -2264,7 +2519,12 @@ def run_case(
     ):
         raise ValueError(f"readback_rel_tol 必须为正的有限数: {readback_rel_tol!r}")
     readback_rel_tol = float(readback_rel_tol)
-    element_size_mm = _validate_element_size_mm(element_size_mm)
+    cli_element_size_mm = (
+        None if element_size_mm is None else _validate_element_size_mm(element_size_mm)
+    )
+    element_size_mm = (
+        cli_element_size_mm if cli_element_size_mm is not None else 2.0
+    )
     source_path = Path(case_path).expanduser().resolve()
     if not source_path.is_file():
         raise FileNotFoundError(f"case 文件不存在: {source_path}")
@@ -2319,7 +2579,9 @@ def run_case(
             raise UnsupportedPipelineCase(chain_gate.blocker)
     # 门 2（网格方案）：ask 未决拒绝、convergence 交给 mesh-convergence；
     # explicit 解析出 MeshOptions，并把 global_size_mm 作为有效全局尺寸传给下游。
-    mesh_options, element_size_mm = _resolve_mesh_options(case, element_size_mm=element_size_mm)
+    mesh_options, element_size_mm = _resolve_mesh_options(
+        case, element_size_mm=cli_element_size_mm
+    )
     inv_path = (
         Path(inventory_path).expanduser().resolve()
         if inventory_path
@@ -2381,82 +2643,87 @@ def run_case(
 
     run_dir.parent.mkdir(parents=True, exist_ok=True)
     run_dir.mkdir(parents=False, exist_ok=False)
-    repo_root = Path(__file__).resolve().parents[2]
-    extra_files: dict[str, tuple[str, bytes]] = {}
-    material_library_path = repo_root / "config" / "material_library.yaml"
     try:
-        import os as _os
+        repo_root = Path(__file__).resolve().parents[2]
+        extra_files: dict[str, tuple[str, bytes]] = {}
+        material_library_path = repo_root / "config" / "material_library.yaml"
+        try:
+            import os as _os
 
-        if _os.environ.get("CAE_AUTO_MATERIAL_LIBRARY"):
-            material_library_path = Path(_os.environ["CAE_AUTO_MATERIAL_LIBRARY"]).expanduser()
-    except Exception:
-        pass
-    if material_library_path.is_file():
-        extra_files["materials_library"] = (
-            "materials_library_snapshot.yaml",
-            material_library_path.read_bytes(),
-        )
-    mesh_defaults_path = repo_root / "config" / "mesh_defaults.yaml"
-    if mesh_defaults_path.is_file():
-        extra_files["mesh_config"] = (
-            "mesh_config_snapshot.yaml",
-            mesh_defaults_path.read_bytes(),
-        )
-    try:
-        from cae_auto.engineering_data import engineering_data_xml_path
-
-        engineering_xml_path = Path(engineering_data_xml_path())
-        if engineering_xml_path.is_file():
-            extra_files["engineering_data"] = (
-                "engineering_data_snapshot.xml",
-                engineering_xml_path.read_bytes(),
+            if _os.environ.get("CAE_AUTO_MATERIAL_LIBRARY"):
+                material_library_path = Path(_os.environ["CAE_AUTO_MATERIAL_LIBRARY"]).expanduser()
+        except Exception:
+            pass
+        if material_library_path.is_file():
+            extra_files["materials_library"] = (
+                "materials_library_snapshot.yaml",
+                material_library_path.read_bytes(),
             )
-    except Exception:
-        pass
-    expected_model_sha = (
-        inventory.get("model_sha256") if binding_state == "verified" else None
-    )
-    if not isinstance(expected_model_sha, str):
-        expected_model_sha = None
-    staged = stage_run_inputs(
-        run_dir,
-        case_bytes=case_bytes,
-        inventory_bytes=inv_bytes,
-        geometry_file=bundle.model_path,
-        expected_model_sha256=expected_model_sha,
-        extra_files=extra_files,
-    )
-    if staged.geometry_source_changed:
-        assumptions = tuple(assumptions) + (
-            "geometry_source_changed_during_copy: 已按冻结输入副本继续（盘点哈希校验未启用）",
+        mesh_defaults_path = repo_root / "config" / "mesh_defaults.yaml"
+        if mesh_defaults_path.is_file():
+            extra_files["mesh_config"] = (
+                "mesh_config_snapshot.yaml",
+                mesh_defaults_path.read_bytes(),
+            )
+        try:
+            from cae_auto.engineering_data import engineering_data_xml_path
+
+            engineering_xml_path = Path(engineering_data_xml_path())
+            if engineering_xml_path.is_file():
+                extra_files["engineering_data"] = (
+                    "engineering_data_snapshot.xml",
+                    engineering_xml_path.read_bytes(),
+                )
+        except Exception:
+            pass
+        expected_model_sha = (
+            inventory.get("model_sha256") if binding_state == "verified" else None
         )
-    staged_geometry = staged.geometry_snapshot
-    if staged_geometry is None:
-        raise StagingError("缺少待求解的几何快照")
-    input_refs = [make_input_ref(run_dir, "case", staged.case_snapshot)]
-    if staged.inventory_snapshot is not None:
-        input_refs.append(
-            make_input_ref(run_dir, "inventory", staged.inventory_snapshot)
+        if not isinstance(expected_model_sha, str):
+            expected_model_sha = None
+        staged = stage_run_inputs(
+            run_dir,
+            case_bytes=case_bytes,
+            inventory_bytes=inv_bytes,
+            geometry_file=bundle.model_path,
+            expected_model_sha256=expected_model_sha,
+            extra_files=extra_files,
         )
-    input_refs.append(make_input_ref(run_dir, "geometry", staged_geometry))
-    for role, (path, _sha) in staged.extra_files.items():
-        input_refs.append(make_input_ref(run_dir, role, path))
-    manifest = create_manifest(
-        case_id=case.case_id,
-        run_id=run_id,
-        operator="cae-auto pipeline",
-        inputs=input_refs,
-        solver_environment=capture_solver_environment(),
-        stage_names=(route,),
-        tool_name="cae-auto",
-        tool_version=__version__,
-    )
-    manifest = begin_stage(
-        manifest,
-        route,
-        command=("RunWB2.exe", "-B", "-R", str(run_dir / "journal.wbjn")),
-    )
-    write_manifest_atomic(run_dir, manifest)
+        if staged.geometry_source_changed:
+            assumptions = tuple(assumptions) + (
+                "geometry_source_changed_during_copy: 已按冻结输入副本继续（盘点哈希校验未启用）",
+            )
+        staged_geometry = staged.geometry_snapshot
+        if staged_geometry is None:
+            raise StagingError("缺少待求解的几何快照")
+        input_refs = [make_input_ref(run_dir, "case", staged.case_snapshot)]
+        if staged.inventory_snapshot is not None:
+            input_refs.append(
+                make_input_ref(run_dir, "inventory", staged.inventory_snapshot)
+            )
+        input_refs.append(make_input_ref(run_dir, "geometry", staged_geometry))
+        for role, (path, _sha) in staged.extra_files.items():
+            input_refs.append(make_input_ref(run_dir, role, path))
+        manifest = create_manifest(
+            case_id=case.case_id,
+            run_id=run_id,
+            operator="cae-auto pipeline",
+            inputs=input_refs,
+            solver_environment=capture_solver_environment(),
+            stage_names=(route,),
+            tool_name="cae-auto",
+            tool_version=__version__,
+        )
+        manifest = begin_stage(
+            manifest,
+            route,
+            command=("RunWB2.exe", "-B", "-R", str(run_dir / "journal.wbjn")),
+        )
+        write_manifest_atomic(run_dir, manifest)
+    except BaseException:
+        if run_dir.exists():
+            shutil.rmtree(run_dir, ignore_errors=True)
+        raise
     stage_started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
     try:
@@ -2614,31 +2881,44 @@ def run_case(
                             raw, after, route=route, rel_tol=readback_rel_tol
                         )
                         readback_comparison = comparison.to_dict()
-                        if comparison.ok is False:
-                            mismatch_detail = "; ".join(
-                                f"{item['metric']}: initial={item['initial_raw']!r} "
-                                f"readback={item['readback_raw']!r}"
-                                for item in comparison.mismatches
-                            )
+                        if comparison.ok is not True:
+                            if comparison.mismatches:
+                                mismatch_detail = "; ".join(
+                                    f"{item['metric']}: initial={item['initial_raw']!r} "
+                                    f"readback={item['readback_raw']!r}"
+                                    for item in comparison.mismatches
+                                )
+                                mismatch_kind = "readback_consistency_mismatch"
+                            else:
+                                mismatch_detail = (
+                                    "回读与初始结果没有可比较的共有指标"
+                                    f"（compared={comparison.compared_count}, "
+                                    f"readback_only={comparison.readback_only_count}）"
+                                )
+                                mismatch_kind = "readback_consistency_unverified"
                             if allow_readback_mismatch:
                                 readback_comparison["allowed_readback_mismatch"] = True
                                 outcome_warnings.append(
-                                    "readback_consistency_mismatch_allowed: " + mismatch_detail
+                                    f"{mismatch_kind}_allowed: {mismatch_detail}"
                                 )
                                 assumptions = tuple(assumptions) + (
-                                    "readback_consistency_mismatch 已由显式 --allow-readback-mismatch "
+                                    f"{mismatch_kind} 已由显式 --allow-readback-mismatch "
                                     "豁免（保留双值，不等同于数值一致）: " + mismatch_detail,
                                 )
                             else:
                                 validation_error = (
-                                    "readback_consistency_mismatch: " + mismatch_detail
+                                    f"{mismatch_kind}: {mismatch_detail}"
                                 )
                     if validation_error is None:
                         metrics = _summarize_metrics(route, raw, after)
-                        validation_error = _validate_metrics(metrics) or _validate_route_evidence(route, raw)
+                        validation_error = _validate_metrics(
+                            metrics, resolution=resolution
+                        ) or _validate_route_evidence(
+                            route, raw, case=case, resolution=resolution
+                        )
                 if validation_error is not None:
                     transport_ok = False
-                    if validation_error.startswith("readback_consistency_mismatch"):
+                    if validation_error.startswith("readback_consistency"):
                         error = validation_error
                     else:
                         error = f"结果验证失败: {validation_error}"
@@ -2772,6 +3052,29 @@ def run_case(
         error = f"{error}; {verify_error}" if error else verify_error
         metrics = {}
         outcome_status = "failed"
+        # evidence 哈希校验失败说明运行证据不可信：同步把已落盘 manifest 标为 failed，
+        # 避免只读 run_manifest.json 的消费者误以为运行成功。
+        failed_stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        try:
+            failed_stages = tuple(
+                replace(
+                    stage,
+                    status=StageStatus.FAILED,
+                    ended_at=stage.ended_at or failed_stamp,
+                )
+                if stage.status is StageStatus.SUCCEEDED
+                else stage
+                for stage in manifest.stages
+            )
+            manifest = replace(
+                manifest,
+                stages=failed_stages,
+                final_status=FinalStatus.FAILED,
+                updated_at=failed_stamp,
+            )
+            manifest_path = write_manifest_atomic(run_dir, manifest)
+        except Exception:
+            pass
 
     # Keep resolution and transport alongside the immutable manifest; not included as its own evidence.
     try:

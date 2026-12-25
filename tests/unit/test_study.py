@@ -300,7 +300,7 @@ def test_start_case_optimize_calls_optimizer_and_freezes_final(
     assert call["model_path"] == source_copy
     assert call["output_path"] == final
     assert call["mode"] == "thermal-steady"
-    assert call["config_path"] == cfg.resolve()
+    assert call["config_path"] == (study_dir / "01_geometry" / "geom" / "config.yaml").resolve()
     assert call["timeout_s"] == 42
 
     result_path = study_dir / "01_geometry" / "optimization_result.json"
@@ -852,6 +852,57 @@ def test_set_mesh_gate_updates_study_and_validates_decision(
     with pytest.raises(ValueError, match="mesh_gate"):
         set_mesh_gate(study_dir, "skip")
     assert load_study(study_dir)["mesh_gate"] == {"decision": "explicit"}
+
+
+def test_record_run_combined_mesh_gate_and_lock_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    study_dir, _model, _result = make_skip_study(tmp_path, monkeypatch)
+    record = record_run(
+        study_dir,
+        run_id="r-lock",
+        kind="run-case",
+        run_dir=tmp_path / "runs" / "r-lock",
+        status="succeeded",
+        case_sha256="a" * 64,
+        model_sha256="b" * 64,
+        inventory_sha256="c" * 64,
+        metrics={},
+        mesh_decision="explicit",
+    )
+    assert record["run_id"] == "r-lock"
+    loaded = load_study(study_dir)
+    assert loaded["mesh_gate"] == {"decision": "explicit"}
+    assert any(item.get("run_id") == "r-lock" for item in loaded["runs"])
+    assert not (study_dir / ".study.json.lock").exists()
+    with pytest.raises(ValueError, match="mesh_gate"):
+        record_run(
+            study_dir,
+            run_id="r-bad",
+            kind="run-case",
+            run_dir=tmp_path / "runs" / "r-bad",
+            status="failed",
+            mesh_decision="skip",
+        )
+    assert not any(
+        item.get("run_id") == "r-bad" for item in load_study(study_dir)["runs"]
+    )
+
+
+def test_study_lock_times_out_while_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cae_auto.study import _study_lock
+
+    study_dir, _model, _result = make_skip_study(tmp_path, monkeypatch)
+    lock_path = study_dir / ".study.json.lock"
+    lock_path.write_text("held", encoding="utf-8")
+    try:
+        with pytest.raises(TimeoutError, match="study.json 锁超时"):
+            with _study_lock(study_dir, timeout_s=0.05):
+                pass
+    finally:
+        lock_path.unlink(missing_ok=True)
 
 
 def test_study_io_helpers_validate_and_write_atomically(tmp_path: Path) -> None:

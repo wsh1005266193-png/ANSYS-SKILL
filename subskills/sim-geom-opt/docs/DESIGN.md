@@ -22,9 +22,10 @@ cli.py        inspect / optimize 命令行入口
 
 ### 3.1 小圆角
 
-- 圆柱面：半径 `<= small_fillet_radius`，非整周（角跨度 `< 0.85 × 2π`）的局部圆柱弧，包含外凸边缘圆角和内凹过渡圆角。
-- 圆环面（torus）：`MinorRadius <= small_fillet_radius`。
-- 球面：半径 `<= small_fillet_radius`，用于全圆角盒体的角部球面补片。
+- 圆柱面：半径 `<= small_fillet_radius`，非整周（最大角间隙 `> _FULL_CIRCLE_MAX_GAP_RAD = 0.12 rad`）的局部圆柱弧，且必须是**凸面**（`concave is False`）；局部凹圆柱沟槽/凸筋保留。
+- 圆环面（torus）：仅**凸**圆环面（`concave is False`）且 `MinorRadius <= small_fillet_radius`；凹 torus（O 型圈槽、密封槽等）为功能特征，保留。
+- 球面：仅**凸**球面（`concave is False`）且半径 `<= small_fillet_radius`（如全圆角盒体角部补片）；凹球面（球头座、球面凹坑等）保留。
+- 凹凸由面中点处沿拓扑朝向的法向与曲面几何（圆柱轴径向、圆环管心径向、球心径向）的符号判定。
 
 整周圆柱不会误判为圆角：
 
@@ -33,23 +34,25 @@ cli.py        inspect / optimize 命令行入口
 
 ### 3.2 小孔
 
-- 内凹整周圆柱，半径 `<= small_hole_radius`。整周性不是按单个面的 U 参数跨度判断，而是把同轴、同半径、同凹凸性的圆柱分片（例如 STEP 导出器拆出的两个半圆柱）聚合后按角度覆盖的最大间隙判断；拆分圆柱不会绕过孔规则被误判为圆角。
+- 内凹整周圆柱，半径 `<= small_hole_radius`，且聚合后的轴向长度 `<= max(small_hole_depth, 8 × radius)`；默认 `small_hole_depth = 0.03 × solid bbox 对角线`。贯穿薄板的小螺栓孔仍可清理，但深油道/冷却通道等深小孔默认保留，需显式提高 `small_hole_depth` 才删除；`8 × radius` 长径比下限保证用户不能把约束设得比短孔更激进。
+- 整周性不是按单个面的 U 参数跨度判断，而是把同轴、同半径、同凹凸性的圆柱分片（例如 STEP 导出器拆出的两个半圆柱）聚合后按角度覆盖的最大间隙判断；拆分圆柱不会绕过孔规则被误判为圆角。
 - 同轴分片只有在轴向区间重叠或相邻（容差 `max(1e-4, 1e-3 × max(1, r))`）时才归为同一特征；轴向区间来自面顶点在规范轴上的实际投影，绝不由任意参考点 `axis_origin ± 轴向长度/2` 推算，因此轴向分段的高凸台不会被低估总高度。
-- 若存在相邻的同轴平底（面积不超过 `1.8 × πr²`、面心到轴线径向距离足够小），会一并作为 `hole_cap` 归入同一孔特征，支持平底盲孔。
+- 若存在相邻的同轴平底（面积不超过 `1.8 × πr²`、面心到轴线径向距离不超过 `0.35r`，且**平面法向与圆柱轴近似平行**（`|dot| >= 0.999`）、**边界最大径向距离 `<= 1.2r`**），会一并作为 `hole_cap` 归入同一孔特征，支持平底盲孔。法向/径向包络检查防止带中心小孔的薄垫圈/小平板顶面被误标为 `hole_cap` 并连带提交删除。
 - 不自动识别复杂沉头孔、交叉孔、螺纹孔牙型；如未识别不会被强行删除。
 
 ### 3.3 小凸台
 
 - 外凸整周圆柱，半径 `<= small_boss_radius` 且聚合后的轴向总长度 `<= small_boss_height`；同样支持被拆分的半圆柱聚合。
-- 相邻同轴小平面顶盖（面积不超过 `1.8 × πr²`）归为 `boss_cap`；去特征时侧面+顶盖一起提交，保证凸台整体移除。
+- 相邻同轴小平面顶盖（面积不超过 `1.8 × πr²`、面心在轴附近、平面法向与圆柱轴近似平行且边界最大径向距离 `<= 1.2r`）归为 `boss_cap`；去特征时侧面+顶盖一起提交，保证凸台整体移除。
 
-### 3.4 小倒角 / 碎面
+### 3.4 小倒角 / 碎面（规则矩阵）
 
 - 面窄度用水力直径 `4 × area / perimeter` 近似；对长条倒角面，水力直径约为条宽的 2 倍，因此阈值比较用 `hydraulic_diameter <= 2 × small_chamfer_width`，且面积 `<= sliver_max_area`。
-- 平面或锥面满足窄度且 `rules.chamfers` 开启 → `trim/chamfer`。
-- 平面还必须是“窄条”而不是小方块/小垫面：要求 `area / perimeter² <= 0.035`（正方形约为 0.0625）。否则像真实腔体中面积约 43.5 mm² 的小平面（靠近小孔）会被误当倒角，并在同组去特征时连带吞掉小孔。
-- 任意面面积 `<= tiny_face_area` 或（水力直径 `<= sliver_width` 且面积 `<= sliver_max_area`）→ `trim/sliver_face`（仍受规则开关约束）。
-- **平面特例**：`rules.planar_slivers` 为 false 时，上述平面处理全部跳过，避免热模型把散热翅片/薄壁当碎面删除。热模式默认 false；可在 YAML 中显式设 true。
+- 几何倒角/斜面判定（与规则开关无关）：平面必须同时是**窄条** `area / perimeter² <= 0.035`（正方形约为 0.0625，避免把紧凑小垫面误当倒角），锥面只需满足窄度。
+- `rules.chamfers` 是倒角/斜面的**独立门控**：
+  - `chamfers=true`：几何倒角平面条/锥面 → `trim/chamfer`，**不再受** `planar_slivers` / `sliver_faces` 压制；被倒角面完全包围的 tiny/sliver 平面残片（如全倒角盒的角部三角面）也归为 `trim/chamfer`。
+  - `chamfers=false`：倒角平面/锥面一律不删，且不会回退到 tiny/sliver 路径；与倒角相邻的 tiny/sliver 平面残片同样保留。锥面若 `chamfers=false` 整体不进入 sliver 删除。
+- 非倒角面：面积 `<= tiny_face_area` 或（水力直径 `<= sliver_width` 且面积 `<= sliver_max_area`）时，`rules.sliver_faces` 开启才可删除；**平面类**还必须同时满足 `rules.planar_slivers=true`，避免热模型把散热翅片/薄壁当碎面删除。热模式默认 `planar_slivers=false`、`chamfers=true`：保留非倒角平面薄片，但仍清理几何识别的倒角；如需连倒角一起保留，显式设 `rules.chamfers: false`。
 
 ### 3.5 候选成组
 
@@ -80,22 +83,23 @@ cli.py        inspect / optimize 命令行入口
 
 ## 5. 阈值自动推导
 
-设模型包围盒对角线为 `D`、总表面积为 `S`（模型原生单位，典型 STEP/ANSYS 为 mm / mm²）。未在 YAML 指定的阈值为：
+自动阈值按**每个 solid 自身**的包围盒对角线 `D_s` 与表面积 `S_s`（模型原生单位，典型 STEP/ANSYS 为 mm / mm²）分别推导，避免多实体装配中小零件继承大零件/全模型尺度阈值而被误删；YAML 中显式给出的阈值按绝对值应用于所有实体。未在 YAML 指定的阈值为：
 
-| 阈值 | 自动值 |
+| 阈值 | 自动值（逐 solid） |
 |---|---|
-| small_fillet_radius | 0.02 D |
-| small_chamfer_width | 0.015 D |
-| small_hole_radius | 0.015 D |
-| small_boss_radius | 0.015 D |
-| small_boss_height | 0.03 D |
-| sliver_width | 0.005 D |
-| tiny_face_area | 0.0003 S |
-| sliver_max_area | 0.01 S |
-| protection_margin | 模式系数 × D |
+| small_fillet_radius | 0.02 D_s |
+| small_chamfer_width | 0.015 D_s |
+| small_hole_radius | 0.015 D_s |
+| small_boss_radius | 0.015 D_s |
+| small_boss_height | 0.03 D_s |
+| small_hole_depth | 0.03 D_s（实际生效下限 `max(small_hole_depth, 8r)`） |
+| sliver_width | 0.005 D_s |
+| tiny_face_area | 0.0003 S_s |
+| sliver_max_area | 0.01 S_s |
+| protection_margin | 模式系数 × D_s |
 | max_volume_change_percent | 2.0 |
 
-自动阈值只是通用默认；真实工作模型到位后应按其结构尺度校准并写进配置。
+`center_tolerance` / `bbox_tolerance` 同样按实体的 `D_s` 缩放。JSON 摘要顶层的 `tolerances` 仍给出全模型尺度参考值，`solid_tolerances` 给出每个 solid 实际使用的阈值。自动阈值只是通用默认；真实工作模型到位后应按其结构尺度校准并写进配置。
 
 ## 6. 去特征执行与守卫
 
@@ -109,15 +113,17 @@ cli.py        inspect / optimize 命令行入口
    - 相对初始实体体积的变化 ≤ `max_volume_change_percent`；
    - 包围盒边界相对初始变化 ≤ `max(0.002 D, small_boss_height)`（允许移除位于外包络上的小凸台造成的小幅收缩，其它变化过大即拒绝）。
    - **受保护面存活检查**：提交前记录当前所有受保护面的几何快照，结果中每一个都必须仍可匹配；否则拒绝该次去特征（防止删除相邻圆角支承时连带丢失受保护的球面/圆角补片）。
+   - **非候选、非保护面存活检查**：提交前还记录所有 `kind is None` 且未保护面的快照，去特征结果必须按面身份（表面类型、底层解析曲面、旧质心被新面覆盖）与旧快照**一一匹配**；两张旧面被合并成一张、或非候选面被删除/替换都会拒绝该次去特征。唯一的允许多对一是 STEP 拆分出的整圈圆柱角向碎片重新合并为完整圆柱（同轴同半径同轴向范围、覆盖角度合计 2π、面积一致），不丢失功能面边界。
    - **目标组确实消失检查**：对每个被删组，既逐个检查原始成员面是否仍存在，也检查“被合并/重分类后的聚合特征”是否仍存在；只有真实消失的组才写入 `removed_features`。
 4. 全部成功后可选 `ShapeUpgrade_UnifySameDomain` 合并清理后的共面碎片；若无效/体积超限则保留未合并结果并给出警告。
-5. 多个实体分别简化，再用 compound 组合导出；实体数必须与输入一致。输出写临时文件后 `os.replace`，并重新读入验证实体数量。
+5. 多个实体分别按 `solid_tolerances` 简化，再用 compound 组合导出；实体数必须与输入一致。输出写临时文件后 `os.replace`，并重新读入验证实体数量。
+6. **partial 语义**：回退循环若达到迭代上限或某次几何重新分析抛异常，仍有候选特征未处理时，整体结果 `status="partial"`、`completed=false`，保留 `partial_reasons` 与 `diagnostics`（每个 solid 的 `iteration_limit`/`analysis_error`/`unprocessed_candidates` 等），已生成并通过写回校验的 STEP 仍输出；CLI 对 partial 返回退出码 3，调用方不得当成完整成功。
 
-所有被体积/包围盒/有效性/no-op/受保护面存活/目标组残留等守卫拒绝的候选组，都会写入摘要的 `skipped_features`（含 `reason`）并在 `warnings` 中给出数量提示，不会静默当作成功删除。
+所有被体积/包围盒/有效性/no-op/面存活/目标组残留等守卫拒绝的候选组，以及 partial 时未处理的候选组，都会写入摘要的 `skipped_features`（含 `reason`）并在 `warnings` 中给出数量提示，不会静默当作成功删除。
 
 ## 7. 输出与限制
 
-- 输出仅优化后的 STEP 和 stdout JSON 摘要，不写验证报告、不划网格、不调用 ANSYS。
+- 输出仅优化后的 STEP 和 stdout JSON 摘要，不写验证报告、不划网格、不调用 ANSYS。CLI 退出码：0 = succeeded，2 = rejected（参数/配置/几何错误），3 = partial（输出有效但未完整处理）。
 - 当前只读 `.step/.stp`；不支持 Parasolid `.x_t`、`.scdoc`、`.prt` 直接输入。
 - 不解析 Ansys `.wbpj/.mechdat` 中的载荷；保护区需要按 `inspect` 坐标/面 ID 手工填写。后续若需要可从 Ansys 工程读 named selections 或由脚本生成配置。
 - 自动特征识别只覆盖文档列出的常见解析曲面；自由曲面小圆角、B 样条碎面不一定识别，识别后失败也会回退保留。

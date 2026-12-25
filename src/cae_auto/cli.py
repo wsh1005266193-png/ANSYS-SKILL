@@ -78,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
     p_plan.add_argument("case_yaml")
     p_plan.add_argument("--inventory", default=None)
     p_plan.add_argument("--study", default=None)
-    p_plan.add_argument("--element-size-mm", type=float, default=2.0)
+    p_plan.add_argument("--element-size-mm", type=float, default=None)
     p_plan.add_argument(
         "--allow-unverified-inventory",
         action="store_true",
@@ -95,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--run-id", required=True)
     p_run.add_argument("--inventory", default=None)
     p_run.add_argument("--run-root", default=None, help="默认 CAE_AUTO_RUN_ROOT 或旧 G: 路径")
-    p_run.add_argument("--element-size-mm", type=float, default=2.0)
+    p_run.add_argument("--element-size-mm", type=float, default=None)
     p_run.add_argument("--allow-model-default-material", action="store_true")
     p_run.add_argument(
         "--allow-unverified-inventory",
@@ -282,6 +282,14 @@ def main(argv: list[str] | None = None) -> int:
         help="explicitly allow --reuse-from reuse after fingerprint/manifest/delivery checks",
     )
     p_conv.add_argument("--operator", default=None)
+    p_conv.add_argument(
+        "--qoi-metric",
+        action="append",
+        default=None,
+        dest="qoi_metric",
+        metavar="METRIC",
+        help="要作为主量（primary）评估的指标名，可重复或逗号分隔（默认按 metric_role 推断）",
+    )
 
     p_ml = sub.add_parser(
         "material-library",
@@ -557,6 +565,15 @@ def main(argv: list[str] | None = None) -> int:
                 reuse_from=getattr(args, "reuse_from", None),
                 allow_reuse=bool(getattr(args, "allow_reuse", False)),
                 operator=getattr(args, "operator", None),
+                qoi_metrics=(
+                    tuple(
+                        item.strip()
+                        for raw in (getattr(args, "qoi_metric", None) or [])
+                        for item in str(raw).split(",")
+                        if item.strip()
+                    )
+                    or None
+                ),
             )
         except (ValueError, FileNotFoundError, FileExistsError) as exc:
             print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
@@ -798,9 +815,7 @@ def main(argv: list[str] | None = None) -> int:
                     inventory_sha256=(getattr(outcome, "input_hashes", None) or {}).get("inventory_sha256"),
                     metrics=outcome.metrics if outcome.status == "succeeded" else {},
                     error=outcome.error,
-                )
-                study_module.set_mesh_gate(
-                    study_dir, getattr(outcome, "mesh_decision", None) or "default"
+                    mesh_decision=getattr(outcome, "mesh_decision", None) or "default",
                 )
             except Exception as exc:  # 运行已完成；登记失败只警告，不改动 outcome 判定
                 warning = f"study_record_error: {type(exc).__name__}: {exc}"

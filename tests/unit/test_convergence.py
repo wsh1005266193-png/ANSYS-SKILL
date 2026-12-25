@@ -382,6 +382,43 @@ def test_cli_mesh_convergence_returns_1_when_undeterminable(
     assert Path(payload["report_path"]).is_file()
 
 
+def test_cli_mesh_convergence_passes_qoi_metrics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from cae_auto import cli
+
+    case_path, _ = _write_case(tmp_path)
+    captured: dict[str, Any] = {}
+
+    def fake_run(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"status": "succeeded", "converged": True}
+
+    monkeypatch.setattr("cae_auto.convergence.run_mesh_convergence", fake_run)
+    rc = cli.main(
+        [
+            "mesh-convergence",
+            str(case_path),
+            "--run-id",
+            "qoi_cli",
+            "--run-root",
+            str(tmp_path / "runs"),
+            "--qoi-metric",
+            "max_stress",
+            "--qoi-metric",
+            "max_deformation,max_temperature",
+        ]
+    )
+    assert rc == 0
+    assert captured["qoi_metrics"] == (
+        "max_stress",
+        "max_deformation",
+        "max_temperature",
+    )
+
+
 @pytest.mark.parametrize("decision", [None, "ask", "default", "explicit"])
 def test_rejects_non_convergence_mesh_decision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str | None
@@ -667,8 +704,13 @@ def test_gci_decision_mode_pass_warn_and_unknown(
     base = 2.0
     factor = DEFAULT_FACTOR
     sizes = [base * factor, base, base / factor]
+    # r21 = r32 = 1.4 -> (1.4)^3 = 2.744; exact integer counts keep r_eff exact.
+    elements = [1_000_000, 2_744_000, 7_529_536]
     values = {
-        level: {"max_total_deformation_m": 100.0 + 0.01 * (size ** 2)}
+        level: {
+            "max_total_deformation_m": 100.0 + 0.01 * (size ** 2),
+            "mesh_elements": elements[level - 1],
+        }
         for level, size in enumerate(sizes, start=1)
     }
     _install_fake_run_case(monkeypatch, metrics_by_level=values)
@@ -686,6 +728,8 @@ def test_gci_decision_mode_pass_warn_and_unknown(
     assert result["legacy_converged"] is True
     assert result["gci_converged"] is True
     assert result["gci"]["by_metric"]["max_total_deformation_m"]["verdict"] == "pass"
+    assert result["gci"]["by_metric"]["max_total_deformation_m"]["fs"] == 1.25
+    assert result["gci"]["elements_verified"] is True
 
     case_dir = tmp_path / "stress"
     case_dir.mkdir()
@@ -786,3 +830,160 @@ def test_partial_level_failure_never_reports_converged_true(
     report = Path(result["report_path"]).read_text(encoding="utf-8")
     assert "未完成" in report
     assert "converged: None" in report
+
+
+def test_partial_study_gates_top_level_gci_fields_and_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    sizes = [2.8, 2.0, 1.4, 1.0]
+    elements = {1: 1_000_000, 2: 2_744_000, 3: 7_529_536, 4: 15_000_000}
+    metrics_by_level = {
+        level: {
+            "max_total_deformation_m": 100.0 + 0.01 * (size ** 2),
+            "mesh_elements": elements[level],
+        }
+        for level, size in enumerate(sizes[:3], start=1)
+    }
+    _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level=metrics_by_level,
+        failed_status={4},
+    )
+    result = run_mesh_convergence(
+        case_path,
+        run_id="convPartialGci",
+        run_root=tmp_path / "runs",
+        sizes=sizes,
+        decision_mode="gci",
+    )
+    assert result["completion"] == "partial"
+    assert result["status"] == "failed"
+    # The raw local three-level computation passes, but a partial study must
+    # not expose that as a final convergence verdict.
+    assert result["gci"]["summary"]["grade"] == "pass"
+    assert result["gci_grade"] == "incomplete"
+    assert result["gci_converged"] is None
+    assert result["gci_complete"] is False
+    for field in (
+        "observed_order_p",
+        "gci_fine_pct",
+        "gci_mid_pct",
+        "asymptotic_ratio",
+        "monotonic",
+        "extrapolated_value",
+    ):
+        assert result[field] is None
+    report = Path(result["report_path"]).read_text(encoding="utf-8")
+    assert "gci_grade: `incomplete`" in report
+    assert "gci_converged: `None`" in report
+    assert "gci_grade: `pass`" not in report
+    assert "gci_converged: `True`" not in report
+    assert "不作 GCI 判定" in report
+    assert "| pass |" not in report
+
+
+@pytest.mark.parametrize(
+    ("mesh_elements", "expected_reason"),
+    [
+        (None, "mesh_elements_missing"),
+        ([1000.0, 1000.0, 1000.0], "mesh_elements_not_strictly_increasing"),
+        ([1000.0, 900.0, 800.0], "mesh_elements_not_strictly_increasing"),
+    ],
+)
+def test_effective_refinement_unavailable_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mesh_elements: list[float] | None,
+    expected_reason: str,
+) -> None:
+    case_path, _ = _write_case(tmp_path)
+    sizes = [2.8, 2.0, 1.4]
+    metrics_by_level: dict[int, dict[str, Any]] = {}
+    for level, size in enumerate(sizes, start=1):
+        metrics: dict[str, Any] = {
+            "max_total_deformation_m": 100.0 + 0.01 * (size ** 2),
+        }
+        if mesh_elements is not None:
+            metrics["mesh_elements"] = mesh_elements[level - 1]
+        metrics_by_level[level] = metrics
+    _install_fake_run_case(monkeypatch, metrics_by_level=metrics_by_level)
+    result = run_mesh_convergence(
+        case_path,
+        run_id="convNoElements",
+        run_root=tmp_path / "runs",
+        sizes=sizes,
+        decision_mode="gci",
+    )
+    rec = result["gci"]["by_metric"]["max_total_deformation_m"]
+    assert rec["verdict"] == "fail"
+    assert rec["gci_fine_pct"] is None
+    assert rec["gci_mid_pct"] is None
+    assert rec["extrapolated_value"] is None
+    assert rec["r_source"] == "nominal"
+    assert rec["r_source_verified"] is False
+    assert rec["r_source_reason"] == expected_reason
+    assert rec["effective_refinement_available"] is False
+    assert "effective_refinement_unavailable" in rec["reasons"]
+    assert result["gci"]["elements_verified"] is False
+    assert result["gci"]["elements_reason"] == expected_reason
+    assert result["gci_grade"] == "fail"
+    assert result["gci_converged"] is False
+
+
+def test_multilevel_non_asymptotic_recomputes_with_fs_three(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cae_auto.gci import evaluate_metric_gci
+
+    case_path, _ = _write_case(tmp_path)
+    sizes = [4.0, 2.0, 1.0]
+    elements = [1000, 8000, 64000]
+    values = [0.9, 1.2, 1.0]
+    _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={
+            level: {
+                "max_total_deformation_m": value,
+                "mesh_elements": elements[level - 1],
+            }
+            for level, value in enumerate(values, start=1)
+        },
+    )
+    result = run_mesh_convergence(
+        case_path,
+        run_id="convFs3",
+        run_root=tmp_path / "runs",
+        sizes=sizes,
+        tolerance=10.0,
+        decision_mode="gci",
+    )
+    rec = result["gci"]["by_metric"]["max_total_deformation_m"]
+    assert rec["asymptotic_ratio"] is not None
+    assert not 0.9 <= rec["asymptotic_ratio"] <= 1.1
+    assert rec["fs"] == 3.0
+    assert rec["fs_selected"] == 3.0
+    assert rec["fs_selection_reason"] == "asymptotic_ratio_out_of_band"
+    assert "asymptotic_ratio_out_of_band" in rec["reasons"]
+    expected = evaluate_metric_gci(
+        values,
+        sizes,
+        elements,
+        p_theory=2.0,
+        tolerance=10.0,
+        fs_multi=3.0,
+        role="primary",
+    )
+    old_fs = evaluate_metric_gci(
+        values,
+        sizes,
+        elements,
+        p_theory=2.0,
+        tolerance=10.0,
+        fs_multi=1.25,
+        role="primary",
+    )
+    assert rec["gci_fine_pct"] == pytest.approx(expected["gci_fine_pct"])
+    assert rec["gci_fine_pct"] == pytest.approx(old_fs["gci_fine_pct"] * (3.0 / 1.25))
+    assert rec["gci_fine_pct"] > old_fs["gci_fine_pct"]
+    assert result["gci"]["config"]["fs_multi_non_asymptotic"] == 3.0

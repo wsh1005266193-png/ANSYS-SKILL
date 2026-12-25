@@ -283,3 +283,18 @@ def test_cli_passes_readback_flags_to_run_case(
     assert captured["readback_rel_tol"] == pytest.approx(2e-3)
     assert captured["allow_readback_mismatch"] is True
     capsys.readouterr()
+
+
+def test_readback_without_shared_metrics_is_unverified_and_fails() -> None:
+    raw, after = _dz097_r01_payloads()
+    only_states = {
+        key: value
+        for key, value in after.items()
+        if key == "readback_status" or key.endswith(("_analysis_state", "_solution_state"))
+    }
+    result = compare_initial_and_readback(
+        raw, only_states, route=ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION
+    )
+    assert result.ok is False
+    assert result.compared_count == 0
+    assert result.mismatches == ()

@@ -4,6 +4,7 @@ import hashlib
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -20,6 +21,7 @@ from cae_auto.pipeline import (
     _summarize_metrics,
     _validate_metrics,
     _validate_readback,
+    _validate_resolution_reconciliation,
     _validate_route_evidence,
     preview_case,
     run_case,
@@ -132,7 +134,11 @@ def test_summarize_metrics_converts_to_si_and_chain_states() -> None:
 
 
 def test_validation_rejects_failed_readback_none_metrics_and_bad_states() -> None:
-    assert _validate_readback({"readback_status": "OK"}) is None
+    assert _validate_readback({"readback_status": "OK"}) is not None
+    assert "状态字段" in (_validate_readback({"readback_status": "OK"}) or "")
+    assert _validate_readback(
+        {"readback_status": "OK", "analysis_state": "Solved", "solution_state": "Solved"}
+    ) is None
     assert "FAIL" in (_validate_readback({"readback_status": "FAIL", "error": "boom"}) or "")
     assert _validate_readback({"error": "missing status"}) is not None
     assert _validate_readback({}) is not None
@@ -143,6 +149,71 @@ def test_validation_rejects_failed_readback_none_metrics_and_bad_states() -> Non
     bad = _valid_chain_raw()
     bad["final_modal_state"] = "UnderDefined"
     assert "final_modal_state" in (_validate_route_evidence(ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION, bad) or "")
+
+
+def test_reconciliation_checks_fixed_faces_loads_bolts_and_material_mode() -> None:
+    case = SimpleNamespace(
+        supports=[SimpleNamespace(target="face:F_fixed")],
+        loads=[SimpleNamespace(type="force", target="face:F_load")],
+        bolts=[],
+        selection_rules={},
+    )
+    resolution = {
+        "audits": [
+            {"selector": "face:F_fixed", "resolved_ids": [10, 11]},
+            {"selector": "face:F_load", "resolved_ids": [20]},
+        ]
+    }
+    good = {
+        "fixed_face_ids": [10, 11],
+        "force_loads": [{"face_ids": [20]}],
+        "force_load_count": 1,
+        "bolt_count": 0,
+    }
+    assert _validate_resolution_reconciliation(
+        "static_loads", good, case=case, resolution=resolution
+    ) is None
+    bad_fixed = dict(good, fixed_face_ids=[10, 12])
+    assert "fixed_face_ids" in (
+        _validate_resolution_reconciliation(
+            "static_loads", bad_fixed, case=case, resolution=resolution
+        )
+        or ""
+    )
+    bad_force = dict(good, force_loads=[{"face_ids": [21]}])
+    assert "force_loads" in (
+        _validate_resolution_reconciliation(
+            "static_loads", bad_force, case=case, resolution=resolution
+        )
+        or ""
+    )
+    bad_count = dict(good, force_load_count=2)
+    assert "force_load_count" in (
+        _validate_resolution_reconciliation(
+            "static_loads", bad_count, case=case, resolution=resolution
+        )
+        or ""
+    )
+    bad_bolt = dict(good, bolt_count=1)
+    assert "bolt_count" in (
+        _validate_resolution_reconciliation(
+            "static_loads", bad_bolt, case=case, resolution=resolution
+        )
+        or ""
+    )
+    metrics = {
+        "max_total_deformation_m": 1.0,
+        "material_mode": "modified_single_material_in_place",
+    }
+    assert _validate_metrics(
+        metrics, resolution={"material_mode": "model_default_unmodified"}
+    ) is not None
+    assert _validate_metrics(
+        metrics, resolution={"material_mode": "explicit_thermal_override"}
+    ) is None
+    assert _validate_metrics(
+        {**metrics, "material_mode": "not_a_mode"}
+    ) is not None
 
 
 def test_inventory_binding_missing_mismatch_and_verified() -> None:
@@ -284,7 +355,16 @@ def test_run_case_rejects_unverified_inventory_before_solver(tmp_path: Path) -> 
 
 def test_run_case_fake_success_and_hash_bound_manifest(tmp_path: Path, monkeypatch) -> None:
     raw = _valid_chain_raw()
-    after = {"readback_status": "OK"}
+    after = {
+        "readback_status": "OK",
+        "analysis_state": "Solved",
+        "solution_state": "Solved",
+        "static_result_TotalDeformation_maximum": "1.0E-04 [m]",
+        "static_result_EquivalentStress_maximum": "1.0E8 [Pa]",
+        "static_result_ForceReaction_total": "1.0E2 [N]",
+        "spectrum_result_DirectionalDeformation_maximum": "1.0E-6 [m]",
+        "spectrum_result_EquivalentStressPSD_maximum": "1.0E6 [Pa]",
+    }
     monkeypatch.setattr(
         pipeline_module, "run_workbench_mechanical_batch", _fake_runner_factory(raw, after)
     )
@@ -330,7 +410,16 @@ def test_run_case_readback_fail_marks_failed(tmp_path: Path, monkeypatch) -> Non
 def test_run_case_missing_or_stale_metric_marks_failed(tmp_path: Path, monkeypatch) -> None:
     raw = _valid_chain_raw()
     raw.pop("static_reaction_total")
-    after = {"readback_status": "OK"}
+    after = {
+        "readback_status": "OK",
+        "analysis_state": "Solved",
+        "solution_state": "Solved",
+        "static_result_TotalDeformation_maximum": "1.0E-04 [m]",
+        "static_result_EquivalentStress_maximum": "1.0E8 [Pa]",
+        "static_result_ForceReaction_total": "1.0E2 [N]",
+        "spectrum_result_DirectionalDeformation_maximum": "1.0E-6 [m]",
+        "spectrum_result_EquivalentStressPSD_maximum": "1.0E6 [Pa]",
+    }
     monkeypatch.setattr(
         pipeline_module, "run_workbench_mechanical_batch", _fake_runner_factory(raw, after)
     )
@@ -367,7 +456,16 @@ def test_run_case_freezes_inputs_before_run(tmp_path: Path, monkeypatch) -> None
     case_path = _write_case(tmp_path, prepared, "editable_case.yaml")
     original_bytes = case_path.read_bytes()
     raw = _valid_chain_raw()
-    after = {"readback_status": "OK"}
+    after = {
+        "readback_status": "OK",
+        "analysis_state": "Solved",
+        "solution_state": "Solved",
+        "static_result_TotalDeformation_maximum": "1.0E-04 [m]",
+        "static_result_EquivalentStress_maximum": "1.0E8 [Pa]",
+        "static_result_ForceReaction_total": "1.0E2 [N]",
+        "spectrum_result_DirectionalDeformation_maximum": "1.0E-6 [m]",
+        "spectrum_result_EquivalentStressPSD_maximum": "1.0E6 [Pa]",
+    }
 
     def mutate_case_during_run():
         case_path.write_bytes(original_bytes + b"\n# changed during run\n")
@@ -396,7 +494,16 @@ def test_run_case_freezes_inputs_before_run(tmp_path: Path, monkeypatch) -> None
 
 def test_run_case_missing_required_delivery_files_marks_failed(tmp_path, monkeypatch) -> None:
     raw = _valid_chain_raw()
-    after = {"readback_status": "OK"}
+    after = {
+        "readback_status": "OK",
+        "analysis_state": "Solved",
+        "solution_state": "Solved",
+        "static_result_TotalDeformation_maximum": "1.0E-04 [m]",
+        "static_result_EquivalentStress_maximum": "1.0E8 [Pa]",
+        "static_result_ForceReaction_total": "1.0E2 [N]",
+        "spectrum_result_DirectionalDeformation_maximum": "1.0E-6 [m]",
+        "spectrum_result_EquivalentStressPSD_maximum": "1.0E6 [Pa]",
+    }
     base = _fake_runner_factory(raw, after)
 
     def runner_without_unit_sync(run_dir, **kwargs):
@@ -436,7 +543,16 @@ def test_run_case_stages_inputs_and_manifest_before_solver(tmp_path, monkeypatch
     from cae_auto import staging as staging_module
 
     raw = _valid_chain_raw()
-    after = {"readback_status": "OK"}
+    after = {
+        "readback_status": "OK",
+        "analysis_state": "Solved",
+        "solution_state": "Solved",
+        "static_result_TotalDeformation_maximum": "1.0E-04 [m]",
+        "static_result_EquivalentStress_maximum": "1.0E8 [Pa]",
+        "static_result_ForceReaction_total": "1.0E2 [N]",
+        "spectrum_result_DirectionalDeformation_maximum": "1.0E-6 [m]",
+        "spectrum_result_EquivalentStressPSD_maximum": "1.0E6 [Pa]",
+    }
     base = _fake_runner_factory(raw, after)
     observed = {}
 
@@ -484,7 +600,16 @@ def test_run_case_rejects_staged_copy_hash_mismatch_before_solver(tmp_path, monk
     from cae_auto import staging as staging_module
 
     raw = _valid_chain_raw()
-    after = {"readback_status": "OK"}
+    after = {
+        "readback_status": "OK",
+        "analysis_state": "Solved",
+        "solution_state": "Solved",
+        "static_result_TotalDeformation_maximum": "1.0E-04 [m]",
+        "static_result_EquivalentStress_maximum": "1.0E8 [Pa]",
+        "static_result_ForceReaction_total": "1.0E2 [N]",
+        "spectrum_result_DirectionalDeformation_maximum": "1.0E-6 [m]",
+        "spectrum_result_EquivalentStressPSD_maximum": "1.0E6 [Pa]",
+    }
 
     def bad_copyfile(src, dst, *args, **kwargs):
         Path(dst).write_bytes(b"tampered staged copy")
@@ -504,4 +629,4 @@ def test_run_case_rejects_staged_copy_hash_mismatch_before_solver(tmp_path, monk
             run_root=tmp_path / "runs",
         )
     run_dir = tmp_path / "runs" / "prestressed_rv_case" / "stagebad01"
-    assert (run_dir / "FAILED").is_file()
+    assert not run_dir.exists()

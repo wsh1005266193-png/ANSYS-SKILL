@@ -258,6 +258,23 @@ def suggest_refinements(
                     continue
                 radius_mm = radius_raw * factor
                 h_cyl = min(base, 2.0 * math.pi * radius_mm / n_circ)
+                if h_cyl < FILLET_MIN_SIZE_MM:
+                    skipped_small_faces.append(
+                        {
+                            "face_id": face_id,
+                            "body_index": body_index,
+                            "rule": "defeature_candidate",
+                            "size_mm": h_cyl,
+                            "reason": (
+                                f"圆柱面 R={radius_mm:.4g} mm 建议尺寸 {h_cyl:.4g} mm "
+                                f"< {FILLET_MIN_SIZE_MM} mm，跳过并列为 defeature 候选"
+                            ),
+                        }
+                    )
+                    notes.append(
+                        f"face {face_id} (body {body_index}) 圆柱面尺寸 {h_cyl:.4g} mm 过小，已列入 skipped_small_faces"
+                    )
+                    continue
                 cylinder_total_hits += 1
                 if cylinder_emitted >= MAX_CYLINDER_FACE_SUGGESTIONS:
                     continue

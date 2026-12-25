@@ -513,6 +513,54 @@ def test_start_case_assembly_failure_cleans_study_dir(
     assert not (tree["study_root"] / "opt_fail").exists()
 
 
+def test_start_case_assembly_subdirectory_failure_leaves_no_residue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = _make_assembly_tree(tmp_path)
+    _install_fake_geometry(monkeypatch, tree)
+    study_root = tree["study_root"]
+    real_mkdir = Path.mkdir
+
+    def failing_mkdir(self: Path, *args: Any, **kwargs: Any) -> None:
+        if self.name == "03_case" and "dir_fail" in str(self):
+            raise OSError("simulated subdir mkdir failure")
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", failing_mkdir)
+    with pytest.raises(OSError, match="simulated subdir mkdir failure"):
+        start_case_assembly(
+            tree["assembly"],
+            decisions_path=tree["decisions"],
+            study_id="dir_fail",
+            study_root=study_root,
+        )
+    assert not (study_root / "dir_fail").exists()
+
+
+def test_start_case_assembly_mid_pipeline_failure_cleans_partial_study(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = _make_assembly_tree(tmp_path)
+    _install_fake_geometry(monkeypatch, tree)
+    study_root = tree["study_root"]
+    real_mkdir = Path.mkdir
+
+    def failing_mkdir(self: Path, *args: Any, **kwargs: Any) -> None:
+        if self.name == "parts" and "mid_fail" in str(self):
+            raise OSError("simulated parts directory failure")
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", failing_mkdir)
+    with pytest.raises(OSError, match="simulated parts directory failure"):
+        start_case_assembly(
+            tree["assembly"],
+            decisions_path=tree["decisions"],
+            study_id="mid_fail",
+            study_root=study_root,
+        )
+    assert not (study_root / "mid_fail").exists()
+
+
 def test_start_case_assembly_failure_on_assemble_or_mapping_cleans_study_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

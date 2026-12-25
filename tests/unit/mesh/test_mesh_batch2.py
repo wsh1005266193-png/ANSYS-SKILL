@@ -14,7 +14,7 @@ from cae_auto.meshing.backends.mechanical_mesh import (
     render_mechanical_mesh_setup,
     render_mechanical_mesh_study_setup,
 )
-from cae_auto.meshing.common.case_controls import check_case_mesh_controls
+from cae_auto.meshing.common.case_controls import check_case_mesh_controls, parse_length_mm
 from cae_auto.meshing.common.defaults import structural_defaults
 from cae_auto.meshing.structural.contract import load_structural_spec
 from cae_auto.meshing.structural.planner import build_structural_plan
@@ -345,7 +345,19 @@ def test_render_methods_and_opt_in_switches_stay_ascii_and_compile() -> None:
 
 
 def test_case_controls_methods_and_switch_validation() -> None:
-    base = {
+    base = _case_controls_base()
+    ok = check_case_mesh_controls(base)
+    assert ok["ok"] is True
+    bad = json.loads(json.dumps(base))
+    bad["readback"]["methods"][0]["readback"]["location_ids"] = [99]
+    assert check_case_mesh_controls(bad)["ok"] is False
+    bad2 = json.loads(json.dumps(base))
+    bad2["readback"]["mesh_optimization"] = "False"
+    assert check_case_mesh_controls(bad2)["ok"] is False
+
+
+def _case_controls_base() -> dict:
+    return {
         "expected": {
             "global_size_mm": 2.0,
             "element_order": None,
@@ -386,11 +398,61 @@ def test_case_controls_methods_and_switch_validation() -> None:
             "sizings": [],
         },
     }
-    ok = check_case_mesh_controls(base)
-    assert ok["ok"] is True
-    bad = json.loads(json.dumps(base))
-    bad["readback"]["methods"][0]["readback"]["location_ids"] = [99]
-    assert check_case_mesh_controls(bad)["ok"] is False
-    bad2 = json.loads(json.dumps(base))
-    bad2["readback"]["mesh_optimization"] = "False"
-    assert check_case_mesh_controls(bad2)["ok"] is False
+
+
+@pytest.mark.parametrize(
+    "bad_indices",
+    ["abc", ["abc"], ["1.0"], [1.0], [0], None, [None], [True], {"a": 1}],
+)
+def test_case_controls_body_indices_invalid_fails_closed_without_raising(
+    bad_indices,
+) -> None:
+    """P1-1: malformed body_indices readbacks must not raise out of the report path."""
+    base = _case_controls_base()
+    base["readback"]["methods"][0]["body_indices"] = bad_indices
+    result = check_case_mesh_controls(base)
+    assert result["ok"] is False
+    assert result["checks"]["methods_ok"] is False
+    assert any("body_indices" in error for error in result["errors"])
+    detail = result["method_details"][0]
+    assert detail["body_indices_ok"] is False
+    assert detail["ok"] is False
+
+
+def test_case_controls_body_indices_null_with_matching_expected_is_valid() -> None:
+    base = _case_controls_base()
+    base["readback"]["methods"][0]["body_indices"] = [0]
+    base["expected"]["methods"][0]["body_indices"] = [0]
+    base["expected"]["methods"][0]["scope"] = "body"
+    base["readback"]["methods"][0]["scope"] = "body"
+    assert check_case_mesh_controls(base)["ok"] is True
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("1000 [µm]", 1.0),
+        ("500 [μm]", 0.5),
+        ("1 [mil]", 0.0254),
+        ("1 [yd]", 914.4),
+        ("1.5 [mm]", 1.5),
+    ],
+)
+def test_parse_length_mm_valid_units(raw: str, expected: float) -> None:
+    assert parse_length_mm(raw) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "1.25",
+        "0.002",
+        "1,5 [mm]",
+        "1,234 [mm]",
+        "1 [kg]",
+        "",
+        None,
+    ],
+)
+def test_parse_length_mm_fails_closed_on_missing_unit_comma_or_unknown(raw) -> None:
+    assert parse_length_mm(raw) is None

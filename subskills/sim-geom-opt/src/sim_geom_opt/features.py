@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import math
 from typing import Iterable, Sequence
 
-from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRep import BRep_Tool
 from OCP.BRepGProp import BRepGProp, BRepGProp_Face
 from OCP.GProp import GProp_GProps
@@ -42,6 +42,8 @@ class FaceGeometry:
     angular_samples: tuple[float, ...] | None = None
     axial_min: float | None = None
     axial_max: float | None = None
+    plane_normal: tuple[float, float, float] | None = None
+    sphere_center: tuple[float, float, float] | None = None
 
 
 @dataclass
@@ -216,6 +218,91 @@ def _cylinder_infos(adaptor: BRepAdaptor_Surface, face: TopoDS_Face) -> dict[str
     }
 
 
+def _midpoint_normal(face: TopoDS_Face, adaptor: BRepAdaptor_Surface) -> tuple[gp_Pnt, gp_Vec]:
+    u0, u1 = float(adaptor.FirstUParameter()), float(adaptor.LastUParameter())
+    v0, v1 = float(adaptor.FirstVParameter()), float(adaptor.LastVParameter())
+    u_mid = 0.5 * (u0 + u1)
+    v_mid = 0.5 * (v0 + v1)
+    point = gp_Pnt()
+    adaptor.D0(u_mid, v_mid, point)
+    oriented_point = gp_Pnt()
+    normal = gp_Vec()
+    BRepGProp_Face(face).Normal(u_mid, v_mid, oriented_point, normal)
+    return point, normal
+
+
+def _within(p, center, vector) -> float:
+    return (
+        (float(p.X()) - center[0]) * vector[0]
+        + (float(p.Y()) - center[1]) * vector[1]
+        + (float(p.Z()) - center[2]) * vector[2]
+    )
+
+
+def _torus_infos(adaptor: BRepAdaptor_Surface, face: TopoDS_Face) -> dict[str, object]:
+    torus = adaptor.Torus()
+    major = float(torus.MajorRadius())
+    minor = float(torus.MinorRadius())
+    axis = torus.Axis()
+    loc = axis.Location()
+    direction = axis.Direction()
+    dx, dy, dz = float(direction.X()), float(direction.Y()), float(direction.Z())
+    dnorm = math.sqrt(dx * dx + dy * dy + dz * dz)
+    ox, oy, oz = float(loc.X()), float(loc.Y()), float(loc.Z())
+    concave: bool | None = None
+    normalized_axis: tuple[float, float, float] | None = None
+    if dnorm > 1e-15:
+        dx, dy, dz = dx / dnorm, dy / dnorm, dz / dnorm
+        normalized_axis = (dx, dy, dz)
+        point, normal = _midpoint_normal(face, adaptor)
+        vx, vy, vz = float(point.X()) - ox, float(point.Y()) - oy, float(point.Z()) - oz
+        proj = vx * dx + vy * dy + vz * dz
+        rx, ry, rz = vx - proj * dx, vy - proj * dy, vz - proj * dz
+        rlen = math.sqrt(rx * rx + ry * ry + rz * rz)
+        if rlen > 1e-12 and normal.Magnitude() > 1e-15:
+            # Closest point on the tube centerline circle.  The centerline lies
+            # in the plane through the torus location perpendicular to its
+            # axis; the axial offset (proj) belongs to the tube cross-section,
+            # not to the centerline, so it must not be added here.
+            cx = ox + (rx / rlen) * major
+            cy = oy + (ry / rlen) * major
+            cz = oz + (rz / rlen) * major
+            dot = (
+                float(normal.X()) * (float(point.X()) - cx)
+                + float(normal.Y()) * (float(point.Y()) - cy)
+                + float(normal.Z()) * (float(point.Z()) - cz)
+            )
+            concave = dot < 0.0
+    result: dict[str, object] = {
+        "minor_radius": minor,
+        "radius": major,
+        "concave": concave,
+    }
+    if normalized_axis is not None:
+        result["axis_origin"] = (ox, oy, oz)
+        result["axis_direction"] = normalized_axis
+    return result
+
+
+def _sphere_infos(adaptor: BRepAdaptor_Surface, face: TopoDS_Face) -> dict[str, object]:
+    sphere = adaptor.Sphere()
+    radius = float(sphere.Radius())
+    center = sphere.Location()
+    c = (float(center.X()), float(center.Y()), float(center.Z()))
+    point, normal = _midpoint_normal(face, adaptor)
+    concave: bool | None = None
+    if normal.Magnitude() > 1e-15:
+        v = (
+            float(point.X()) - c[0],
+            float(point.Y()) - c[1],
+            float(point.Z()) - c[2],
+        )
+        if math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2) > 1e-12:
+            dot = float(normal.X()) * v[0] + float(normal.Y()) * v[1] + float(normal.Z()) * v[2]
+            concave = dot < 0.0
+    return {"radius": radius, "concave": concave, "sphere_center": c}
+
+
 def measure_face(face: TopoDS_Face, index: int) -> FaceGeometry:
     """Measure one face: area, centroid, bbox, perimeter and surface params."""
     if face.IsNull():
@@ -236,11 +323,15 @@ def measure_face(face: TopoDS_Face, index: int) -> FaceGeometry:
     if surface_type == "cylinder":
         kwargs.update(_cylinder_infos(adaptor, face))
     elif surface_type == "torus":
-        torus = adaptor.Torus()
-        kwargs["minor_radius"] = float(torus.MinorRadius())
-        kwargs["radius"] = float(torus.MajorRadius())
+        kwargs.update(_torus_infos(adaptor, face))
     elif surface_type == "sphere":
-        kwargs["radius"] = float(adaptor.Sphere().Radius())
+        kwargs.update(_sphere_infos(adaptor, face))
+    elif surface_type == "plane":
+        direction = adaptor.Plane().Axis().Direction()
+        dx, dy, dz = float(direction.X()), float(direction.Y()), float(direction.Z())
+        norm = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if norm > 1e-15:
+            kwargs["plane_normal"] = (dx / norm, dy / norm, dz / norm)
     return FaceGeometry(
         index=index,
         area=area,
@@ -304,6 +395,38 @@ def radial_distance_to_axis(
     return math.sqrt(rx * rx + ry * ry + rz * rz)
 
 
+def _is_narrow(geom: FaceGeometry, tolerances: ResolvedTolerances) -> bool:
+    # For a long strip-like chamfer face, hydraulic diameter ~= 2 * strip
+    # width; compare against twice the configured nominal chamfer width.
+    return (
+        geom.hydraulic_diameter <= 2.0 * tolerances.small_chamfer_width
+        and geom.area <= tolerances.sliver_max_area
+    )
+
+
+def _is_strip_like(geom: FaceGeometry) -> bool:
+    # Real planar chamfer/sliver strips have a high perimeter-to-area aspect
+    # ratio (area / perimeter^2 well below a square's 1/16 = 0.0625).
+    return geom.perimeter > 1e-12 and geom.area / (geom.perimeter * geom.perimeter) <= 0.035
+
+
+def _is_chamfer_geometry(geom: FaceGeometry, tolerances: ResolvedTolerances) -> bool:
+    """Geometry-only chamfer/bevel predicate (independent of rule switches)."""
+    if geom.surface_type == "plane":
+        return _is_narrow(geom, tolerances) and _is_strip_like(geom)
+    if geom.surface_type == "cone":
+        return _is_narrow(geom, tolerances)
+    return False
+
+
+def _is_tiny_or_sliver(geom: FaceGeometry, tolerances: ResolvedTolerances) -> bool:
+    sliverish = (
+        geom.hydraulic_diameter <= tolerances.sliver_width
+        and geom.area <= tolerances.sliver_max_area
+    )
+    return geom.area <= tolerances.tiny_face_area or sliverish
+
+
 def _classify_one(geom: FaceGeometry, rules: FeatureRules, tolerances: ResolvedTolerances) -> tuple[str, str] | None:
     if geom.surface_type == "cylinder":
         # Cylinders are classified as a coaxial group in classify_faces so
@@ -312,43 +435,48 @@ def _classify_one(geom: FaceGeometry, rules: FeatureRules, tolerances: ResolvedT
     if geom.surface_type == "torus":
         if (
             rules.fillets
+            and geom.concave is False
             and geom.minor_radius is not None
             and geom.minor_radius <= tolerances.small_fillet_radius
         ):
+            # Only convex torus patches count as fillets; concave torus grooves
+            # (e.g. O-ring / seal grooves) are functional features and retained.
             return ("fillet", "fillet")
         return None
     if geom.surface_type == "sphere":
-        if rules.fillets and geom.radius is not None and geom.radius <= tolerances.small_fillet_radius:
+        if (
+            rules.fillets
+            and geom.concave is False
+            and geom.radius is not None
+            and geom.radius <= tolerances.small_fillet_radius
+        ):
             return ("fillet", "fillet")
         return None
 
-    # For a long strip-like chamfer face, hydraulic diameter ~= 2 * strip
-    # width; compare against twice the configured nominal chamfer width.
-    narrow = (
-        geom.hydraulic_diameter <= 2.0 * tolerances.small_chamfer_width
-        and geom.area <= tolerances.sliver_max_area
-    )
-    # A compact small square/pad can also have a small hydraulic diameter.
-    # Real planar chamfer/sliver strips have a high perimeter-to-area aspect
-    # ratio (area / perimeter^2 well below a square's 1/16 = 0.0625).
-    strip_like = (
-        geom.perimeter > 1e-12 and geom.area / (geom.perimeter * geom.perimeter) <= 0.035
-    )
+    narrow = _is_narrow(geom, tolerances)
+    strip_like = _is_strip_like(geom)
     sliverish = (
         geom.hydraulic_diameter <= tolerances.sliver_width
         and geom.area <= tolerances.sliver_max_area
     )
     tiny = geom.area <= tolerances.tiny_face_area
     if geom.surface_type == "plane":
-        if not rules.planar_slivers:
-            return None
-        if rules.chamfers and narrow and strip_like:
-            return ("trim", "chamfer")
-        if rules.sliver_faces and (tiny or (sliverish and strip_like)):
+        # Chamfer classification is a geometry predicate owned solely by
+        # rules.chamfers.  It is intentionally independent from
+        # rules.planar_slivers / rules.sliver_faces, and a face recognized as
+        # a chamfer must never fall back to the tiny/sliver path when
+        # rules.chamfers is false.
+        if narrow and strip_like:
+            return ("trim", "chamfer") if rules.chamfers else None
+        if rules.planar_slivers and rules.sliver_faces and (tiny or (sliverish and strip_like)):
             return ("trim", "sliver_face")
         return None
     if geom.surface_type == "cone":
-        if rules.chamfers and narrow:
+        # Cones are chamfers/countersinks/sloped functional faces; with
+        # rules.chamfers false they must not be deleted through tiny/sliver.
+        if not rules.chamfers:
+            return None
+        if narrow:
             return ("trim", "chamfer")
         if rules.sliver_faces and (tiny or sliverish):
             return ("trim", "sliver_face")
@@ -374,6 +502,9 @@ _FULL_CIRCLE_MAX_GAP_RAD = 0.12
 # 小半径的局部沟槽/凸筋碎圆柱面误当圆角。
 _MIN_PARTIAL_FILLET_ANGULAR_SPAN_RAD = 0.35
 _MIN_PARTIAL_FILLET_AXIAL_RADIUS_RATIO = 0.1
+# 圆柱形小孔除半径外还必须有深度/长径比约束：贯穿薄板的小螺栓孔仍可清理，
+# 但深油道/冷却通道（深径比大）默认保留，需显式提高 small_hole_depth 才会删除。
+_MAX_HOLE_DEPTH_RADIUS_RATIO = 8.0
 
 
 def _classify_cylinder_groups(
@@ -462,9 +593,15 @@ def _classify_cylinder_groups(
         axial_extent = float(group["axial_max"]) - float(group["axial_min"])
         if full_circle:
             if concave:
+                hole_depth_limit = max(
+                    float(tolerances.small_hole_depth),
+                    _MAX_HOLE_DEPTH_RADIUS_RATIO * radius,
+                )
                 decision: tuple[str, str] | None = (
                     ("hole", "small_hole")
-                    if rules.small_holes and radius <= tolerances.small_hole_radius
+                    if rules.small_holes
+                    and radius <= tolerances.small_hole_radius
+                    and axial_extent <= hole_depth_limit
                     else None
                 )
             else:
@@ -481,6 +618,7 @@ def _classify_cylinder_groups(
             decision = (
                 ("fillet", "fillet")
                 if rules.fillets
+                and not concave
                 and radius <= tolerances.small_fillet_radius
                 and angular_coverage >= _MIN_PARTIAL_FILLET_ANGULAR_SPAN_RAD
                 and axial_extent >= min_axial
@@ -490,6 +628,89 @@ def _classify_cylinder_groups(
             if owner == gpos:
                 decisions[pos] = decision
     return decisions
+
+
+def _plane_normal_vector(face: TopoDS_Face) -> tuple[float, float, float] | None:
+    try:
+        direction = BRepAdaptor_Surface(face).Plane().Axis().Direction()
+    except Exception:  # noqa: BLE001 —— 非平面或退化面按无法验证处理
+        return None
+    dx, dy, dz = float(direction.X()), float(direction.Y()), float(direction.Z())
+    norm = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if norm <= 1e-15:
+        return None
+    return (dx / norm, dy / norm, dz / norm)
+
+
+def _face_boundary_max_radial(
+    face: TopoDS_Face,
+    origin: tuple[float, float, float],
+    direction: tuple[float, float, float],
+) -> float | None:
+    """Largest radial distance of the face boundary from an axis.
+
+    Vertices alone miss the maximum radius of a circle whose only TOPODS
+    vertex sits at the seam; sampled edge midpoints close that gap for
+    analytic caps while avoiding the sqrt(2) overestimate of AABB corners.
+    """
+    max_radial: float | None = None
+
+    def consider(point: gp_Pnt) -> None:
+        nonlocal max_radial
+        radial = radial_distance_to_axis(
+            (float(point.X()), float(point.Y()), float(point.Z())),
+            origin,
+            direction,
+        )
+        max_radial = radial if max_radial is None else max(max_radial, radial)
+
+    vertex_explorer = TopExp_Explorer(face, TopAbs_VERTEX)
+    while vertex_explorer.More():
+        consider(BRep_Tool.Pnt_s(TopoDS.Vertex_s(vertex_explorer.Current())))
+        vertex_explorer.Next()
+    edge_explorer = TopExp_Explorer(face, TopAbs_EDGE)
+    while edge_explorer.More():
+        edge = TopoDS.Edge_s(edge_explorer.Current())
+        try:
+            curve = BRepAdaptor_Curve(edge)
+            t0, t1 = float(curve.FirstParameter()), float(curve.LastParameter())
+            for fraction in (0.25, 0.5, 0.75):
+                sample = gp_Pnt()
+                curve.D0(t0 + (t1 - t0) * fraction, sample)
+                consider(sample)
+        except Exception:  # noqa: BLE001 —— 退化边界采样失败不放大包络
+            pass
+        edge_explorer.Next()
+    return max_radial
+
+
+def _is_axis_cap_plane(
+    face: TopoDS_Face | None,
+    origin: tuple[float, float, float],
+    direction: tuple[float, float, float],
+    radius: float,
+) -> bool:
+    """Check a planar cap really closes a coaxial hole/boss.
+
+    A small pad/washer top face whose centroid lies on the axis is NOT a hole
+    cap: its plane must be perpendicular to the cylinder axis and its whole
+    radial envelope must stay within the feature radius.
+    """
+    if face is None:
+        return False
+    normal = _plane_normal_vector(face)
+    if normal is None:
+        return False
+    alignment = abs(
+        normal[0] * direction[0] + normal[1] * direction[1] + normal[2] * direction[2]
+    )
+    if alignment < 0.999:
+        return False
+    max_radial = _face_boundary_max_radial(face, origin, direction)
+    if max_radial is None:
+        return False
+    envelope = max(1.2 * radius, radius + 1e-6)
+    return max_radial <= envelope
 
 
 def classify_faces(
@@ -514,6 +735,41 @@ def classify_faces(
             info.kind, info.detail = classified
         infos.append(info)
 
+    # Planar corner scraps left by chamfering all edges of a box (or tiny
+    # planar bevel remnants) inherit chamfer semantics from their neighbours.
+    #  - chamfers=true: absorb tiny/sliver planar scraps bounded only by
+    #    chamfer faces so the whole chamfer set is removed consistently;
+    #  - chamfers=false: never let tiny/sliver rules remove those scraps
+    #    (or the chamfer strips themselves) as generic slivers.
+    chamfer_like = {
+        pos
+        for pos, info in enumerate(infos)
+        if info.geom.surface_type in ("plane", "cone")
+        and _is_chamfer_geometry(info.geom, tolerances)
+    }
+    for pos, info in enumerate(infos):
+        if info.geom.surface_type != "plane" or pos in chamfer_like:
+            continue
+        neighbors = [neighbor for neighbor in adjacency[pos] if neighbor != pos]
+        if not neighbors:
+            continue
+        adjacent_to_chamfer = any(neighbor in chamfer_like for neighbor in neighbors)
+        if not adjacent_to_chamfer:
+            continue
+        if not _is_tiny_or_sliver(info.geom, tolerances):
+            continue
+        if rules.chamfers:
+            if all(
+                neighbor in chamfer_like or infos[neighbor].detail == "chamfer"
+                for neighbor in neighbors
+            ):
+                info.kind = "trim"
+                info.detail = "chamfer"
+        else:
+            if info.kind == "trim":
+                info.kind = None
+                info.detail = None
+
     # Blind-hole bottoms and small round-boss top caps belong to the same
     # feature; include them so defeaturing removes the complete feature.
     for idx, info in enumerate(infos):
@@ -534,9 +790,12 @@ def classify_faces(
             if neighbor.geom.area > max_cap_area:
                 continue
             radial = radial_distance_to_axis(neighbor.geom.center, origin, direction)
-            if radial <= max(0.35 * radius, 1e-9):
-                neighbor.kind = info.kind
-                neighbor.detail = f"{info.kind}_cap"
+            if radial > max(0.35 * radius, 1e-9):
+                continue
+            if not _is_axis_cap_plane(neighbor.face, origin, direction, radius):
+                continue
+            neighbor.kind = info.kind
+            neighbor.detail = f"{info.kind}_cap"
     return infos
 
 

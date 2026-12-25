@@ -223,6 +223,24 @@ def _level_fingerprint(
     )
 
 
+def _file_sha256_or_none(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    try:
+        return sha256_file(path)
+    except OSError:
+        return None
+
+
+def _manifest_covers_file(manifest: Any, relative_path: str) -> bool:
+    for stage in getattr(manifest, "stages", ()) or ():
+        for ref in getattr(stage, "evidence", ()) or ():
+            raw = getattr(ref, "path", None)
+            if isinstance(raw, str) and Path(raw).as_posix() == relative_path:
+                return True
+    return False
+
+
 def _write_level_fingerprint_marker(
     level_run_dir: str | Path,
     *,
@@ -245,6 +263,12 @@ def _write_level_fingerprint_marker(
                 "level": level,
                 "size_mm": float(size_mm),
                 "case_id": case_id,
+                # pipeline_result.json is written after run_manifest.json, so it is
+                # not covered by manifest evidence hashes; bind its hash in the
+                # convergence fingerprint marker checked before any reuse.
+                "pipeline_result_sha256": _file_sha256_or_none(
+                    directory / "pipeline_result.json"
+                ),
             },
         )
     except OSError:
@@ -377,12 +401,25 @@ def _validate_reuse_candidate(
     if not verification.ok:
         issues = sorted({check.issue or check.kind for check in verification.failures})
         return None, "manifest_verification_failed:" + ",".join(issues[:4])
+    expected_pr_hash = marker.get("pipeline_result_sha256")
+    if expected_pr_hash is None:
+        # Older markers may not carry the hash; allow only if the manifest
+        # itself already lists pipeline_result.json as verified evidence.
+        if not _manifest_covers_file(manifest, "pipeline_result.json"):
+            return None, "pipeline_result_unhashed"
+    elif not isinstance(expected_pr_hash, str) or not expected_pr_hash.strip():
+        return None, "pipeline_result_hash_invalid"
+    else:
+        actual_pr_hash = _file_sha256_or_none(candidate / "pipeline_result.json")
+        if actual_pr_hash != expected_pr_hash.strip().lower():
+            return None, "pipeline_result_sha256_mismatch"
     return (
         {
             "metrics": dict(metrics),
             "source_run_id": outcome.get("run_id") or marker.get("run_id") or candidate.name,
             "run_dir": str(candidate),
             "manifest_verified": True,
+            "pipeline_result_verified": True,
         },
         "reused_matching_fingerprint",
     )
@@ -542,6 +579,115 @@ def _resolve_p_theory(case: Any, p_theory: float | None) -> tuple[float, str]:
     return 2.0, "default"
 
 
+def _effective_refinement_status(
+    runs: Sequence[Mapping[str, Any]],
+) -> tuple[bool, str | None]:
+    """Check mesh_elements evidence for all levels (coarse -> fine).
+
+    Valid r_eff requires strictly increasing positive element counts from every
+    level; missing/invalid/non-increasing counts cannot be silently replaced by
+    nominal sizes.
+    """
+    if len(runs) < 2:
+        return False, "insufficient_levels"
+    counts: list[float] = []
+    for run in runs:
+        metrics = run.get("metrics") if isinstance(run.get("metrics"), Mapping) else {}
+        raw = metrics.get("mesh_elements") if isinstance(metrics, Mapping) else None
+        if raw is None:
+            return False, "mesh_elements_missing"
+        if (
+            isinstance(raw, bool)
+            or not isinstance(raw, (int, float))
+            or not math.isfinite(float(raw))
+            or float(raw) <= 0.0
+        ):
+            return False, "mesh_elements_invalid"
+        counts.append(float(raw))
+    for previous, current in zip(counts, counts[1:]):
+        if not current > previous:
+            return False, "mesh_elements_not_strictly_increasing"
+    return True, None
+
+
+def _apply_effective_refinement_gate(
+    record: Mapping[str, Any], reason: str | None
+) -> dict[str, Any]:
+    """Fail closed when effective refinement ratio cannot be verified."""
+    gated = dict(record)
+    reasons = list(gated.get("reasons") or [])
+    if "effective_refinement_unavailable" not in reasons:
+        reasons.append("effective_refinement_unavailable")
+    gated.update(
+        {
+            "r_source": gated.get("r_source") or "nominal",
+            "r_source_verified": False,
+            "r_source_reason": reason or "effective_refinement_unavailable",
+            "effective_refinement_available": False,
+            "gci_fine_pct": None,
+            "gci_mid_pct": None,
+            "asymptotic_ratio": None,
+            "extrapolated_value": None,
+            "verdict": "fail",
+            "reasons": reasons,
+        }
+    )
+    return gated
+
+
+def _select_multilevel_fs(
+    record: Mapping[str, Any],
+    values: Sequence[Any],
+    sizes: Sequence[float],
+    n_elements: Sequence[Any],
+    *,
+    p_theory: float,
+    tolerance: float,
+    role: str,
+) -> dict[str, Any]:
+    """Apply Celik Fs selection for >=3 levels when asymptoticity is not shown.
+
+    gci.evaluate_metric_gci defaults ``fs_multi=1.25`` and only warns when the
+    asymptotic ratio leaves [0.9, 1.1].  Celik recommends ``Fs=3`` when the
+    grids are not demonstrably asymptotic; recompute with 3.0 so GCI is not
+    underestimated.  The heavier GCI only changes magnitude, not the fail/warn
+    verdict gate (reasons already include ``asymptotic_ratio_out_of_band``).
+    """
+    if (
+        record.get("gci_fine_pct") is None
+        or record.get("convergence_type") == "zero_change"
+    ):
+        return dict(record)
+    in_asym = record.get("in_asymptotic_range") is True
+    if in_asym:
+        compiled = dict(record)
+        compiled["fs_selected"] = compiled.get("fs", 1.25)
+        compiled["fs_selection_reason"] = "asymptotic_ratio_in_band"
+        return compiled
+    recomputed = evaluate_metric_gci(
+        values,
+        sizes,
+        n_elements,
+        p_theory=p_theory,
+        tolerance=tolerance,
+        fs_multi=3.0,
+        role=role,
+    )
+    if recomputed.get("gci_fine_pct") is None:
+        compiled = dict(record)
+        compiled["fs_selected"] = compiled.get("fs", 1.25)
+        compiled["fs_selection_reason"] = "non_asymptotic_recompute_failed"
+        compiled["fs_selection_unverified"] = True
+        return compiled
+    recomputed["fs_selected"] = 3.0
+    recomputed["fs_selection_reason"] = (
+        "asymptotic_ratio_unverified"
+        if record.get("asymptotic_ratio") is None
+        else "asymptotic_ratio_out_of_band"
+    )
+    return recomputed
+
+
 def _build_gci_block(
     successful_runs: list[dict[str, Any]],
     *,
@@ -552,11 +698,12 @@ def _build_gci_block(
     metric_names = _common_numeric_metric_names(successful_runs)
     sizes = [float(run["size_mm"]) for run in successful_runs]
     n_elements = [run["metrics"].get("mesh_elements") for run in successful_runs]
+    elements_ok, elements_reason = _effective_refinement_status(successful_runs)
     by_metric: dict[str, Any] = {}
     for name in metric_names:
         values = [run["metrics"][name] for run in successful_runs]
         role = "primary" if qoi_metrics and name in qoi_metrics else metric_role(name)
-        by_metric[name] = evaluate_metric_gci(
+        record = evaluate_metric_gci(
             values,
             sizes,
             n_elements,
@@ -564,6 +711,19 @@ def _build_gci_block(
             tolerance=tolerance,
             role=role,
         )
+        if not elements_ok:
+            record = _apply_effective_refinement_gate(record, elements_reason)
+        elif len(successful_runs) >= 3:
+            record = _select_multilevel_fs(
+                record,
+                values,
+                sizes,
+                n_elements,
+                p_theory=p_theory,
+                tolerance=tolerance,
+                role=role,
+            )
+        by_metric[name] = record
     summary = summarize_gci(by_metric, qoi_metrics=qoi_metrics)
     by_metric_out = summary.pop("by_metric", by_metric)
     return {
@@ -571,11 +731,14 @@ def _build_gci_block(
         "config": {
             "tolerance": tolerance,
             "fs_multi": 1.25,
+            "fs_multi_non_asymptotic": 3.0,
             "fs_two": 3.0,
             "min_r": 1.3,
             "asym_band": [0.9, 1.1],
             "p_theory": p_theory,
         },
+        "elements_verified": elements_ok,
+        "elements_reason": elements_reason,
         "levels_used": min(3, len(successful_runs)),
         "by_metric": by_metric_out,
         "summary": summary,
@@ -866,42 +1029,57 @@ def _render_report(result: dict[str, Any]) -> str:
     lines.extend(["", "## GCI / Richardson", ""])
     gci = result.get("gci") if isinstance(result.get("gci"), Mapping) else {}
     gci_summary = gci.get("summary") if isinstance(gci.get("summary"), Mapping) else {}
-    lines.append(f"- decision_mode: `{result.get('decision_mode', 'legacy')}`")
-    lines.append(f"- gci_grade: `{gci_summary.get('grade', 'unknown')}`")
-    lines.append(f"- gci_converged: `{gci_summary.get('gci_converged')}`")
-    lines.append(
-        f"- primary_metrics: {', '.join(gci_summary.get('primary_metrics') or []) or '无（无主指标，grade=unknown）'}"
+    is_complete = result.get("completion", "complete") == "complete"
+    gci_grade = (
+        result.get("gci_grade")
+        if "gci_grade" in result
+        else (gci_summary.get("grade", "unknown") if is_complete else "incomplete")
     )
-    if gci_summary.get("worst_primary_metric"):
-        lines.append(f"- worst_primary_metric: `{gci_summary['worst_primary_metric']}`")
-    if gci_summary.get("gci_fine_pct") is not None:
-        lines.append(f"- gci_fine_pct: {_format_number(gci_summary.get('gci_fine_pct'))}")
-    if gci_summary.get("observed_order_p") is not None:
-        lines.append(f"- observed_order_p: {_format_number(gci_summary.get('observed_order_p'))}")
-    by_metric = gci.get("by_metric") if isinstance(gci.get("by_metric"), Mapping) else {}
-    if by_metric:
-        lines.append("")
-        lines.append("| Metric | Role | Type | p | GCI fine % | R_A | Verdict | Reasons |")
-        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
-        for name, rec in by_metric.items():
-            if not isinstance(rec, Mapping):
-                continue
-            lines.append(
-                "| "
-                + " | ".join(
-                    (
-                        str(name),
-                        str(rec.get("role", "")),
-                        str(rec.get("convergence_type", "")),
-                        _format_number(rec.get("observed_order_p")),
-                        _format_number(rec.get("gci_fine_pct")),
-                        _format_number(rec.get("asymptotic_ratio")),
-                        str(rec.get("verdict", "")),
-                        ", ".join(str(x) for x in (rec.get("reasons") or [])),
+    gci_converged = result.get("gci_converged")
+    lines.append(f"- decision_mode: `{result.get('decision_mode', 'legacy')}`")
+    lines.append(f"- gci_grade: `{gci_grade}`")
+    lines.append(f"- gci_converged: `{gci_converged}`")
+    if not is_complete:
+        lines.append(
+            "- GCI：收敛研究未完成（completion=partial），不作 GCI 判定；"
+            "不展示局部档位的 GCI 数值/逐指标结论。"
+        )
+    else:
+        lines.append(
+            f"- primary_metrics: {', '.join(gci_summary.get('primary_metrics') or []) or '无（无主指标，grade=unknown）'}"
+        )
+        if gci_summary.get("worst_primary_metric"):
+            lines.append(f"- worst_primary_metric: `{gci_summary['worst_primary_metric']}`")
+        gated_fine = result.get("gci_fine_pct")
+        gated_order = result.get("observed_order_p")
+        if gated_fine is not None:
+            lines.append(f"- gci_fine_pct: {_format_number(gated_fine)}")
+        if gated_order is not None:
+            lines.append(f"- observed_order_p: {_format_number(gated_order)}")
+        by_metric = gci.get("by_metric") if isinstance(gci.get("by_metric"), Mapping) else {}
+        if by_metric:
+            lines.append("")
+            lines.append("| Metric | Role | Type | p | GCI fine % | R_A | Verdict | Reasons |")
+            lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+            for name, rec in by_metric.items():
+                if not isinstance(rec, Mapping):
+                    continue
+                lines.append(
+                    "| "
+                    + " | ".join(
+                        (
+                            str(name),
+                            str(rec.get("role", "")),
+                            str(rec.get("convergence_type", "")),
+                            _format_number(rec.get("observed_order_p")),
+                            _format_number(rec.get("gci_fine_pct")),
+                            _format_number(rec.get("asymptotic_ratio")),
+                            str(rec.get("verdict", "")),
+                            ", ".join(str(x) for x in (rec.get("reasons") or [])),
+                        )
                     )
+                    + " |"
                 )
-                + " |"
-            )
     lines.extend(["", "## Conclusion", ""])
     if result.get("completion") == "partial":
         lines.append(
@@ -1261,14 +1439,20 @@ def run_mesh_convergence(
         "decision_mode": decision_mode,
         "legacy_converged": legacy_converged,
         "gci": gci,
+        "gci_complete": complete,
         "gci_converged": gci_summary.get("gci_converged") if complete else None,
         "gci_grade": gci_summary.get("grade") if complete else "incomplete",
-        "observed_order_p": gci_summary.get("observed_order_p"),
-        "gci_fine_pct": gci_summary.get("gci_fine_pct"),
-        "gci_mid_pct": gci_summary.get("gci_mid_pct"),
-        "asymptotic_ratio": gci_summary.get("asymptotic_ratio"),
-        "monotonic": gci_summary.get("monotonic"),
-        "extrapolated_value": gci_summary.get("extrapolated_value"),
+        # Partial studies only contain local comparisons; top-level GCI summary
+        # fields stay None so consumers cannot mistake them for final values.
+        "observed_order_p": gci_summary.get("observed_order_p") if complete else None,
+        "gci_fine_pct": gci_summary.get("gci_fine_pct") if complete else None,
+        "gci_mid_pct": gci_summary.get("gci_mid_pct") if complete else None,
+        "asymptotic_ratio": gci_summary.get("asymptotic_ratio") if complete else None,
+        "monotonic": gci_summary.get("monotonic") if complete else None,
+        "extrapolated_value": gci_summary.get("extrapolated_value") if complete else None,
+        "case_sha256": case_sha256,
+        "model_sha256": model_sha256,
+        "inventory_sha256": inventory_sha256,
         "level_mesh_settings": {
             "base_element_size_mm": element_size_mm,
             "refinements_rule": "scheme_A: local refinement sizes scale by size_mm / base_element_size_mm",

@@ -494,14 +494,16 @@ def build_bolt_connection_from_case(
                 f"螺栓 {bolt.id!r} 的 connection={bolt.connection!r} 尚未接入统一流水线；"
                 "v1 仅支持 connection='beam' 简化等效梁连接"
             )
+        missing_beam = bolt.beam_missing_requirements()
+        if missing_beam:
+            raise UnsupportedBoltsScope(
+                f"螺栓 {bolt.id!r} 使用 connection='beam'（默认值）但缺少 "
+                + "、".join(missing_beam)
+            )
         if bolt.preload_N is not None:
             raise UnsupportedBoltsScope(
                 f"螺栓 {bolt.id!r} 给了 preload_N；v1 简化梁等效不模拟预紧，"
                 "请留空（预紧需另行真机验证）"
-            )
-        if bolt.reference_body is None or bolt.mobile_body is None:
-            raise UnsupportedBoltsScope(
-                f"螺栓 {bolt.id!r} 需要 reference_body 与 mobile_body 选择器"
             )
         ref_ids, ref_audit = resolve_body_selector(case, bolt.reference_body, inventory)
         mob_ids, mob_audit = resolve_body_selector(case, bolt.mobile_body, inventory)

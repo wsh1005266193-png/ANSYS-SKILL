@@ -75,18 +75,45 @@ class _FakeGrid:
 
 
 class _FakeRst:
-    def __init__(self, *, stress_scale: float = 1.0) -> None:
+    def __init__(
+        self,
+        *,
+        stress_scale: float = 1.0,
+        dofs: tuple[str, ...] = ("UX", "UY", "UZ"),
+        header_units: str = "mm, kg, N, s, mV, mA",
+        stress_error: Exception | None = None,
+        dof_error: Exception | None = None,
+        displacement_error: Exception | None = None,
+        temperature_error: Exception | None = None,
+        temperature_values: Any = None,
+        available_results: list[str] | None = None,
+    ) -> None:
         self.nsets = 1
-        self.available_results = ["NSL", "ENS"]
+        self.available_results = list(available_results or ["NSL", "ENS"])
         self.mesh = _FakeMesh()
         self.grid = _FakeGrid()
+        self._resultheader = {"units": header_units}
         self._stress_scale = stress_scale
+        self._dofs = list(dofs)
+        self._stress_error = stress_error
+        self._dof_error = dof_error
+        self._displacement_error = displacement_error
+        self._temperature_error = temperature_error
+        self._temperature_values = temperature_values
         self.nodal_stress_calls = 0
         self.nodal_displacement_calls = 0
+
+    def result_dof(self, rnum: int):
+        assert rnum == 0
+        if self._dof_error is not None:
+            raise self._dof_error
+        return list(self._dofs)
 
     def nodal_stress(self, rnum: int):
         assert rnum == 0
         self.nodal_stress_calls += 1
+        if self._stress_error is not None:
+            raise self._stress_error
         nnum = np.array([10, 20, 30, 40, 50, 60], dtype=np.int32)
         # row 0 (node 10): uniaxial 100 -> seqv=100
         # row 2 (node 30): uniaxial 50 -> 50; interior nodes 50/60 have 80 (not on surface)
@@ -102,6 +129,8 @@ class _FakeRst:
     def nodal_displacement(self, rnum: int):
         assert rnum == 0
         self.nodal_displacement_calls += 1
+        if self._displacement_error is not None:
+            raise self._displacement_error
         nnum = np.array([10, 20, 30, 40, 50, 60], dtype=np.int32)
         disp = np.zeros((6, 3), dtype=np.float64)
         disp[0] = [3.0, 4.0, 0.0]  # magnitude 5.0
@@ -111,6 +140,15 @@ class _FakeRst:
         disp[4] = [9.0, 0.0, 0.0]  # interior; should not show on surface
         disp[5] = [0.0, 9.0, 0.0]
         return nnum, disp
+
+    def nodal_temperature(self, rnum: int):
+        assert rnum == 0
+        if self._temperature_error is not None:
+            raise self._temperature_error
+        if self._temperature_values is not None:
+            return self._temperature_values
+        nnum = np.array([10, 20, 30, 40, 50, 60], dtype=np.int32)
+        return nnum, np.array([20.0, 21.0, 22.0, 23.0, 24.0, 25.0], dtype=np.float64)
 
 
 def _units() -> dict[str, str]:
@@ -260,3 +298,188 @@ def test_cli_export_viz_success_and_rejected(
     assert code == 2
     rejected = json.loads(capsys.readouterr().out)
     assert rejected["status"] == "rejected"
+
+
+def test_thermal_temp_only_nsl_is_not_exported_as_displacement() -> None:
+    rst = _FakeRst(dofs=("TEMP",))
+    payload, _summary = build_viz_payload(
+        rst,
+        set_index=0,
+        top_n=2,
+        units=_units(),
+        source={"run_dir": "x", "rst": "x.rst", "set_index": 0},
+    )
+    keys = [field["key"] for field in payload["fields"]]
+    assert "displacement_magnitude" not in keys
+    assert any("不含平动分量" in item for item in payload["warnings"])
+    # Must not even ask the thermal NSL array to masquerade as displacement.
+    assert rst.nodal_displacement_calls == 0
+
+
+# ---------------------------------------------------------------------------
+# P1-4: unit_system.txt cross-checked with RST header units
+# ---------------------------------------------------------------------------
+
+
+def test_unit_metadata_verifies_header_and_downgrades_conflicts(tmp_path: Path) -> None:
+    run_dir = _write_fake_run(tmp_path / "verified")
+    warnings: list[str] = []
+    units = viz_export._unit_metadata(
+        run_dir,
+        _FakeRst(header_units="mm, kg, N, s, mV, mA"),
+        warnings,
+    )
+    assert units["system"] == "StandardNMM"
+    assert units["stress"] == "MPa"
+    assert units["unit_check"] == "verified"
+    assert warnings == []
+
+    warnings_conflict: list[str] = []
+    conflict = viz_export._unit_metadata(
+        run_dir,
+        _FakeRst(header_units="m, kg, N, s, V, A"),
+        warnings_conflict,
+    )
+    assert conflict["system"] == "unknown"
+    assert conflict["stress"] == "unknown"
+    assert conflict["unit_check"] == "conflict"
+    assert any("单位不一致" in item for item in warnings_conflict)
+
+    warnings_unrecognised: list[str] = []
+    unknown_header = viz_export._unit_metadata(
+        run_dir,
+        _FakeRst(header_units="furlong per fortnight"),
+        warnings_unrecognised,
+    )
+    assert unknown_header["system"] == "unknown"
+    assert unknown_header["unit_check"] == "conflict_unrecognised"
+    assert any("无法识别" in item for item in warnings_unrecognised)
+
+
+def test_export_run_viz_unit_conflict_downgrades_and_reports_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = _write_fake_run(tmp_path)
+    monkeypatch.setattr(
+        viz_export,
+        "_open_result",
+        lambda p, read_mesh, parse_vtk: (
+            Path(p),
+            _FakeRst(header_units="m, kg, N, s, V, A"),
+        ),
+    )
+    summary = export_run_viz(run_dir, top_n=1)
+    assert summary["status"] == "succeeded"
+    assert summary["units"]["system"] == "unknown"
+    assert summary["units"]["stress"] == "unknown"
+    assert any("单位不一致" in item for item in summary["warnings"])
+    written = json.loads((run_dir / "viz_export.json").read_text(encoding="utf-8"))
+    assert written["units"]["stress"] == "unknown"
+    assert written["fields"][0]["unit"] == "unknown"
+    assert any("单位不一致" in item for item in written["warnings"])
+
+
+# ---------------------------------------------------------------------------
+# P1-5: main-field corruption fails; optional missing fields keep warnings
+# ---------------------------------------------------------------------------
+
+
+def _build_with_rst(rst: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    return build_viz_payload(
+        rst,
+        set_index=0,
+        top_n=1,
+        units=_units(),
+        source={"run_dir": "x", "rst": "x.rst", "set_index": 0},
+    )
+
+
+def test_main_field_format_error_fails_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from cae_auto.post.rst_reader import RstReadError
+
+    corrupt = _FakeRst(stress_error=viz_export.RstFormatError("corrupt ENS record"))
+    with pytest.raises(RstReadError, match="corrupt ENS record"):
+        _build_with_rst(corrupt)
+
+    dof_corrupt = _FakeRst(dof_error=viz_export.RstFormatError("corrupt NSL DOF"))
+    with pytest.raises(RstReadError, match="corrupt NSL DOF"):
+        _build_with_rst(dof_corrupt)
+
+    disp_corrupt = _FakeRst(
+        displacement_error=viz_export.RstFormatError("corrupt displacement record")
+    )
+    with pytest.raises(RstReadError, match="corrupt displacement record"):
+        _build_with_rst(disp_corrupt)
+
+    run_dir = _write_fake_run(tmp_path)
+    monkeypatch.setattr(
+        viz_export,
+        "_open_result",
+        lambda p, read_mesh, parse_vtk: (Path(p), corrupt),
+    )
+    with pytest.raises(RstReadError, match="corrupt ENS record"):
+        export_run_viz(run_dir)
+    assert not (run_dir / "viz_export.json").exists()
+
+
+def test_malformed_main_stress_shape_fails_instead_of_warning() -> None:
+    class _BadStressRst(_FakeRst):
+        def nodal_stress(self, rnum: int):
+            assert rnum == 0
+            return np.array([10, 20, 30, 40], dtype=np.int32), np.zeros((4, 3))
+
+    with pytest.raises(viz_export.RstFormatError, match="nodal_stress 分量形状异常"):
+        _build_with_rst(_BadStressRst())
+
+
+def test_cli_export_viz_structural_error_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_dir = _write_fake_run(tmp_path)
+    corrupt = _FakeRst(stress_error=viz_export.RstFormatError("corrupt ENS record"))
+    monkeypatch.setattr(
+        viz_export,
+        "_open_result",
+        lambda p, read_mesh, parse_vtk: (Path(p), corrupt),
+    )
+    code = cli.main(["export-viz", str(run_dir)])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert payload["status"] == "rejected"
+    assert "corrupt ENS record" in payload["error"]
+    assert not (run_dir / "viz_export.json").exists()
+
+
+def test_optional_temperature_field_keeps_warning_only_for_missing_field() -> None:
+    from cae_auto.post.rst_reader import RstFieldError
+
+    rst = _FakeRst(
+        temperature_error=RstFieldError("temperature not present"),
+        available_results=["NSL", "ENS", "TEMP"],
+    )
+    payload, _summary = _build_with_rst(rst)
+    assert payload["status"] == "succeeded"
+    assert [field["key"] for field in payload["fields"]] == [
+        "equivalent_stress",
+        "displacement_magnitude",
+    ]
+    assert any("temperature 可选字段不可用" in item for item in payload["warnings"])
+
+
+def test_malformed_or_corrupt_temperature_record_fails() -> None:
+    malformed = _FakeRst(
+        temperature_values=(
+            [10, 20, 30, 40],
+            [{"bad": "value"}, {"bad": "value"}, {"bad": "value"}, {"bad": "value"}],
+        ),
+        available_results=["NSL", "ENS", "TEMP"],
+    )
+    with pytest.raises(viz_export.RstFormatError):
+        _build_with_rst(malformed)
+
+    corrupt = _FakeRst(
+        temperature_error=viz_export.RstFormatError("corrupt temperature record"),
+        available_results=["NSL", "ENS", "TEMP"],
+    )
+    with pytest.raises(viz_export.RstFormatError, match="corrupt temperature record"):
+        _build_with_rst(corrupt)
