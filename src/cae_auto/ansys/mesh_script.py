@@ -20,21 +20,18 @@ import json
 import re
 from dataclasses import dataclass
 
+from cae_auto.meshing.backends.mechanical_script_shared import (
+    METHOD_ENUMS as _METHOD_ENUMS,
+    QUALITY_METRICS as _QUALITY_METRICS,
+    render_mesh_script_quality_helpers,
+)
+
 MESH_CONTROLS_MARKER = "CAE_MESH_CONTROLS_APPLIED"
 
 _ELEMENT_ORDER_ENUM = {
     "linear": "ElementOrder.Linear",
     "quadratic": "ElementOrder.Quadratic",
     "program_controlled": "ElementOrder.ProgramControlled",
-}
-_QUALITY_METRICS = ("ElementQuality", "Skewness", "AspectRatio", "JacobianRatio")
-_METHOD_ENUMS = {
-    "automatic": ("Automatic", None),
-    "sweep": ("Sweep", None),
-    "hex_dominant": ("HexDominant", None),
-    "multi_zone": ("MultiZone", None),
-    "tetra_patch_conforming": ("AllTriAllTet", "PatchConforming"),
-    "tetra_patch_independent": ("AllTriAllTet", "PatchIndependent"),
 }
 
 
@@ -91,45 +88,9 @@ def _quality_lines(options: MeshOptions | None = None) -> list[str]:
             for ref in opts.refinements
         ],
     }
-    lines: list[str] = [
-        "def _mesh_json_value(value):",
-        "    try:",
-        "        return float(value)",
-        "    except Exception:",
-        "        pass",
-        "    try:",
-        '        return unicode(value).replace(u"\\x00", u"").strip()',
-        "    except Exception:",
-        "        try:",
-        "            return str(value)",
-        "        except Exception:",
-        '            return "<unprintable>"',
-        "def _mesh_limit_number(value):",
-        "    try:",
-        "        return float(value)",
-        "    except Exception:",
-        "        pass",
-        "    try:",
-        '        _ln_text = unicode(value).replace(u"\\x00", u"").strip()',
-        "        if not _ln_text:",
-        "            return None",
-        "        return float(_ln_text.split()[0])",
-        "    except Exception:",
-        "        return None",
-        "def _mesh_text(value):",
-        "    try:",
-        '        return unicode(value).replace(u"\\x00", u"").strip()',
-        "    except Exception:",
-        "        try:",
-        "            return str(value)",
-        "        except Exception:",
-        '            return "<unprintable>"',
-        "def _mesh_safe_text(obj, name):",
-        "    try:",
-        "        return _mesh_text(getattr(obj, name))",
-        "    except Exception as exc:",
-        '        return "ERR " + repr(exc)',
-        "_MESH_EXPECTED = " + repr(expected),
+    lines: list[str] = render_mesh_script_quality_helpers()
+    lines.append("_MESH_EXPECTED = " + repr(expected))
+    lines += [
         '_MESH_EXPECTED["global_size_mm"] = _mesh_json_value(ELEMENT_SIZE_MM)',
         "try:",
         '    _mesh_extra = {"mesh_stats": {}, "quality": {}}',
@@ -195,101 +156,21 @@ def _quality_lines(options: MeshOptions | None = None) -> list[str]:
         '        _mesh_extra["mesh_controls"] = {"expected": _MESH_EXPECTED, "readback": _mesh_controls_rb}',
         "    except Exception as exc:",
         '        _mesh_extra["mesh_controls_error"] = repr(exc)',
+        "    _mesh_quality, _mesh_compute_warning = _mesh_read_quality_metrics(mesh, "
+        + repr(tuple(_QUALITY_METRICS))
+        + ", _mesh_json_value, True)",
+        "    if _mesh_compute_warning is not None:",
+        '        _mesh_extra["compute_quality_error"] = _mesh_compute_warning',
+        '    _mesh_extra["quality"] = _mesh_quality',
         "    try:",
-        "        mesh.ComputeMeshQualityMetrics()",
-        "    except Exception as exc:",
-        '        _mesh_extra["compute_quality_error"] = repr(exc)',
-        "    try:",
-        "        for _mesh_metric_name in (",
-    ]
-    for name in _QUALITY_METRICS:
-        lines.append('            "%s",' % name)
-    lines.extend(
-        [
-        "        ):",
-        '            _mesh_record = {"metric": _mesh_metric_name}',
-        "            try:",
-        "                mesh.MeshMetric = getattr(MeshMetricType, _mesh_metric_name)",
-        '                _mesh_record["metric"] = _mesh_json_value(mesh.MeshMetric)',
-        "                for _mesh_attr, _mesh_key in (",
-        '                    ("Minimum", "minimum"),',
-        '                    ("Maximum", "maximum"),',
-        '                    ("Average", "average"),',
-        '                    ("StandardDeviation", "standard_deviation"),',
-        "                ):",
-        "                    _mesh_record[_mesh_key] = _mesh_json_value(getattr(mesh, _mesh_attr))",
-        "            except Exception as exc:",
-        '                _mesh_record["error"] = repr(exc)',
-        '            _mesh_extra["quality"][_mesh_metric_name] = _mesh_record',
-        "    finally:",
-        "        try:",
-        '            mesh.MeshMetric = getattr(MeshMetricType, "None")',
-        "        except Exception:",
-        "            pass",
-        "    try:",
-        "        _mesh_native = {}",
-        "        for _mesh_native_name in (",
-        '            "ElementQuality",',
-        '            "Skewness",',
-        '            "AspectRatio",',
-        '            "JacobianRatio",',
-        "        ):",
-        "            _mesh_native_rec = {}",
-        "            try:",
-        "                _mesh_native_enum = getattr(MeshMetricType, _mesh_native_name)",
-        "                for _mesh_native_method, _mesh_native_key in (",
-        '                    ("GetVolumeMeshQualityCountFailed", "count_failed"),',
-        '                    ("GetVolumeMeshQualityPercentageFailed", "percentage_failed"),',
-        '                    ("GetVolumeMeshQualityWarningCountFailed", "warning_count"),',
-        '                    ("GetVolumeMeshQualityWarningPercentageFailed", "warning_percentage_failed"),',
-        '                    ("GetVolumeMeshQualityErrorLimit", "error_limit"),',
-        '                    ("GetVolumeMeshQualityWarningLimit", "warning_limit"),',
-        '                    ("GetVolumeMeshQualityErrorLimitIsDefault", "error_limit_is_default"),',
-        '                    ("GetVolumeMeshQualityWarningLimitIsDefault", "warning_limit_is_default"),',
-        "                ):",
-        "                    try:",
-        "                        _mesh_native_rec[_mesh_native_key] = _mesh_json_value(getattr(mesh, _mesh_native_method)(_mesh_native_enum))",
-        "                    except Exception as exc:",
-        '                        _mesh_native_rec[_mesh_native_key + "_error"] = repr(exc)',
-        "            except Exception as exc:",
-        '                _mesh_native_rec["error"] = repr(exc)',
-        "            _mesh_native[_mesh_native_name] = _mesh_native_rec",
-        '        _mesh_extra["ansys_quality_stats"] = _mesh_native',
+        '        _mesh_extra["ansys_quality_stats"] = _mesh_read_ansys_quality_stats(mesh, '
+        + repr(tuple(_QUALITY_METRICS))
+        + ", _mesh_json_value)",
         "    except Exception as exc:",
         '        _mesh_extra["ansys_quality_stats_error"] = repr(exc)',
         "    _mesh_custom_thresholds = " + repr([(str(k), float(v)) for k, v in opts.custom_warning_thresholds]),
         "    if _mesh_custom_thresholds:",
-        "        _mesh_custom = {}",
-        "        for _mesh_cm_name, _mesh_cm_limit in _mesh_custom_thresholds:",
-        '            _mesh_cm_rec = {"threshold": float(_mesh_cm_limit)}',
-        "            try:",
-        "                _mesh_cm_enum = getattr(MeshMetricType, _mesh_cm_name)",
-        "                _mesh_cm_old = mesh.GetVolumeMeshQualityWarningLimit(_mesh_cm_enum)",
-        "                try:",
-        "                    mesh.SetVolumeMeshQualityWarningLimit(_mesh_cm_enum, float(_mesh_cm_limit))",
-        "                    _mesh_cm_applied_raw = mesh.GetVolumeMeshQualityWarningLimit(_mesh_cm_enum)",
-        '                    _mesh_cm_rec["applied_limit"] = _mesh_json_value(_mesh_cm_applied_raw)',
-        "                    _mesh_cm_applied = _mesh_limit_number(_mesh_cm_applied_raw)",
-        "                    if _mesh_cm_applied is None or abs(_mesh_cm_applied - float(_mesh_cm_limit)) > max(1e-12, 1e-9 * max(1.0, abs(float(_mesh_cm_limit)))):",
-        '                        raise RuntimeError("mesh quality warning limit not applied: " + str(_mesh_cm_name) + " requested=" + repr(float(_mesh_cm_limit)) + " applied=" + repr(_mesh_cm_applied_raw))',
-        '                    _mesh_cm_rec["warning_count"] = _mesh_json_value(mesh.GetVolumeMeshQualityWarningCountFailed(_mesh_cm_enum))',
-        '                    _mesh_cm_rec["warning_percentage"] = _mesh_json_value(mesh.GetVolumeMeshQualityWarningPercentageFailed(_mesh_cm_enum))',
-        "                finally:",
-        "                    mesh.SetVolumeMeshQualityWarningLimit(_mesh_cm_enum, _mesh_cm_old)",
-        "                    try:",
-        "                        _mesh_cm_restored = mesh.GetVolumeMeshQualityWarningLimit(_mesh_cm_enum)",
-        "                        _mesh_cm_old_num = _mesh_limit_number(_mesh_cm_old)",
-        "                        _mesh_cm_restored_num = _mesh_limit_number(_mesh_cm_restored)",
-        "                        if _mesh_cm_old_num is None or _mesh_cm_restored_num is None:",
-        '                            _mesh_cm_rec["restore_error"] = "mesh quality warning limit restore unreadable: old=" + repr(_mesh_cm_old) + " restored=" + repr(_mesh_cm_restored)',
-        "                        elif abs(_mesh_cm_restored_num - _mesh_cm_old_num) > max(1e-12, 1e-9 * max(1.0, abs(_mesh_cm_old_num))):",
-        '                            _mesh_cm_rec["restore_error"] = "mesh quality warning limit restore mismatch: old=" + repr(_mesh_cm_old) + " restored=" + repr(_mesh_cm_restored)',
-        "                    except Exception as exc:",
-        '                        _mesh_cm_rec["restore_error"] = repr(exc)',
-        "            except Exception as exc:",
-        '                _mesh_cm_rec["error"] = repr(exc)',
-        "            _mesh_custom[_mesh_cm_name] = _mesh_cm_rec",
-        '        _mesh_extra["custom_exceedance"] = _mesh_custom',
+        '        _mesh_extra["custom_exceedance"] = _mesh_read_custom_exceedance(mesh, _mesh_custom_thresholds, _mesh_json_value, _mesh_limit_number)',
         "    try:",
         '        _mesh_extra_file = open(os.path.join(RD, "mesh_extra.json"), "wb")',
         "        try:",
@@ -300,8 +181,7 @@ def _quality_lines(options: MeshOptions | None = None) -> list[str]:
         "        pass",
         "except Exception:",
         "    pass",
-        ]
-    )
+    ]
     return lines
 
 

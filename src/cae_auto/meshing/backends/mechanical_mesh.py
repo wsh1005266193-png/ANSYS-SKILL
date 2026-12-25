@@ -20,6 +20,7 @@ from ..common.quality import QUALITY_METRICS
 
 from ..common.case_controls import parse_length_mm as _parse_length_mm
 from ..common.methods import METHOD_ENUMS, METHOD_NAMES
+from .mechanical_script_shared import SHARED_LIBRARY_PLACEHOLDER, render_ironpython_library
 
 ELEMENT_ORDERS = ("quadratic", "linear", "program_controlled")
 REFINEMENT_KINDS = ("body", "face")
@@ -199,77 +200,7 @@ METHODS = @METHODS@
 CUSTOM_WARNING_THRESHOLDS = @CUSTOM_WARNING_THRESHOLDS@
 
 
-def clean(v):
-    try:
-        return unicode(v).replace(u"\x00", u"").strip()
-    except Exception:
-        return str(v)
-
-
-def limit_number(value):
-    try:
-        return float(value)
-    except Exception:
-        pass
-    try:
-        text = clean(value)
-        if not text:
-            return None
-        return float(text.split()[0])
-    except Exception:
-        return None
-
-
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
-
-
-def safe_attr(obj, name):
-    try:
-        return clean(getattr(obj, name))
-    except Exception as exc:
-        return "ERR " + repr(exc)
-
-
-def method_enum_names(name):
-    table = {
-        "automatic": ("Automatic", None),
-        "sweep": ("Sweep", None),
-        "hex_dominant": ("HexDominant", None),
-        "multi_zone": ("MultiZone", None),
-        "tetra_patch_conforming": ("AllTriAllTet", "PatchConforming"),
-        "tetra_patch_independent": ("AllTriAllTet", "PatchIndependent"),
-    }
-    return table.get(name, (None, None))
-
-
-def read_methods(method_objects, method_specs):
-    records = []
-    for idx in range(len(method_objects)):
-        mobj = method_objects[idx]
-        rb = {
-            "name": safe_attr(mobj, "Name"),
-            "method": safe_attr(mobj, "Method"),
-            "algorithm": safe_attr(mobj, "Algorithm"),
-            "suppressed": safe_attr(mobj, "Suppressed"),
-            "active": safe_attr(mobj, "Active"),
-        }
-        try:
-            rb["location_ids"] = [int(mid) for mid in mobj.Location.Ids]
-        except Exception as exc:
-            rb["location_ids_error"] = repr(exc)
-        records.append({
-            "method": method_specs[idx]["method"],
-            "scope": method_specs[idx]["scope"],
-            "body_indices": method_specs[idx]["body_indices"],
-            "selected_entity_ids": method_specs[idx]["selected_entity_ids"],
-            "readback": rb,
-        })
-    return records
+@SHARED_IRONPYTHON_LIBRARY@
 
 
 def main(out):
@@ -303,92 +234,20 @@ def main(out):
         mesh.CurvatureNormalAngle = Quantity(float(CURVATURE_NORMAL_ANGLE_DEG), "deg")
     mesh.GrowthRate = float(GROWTH_RATE)
 
-    method_specs = []
-    if METHOD != "program_controlled":
-        method_specs.append({"method": METHOD, "scope": "all", "body_indices": [], "selected_entity_ids": [int(b.GetGeoBody().Id) for b in bodies]})
-    for _ms in METHODS:
-        _ids = []
-        for _mbi in _ms["body_indices"]:
-            _bi = int(_mbi)
-            if _bi < 0 or _bi >= len(bodies):
-                raise RuntimeError("method body index out of range: %d (body count=%d)" % (_bi, len(bodies)))
-            _ids.append(int(bodies[_bi].GetGeoBody().Id))
-        method_specs.append({"method": _ms["method"], "scope": "body", "body_indices": [int(x) for x in _ms["body_indices"]], "selected_entity_ids": _ids})
-    method_objects = []
-    for _mrec in method_specs:
-        mobj = mesh.AddAutomaticMethod()
-        method_objects.append(mobj)
-        _sel = ExtAPI.SelectionManager.CreateSelectionInfo(SelectionTypeEnum.GeometryEntities)
-        _sel.Ids = _mrec["selected_entity_ids"]
-        mobj.Location = _sel
-        _enum_member, _algo_member = method_enum_names(_mrec["method"])
-        if _enum_member is None:
-            raise RuntimeError("unsupported mesh method: " + str(_mrec["method"]))
-        mobj.Method = getattr(MethodType, _enum_member)
-        if _algo_member is not None:
-            mobj.Algorithm = getattr(MeshMethodAlgorithm, _algo_member)
+    method_specs = build_method_specs(bodies, METHOD, METHODS)
+    method_objects = create_method_controls(mesh, method_specs)
     out["methods_before_mesh"] = read_methods(method_objects, method_specs)
 
-    controls = []
-    control_objects = []
-    for idx in range(len(REFINEMENTS)):
-        spec = REFINEMENTS[idx]
-        sizing = mesh.AddSizing()
-        control_objects.append(sizing)
-        selected_body_names = []
-        if spec["kind"] == "body":
-            ids = []
-            for body_index in spec["body_indices"]:
-                bi = int(body_index)
-                if bi < 0 or bi >= len(bodies):
-                    raise RuntimeError("body index out of range: %d (body count=%d)" % (bi, len(bodies)))
-                ids.append(int(bodies[bi].GetGeoBody().Id))
-                selected_body_names.append(clean(getattr(bodies[bi], "Name", "")))
-        elif spec["kind"] == "face":
-            ids = [int(x) for x in spec["face_ids"]]
-        else:
-            raise RuntimeError("unsupported refinement kind: " + str(spec["kind"]))
-        selection = ExtAPI.SelectionManager.CreateSelectionInfo(SelectionTypeEnum.GeometryEntities)
-        selection.Ids = ids
-        sizing.Location = selection
-        sizing.ElementSize = Quantity(float(spec["size_mm"]), "mm")
-        if spec["behavior"] == "hard":
-            sizing.Behavior = SizingBehavior.Hard
-        else:
-            sizing.Behavior = SizingBehavior.Soft
-        readback = {
-            "name": clean(getattr(sizing, "Name", "")),
-            "type": clean(getattr(sizing, "Type", "")),
-            "element_size": clean(getattr(sizing, "ElementSize", "")),
-            "behavior": clean(getattr(sizing, "Behavior", "")),
-            "suppressed": clean(getattr(sizing, "Suppressed", "")),
-        }
-        try:
-            readback["location_ids"] = [int(i) for i in sizing.Location.Ids]
-        except Exception as exc:
-            readback["location_ids_error"] = repr(exc)
-        controls.append({
-            "kind": spec["kind"],
-            "intended_size_mm": float(spec["size_mm"]),
-            "intended_behavior": spec["behavior"],
-            "selected_entity_ids": ids,
-            "body_names": selected_body_names,
-            "readback_before_mesh": readback,
-            "readback": readback,
-        })
+    control_objects, selected_ids, selected_body_names = create_sizing_controls(mesh, bodies, REFINEMENTS)
+    before_readbacks = []
+    for _control_object in control_objects:
+        before_readbacks.append(read_sizing_readback(_control_object))
+    controls = build_control_records(
+        REFINEMENTS, selected_ids, selected_body_names, control_objects, before_readbacks
+    )
 
     mesh.ElementSize = Quantity(float(GLOBAL_SIZE_MM), "mm")
-    out["applied_global_before_mesh"] = {
-        "element_size": clean(mesh.ElementSize),
-        "element_order": clean(mesh.ElementOrder),
-        "use_adaptive_sizing": safe_attr(mesh, "UseAdaptiveSizing"),
-        "capture_curvature": clean(mesh.CaptureCurvature),
-        "curvature_normal_angle": clean(mesh.CurvatureNormalAngle) if CAPTURE_CURVATURE else None,
-        "growth_rate": clean(mesh.GrowthRate),
-        "smoothing": safe_attr(mesh, "Smoothing"),
-        "mesh_optimization": safe_attr(mesh, "MeshOptimization"),
-        "target_quality": safe_attr(mesh, "TargetQuality"),
-    }
+    out["applied_global_before_mesh"] = read_global_readback(mesh, CAPTURE_CURVATURE, True)
 
     t0 = time.time()
     mesh.GenerateMesh()
@@ -397,32 +256,10 @@ def main(out):
     # Re-read every control AFTER mesh generation: the authoritative evidence
     # is what the mesh actually used, not what was set before GenerateMesh.
     # (Probe api03 showed toggling CaptureCurvature can clear ElementSize.)
-    out["applied_global"] = {
-        "element_size": clean(mesh.ElementSize),
-        "element_order": clean(mesh.ElementOrder),
-        "use_adaptive_sizing": safe_attr(mesh, "UseAdaptiveSizing"),
-        "capture_curvature": clean(mesh.CaptureCurvature),
-        "curvature_normal_angle": clean(mesh.CurvatureNormalAngle) if CAPTURE_CURVATURE else None,
-        "growth_rate": clean(mesh.GrowthRate),
-        "smoothing": safe_attr(mesh, "Smoothing"),
-        "mesh_optimization": safe_attr(mesh, "MeshOptimization"),
-        "target_quality": safe_attr(mesh, "TargetQuality"),
-    }
+    out["applied_global"] = read_global_readback(mesh, CAPTURE_CURVATURE, True)
     out["methods"] = read_methods(method_objects, method_specs)
     for idx in range(len(control_objects)):
-        sizing = control_objects[idx]
-        readback = {
-            "name": clean(getattr(sizing, "Name", "")),
-            "type": clean(getattr(sizing, "Type", "")),
-            "element_size": clean(getattr(sizing, "ElementSize", "")),
-            "behavior": clean(getattr(sizing, "Behavior", "")),
-            "suppressed": clean(getattr(sizing, "Suppressed", "")),
-        }
-        try:
-            readback["location_ids"] = [int(i) for i in sizing.Location.Ids]
-        except Exception as exc:
-            readback["location_ids_error"] = repr(exc)
-        controls[idx]["readback"] = readback
+        controls[idx]["readback"] = read_sizing_readback(control_objects[idx])
     out["controls"] = controls
 
     out["mesh"] = {
@@ -434,95 +271,22 @@ def main(out):
         "shell_elements": safe_attr(mesh, "ShellElements"),
         "body_count": len(bodies),
     }
-    try:
-        metrics = {}
-        compute_warning = None
-        try:
-            mesh.ComputeMeshQualityMetrics()
-        except Exception as exc:
-            compute_warning = repr(exc)
-        for name in METRICS:
-            rec = {}
-            try:
-                enum_val = getattr(MeshMetricType, name)
-                mesh.MeshMetric = enum_val
-                rec["metric"] = clean(mesh.MeshMetric)
-                for attr, key in (("Minimum", "minimum"), ("Maximum", "maximum"),
-                                  ("Average", "average"), ("StandardDeviation", "standard_deviation")):
-                    rec[key] = clean(getattr(mesh, attr))
-            except Exception as exc:
-                rec["error"] = repr(exc)
-            metrics[name] = rec
-        out["metrics"] = metrics
-        if compute_warning is not None:
-            out["compute_metrics_warning"] = compute_warning
-    finally:
-        try:
-            mesh.MeshMetric = getattr(MeshMetricType, "None")
-        except Exception:
-            pass
+    metrics, compute_warning = read_quality_metrics(mesh, METRICS, clean)
+    out["metrics"] = metrics
+    if compute_warning is not None:
+        out["compute_metrics_warning"] = compute_warning
 
     # ANSYS-native mesh quality counts / limits (informational: how many
     # elements exceed ANSYS warning/error limits for each metric).
     try:
-        ansys_stats = {}
-        for name in METRICS:
-            rec = {}
-            try:
-                enum_val = getattr(MeshMetricType, name)
-                for method, key in (
-                    ("GetVolumeMeshQualityCountFailed", "count_failed"),
-                    ("GetVolumeMeshQualityPercentageFailed", "percentage_failed"),
-                    ("GetVolumeMeshQualityWarningCountFailed", "warning_count"),
-                    ("GetVolumeMeshQualityWarningPercentageFailed", "warning_percentage_failed"),
-                    ("GetVolumeMeshQualityErrorLimit", "error_limit"),
-                    ("GetVolumeMeshQualityWarningLimit", "warning_limit"),
-                    ("GetVolumeMeshQualityErrorLimitIsDefault", "error_limit_is_default"),
-                    ("GetVolumeMeshQualityWarningLimitIsDefault", "warning_limit_is_default"),
-                ):
-                    try:
-                        rec[key] = clean(getattr(mesh, method)(enum_val))
-                    except Exception as exc:
-                        rec[key + "_error"] = repr(exc)
-            except Exception as exc:
-                rec["error"] = repr(exc)
-            ansys_stats[name] = rec
-        out["ansys_quality_stats"] = ansys_stats
+        out["ansys_quality_stats"] = read_ansys_quality_stats(mesh, METRICS, clean)
     except Exception as exc:
         out["ansys_quality_stats_error"] = repr(exc)
 
     if CUSTOM_WARNING_THRESHOLDS:
-        custom_exceedance = {}
-        for custom_metric_name, custom_limit in CUSTOM_WARNING_THRESHOLDS:
-            crec = {"threshold": float(custom_limit)}
-            try:
-                c_enum = getattr(MeshMetricType, custom_metric_name)
-                c_old = mesh.GetVolumeMeshQualityWarningLimit(c_enum)
-                try:
-                    mesh.SetVolumeMeshQualityWarningLimit(c_enum, float(custom_limit))
-                    c_applied_raw = mesh.GetVolumeMeshQualityWarningLimit(c_enum)
-                    crec["applied_limit"] = clean(c_applied_raw)
-                    c_applied = limit_number(c_applied_raw)
-                    if c_applied is None or abs(c_applied - float(custom_limit)) > max(1e-12, 1e-9 * max(1.0, abs(float(custom_limit)))):
-                        raise RuntimeError("mesh quality warning limit not applied: " + str(custom_metric_name) + " requested=" + repr(float(custom_limit)) + " applied=" + repr(c_applied_raw))
-                    crec["warning_count"] = clean(mesh.GetVolumeMeshQualityWarningCountFailed(c_enum))
-                    crec["warning_percentage"] = clean(mesh.GetVolumeMeshQualityWarningPercentageFailed(c_enum))
-                finally:
-                    mesh.SetVolumeMeshQualityWarningLimit(c_enum, c_old)
-                    try:
-                        c_restored = mesh.GetVolumeMeshQualityWarningLimit(c_enum)
-                        c_old_num = limit_number(c_old)
-                        c_restored_num = limit_number(c_restored)
-                        if c_old_num is None or c_restored_num is None:
-                            crec["restore_error"] = "mesh quality warning limit restore unreadable: old=" + repr(c_old) + " restored=" + repr(c_restored)
-                        elif abs(c_restored_num - c_old_num) > max(1e-12, 1e-9 * max(1.0, abs(c_old_num))):
-                            crec["restore_error"] = "mesh quality warning limit restore mismatch: old=" + repr(c_old) + " restored=" + repr(c_restored)
-                    except Exception as exc:
-                        crec["restore_error"] = repr(exc)
-            except Exception as exc:
-                crec["error"] = repr(exc)
-            custom_exceedance[custom_metric_name] = crec
-        out["custom_exceedance"] = custom_exceedance
+        out["custom_exceedance"] = read_custom_exceedance(
+            mesh, CUSTOM_WARNING_THRESHOLDS, clean, limit_number
+        )
 
     # Best-effort mesh preview image (verified to work in v252 batch mode).
     preview_path = os.path.join(RD, "mesh_preview.png")
@@ -635,105 +399,7 @@ TEMPLATE_NAME = @TEMPLATE_NAME@
 PLANS = @PLANS@
 
 
-def clean(v):
-    try:
-        return unicode(v).replace(u"\x00", u"").strip()
-    except Exception:
-        return str(v)
-
-
-def limit_number(value):
-    try:
-        return float(value)
-    except Exception:
-        pass
-    try:
-        text = clean(value)
-        if not text:
-            return None
-        return float(text.split()[0])
-    except Exception:
-        return None
-
-
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
-
-
-def safe_attr(obj, name):
-    try:
-        return clean(getattr(obj, name))
-    except Exception as exc:
-        return "ERR " + repr(exc)
-
-
-def method_enum_names(name):
-    table = {
-        "automatic": ("Automatic", None),
-        "sweep": ("Sweep", None),
-        "hex_dominant": ("HexDominant", None),
-        "multi_zone": ("MultiZone", None),
-        "tetra_patch_conforming": ("AllTriAllTet", "PatchConforming"),
-        "tetra_patch_independent": ("AllTriAllTet", "PatchIndependent"),
-    }
-    return table.get(name, (None, None))
-
-
-def read_methods(method_objects, method_specs):
-    records = []
-    for idx in range(len(method_objects)):
-        mobj = method_objects[idx]
-        rb = {
-            "name": safe_attr(mobj, "Name"),
-            "method": safe_attr(mobj, "Method"),
-            "algorithm": safe_attr(mobj, "Algorithm"),
-            "suppressed": safe_attr(mobj, "Suppressed"),
-            "active": safe_attr(mobj, "Active"),
-        }
-        try:
-            rb["location_ids"] = [int(mid) for mid in mobj.Location.Ids]
-        except Exception as exc:
-            rb["location_ids_error"] = repr(exc)
-        records.append({
-            "method": method_specs[idx]["method"],
-            "scope": method_specs[idx]["scope"],
-            "body_indices": method_specs[idx]["body_indices"],
-            "selected_entity_ids": method_specs[idx]["selected_entity_ids"],
-            "readback": rb,
-        })
-    return records
-
-
-def read_controls(controls, specs, control_objects, selected_body_names=None):
-    if len(controls) != len(specs) or len(controls) != len(control_objects):
-        raise RuntimeError("read_controls length mismatch: selected=%d specs=%d objects=%d" % (len(controls), len(specs), len(control_objects)))
-    records = []
-    for ci in range(len(control_objects)):
-        sizing = control_objects[ci]
-        rb = {
-            "name": clean(getattr(sizing, "Name", "")),
-            "type": clean(getattr(sizing, "Type", "")),
-            "element_size": clean(getattr(sizing, "ElementSize", "")),
-            "behavior": clean(getattr(sizing, "Behavior", "")),
-            "suppressed": clean(getattr(sizing, "Suppressed", "")),
-        }
-        try:
-            rb["location_ids"] = [int(i) for i in sizing.Location.Ids]
-        except Exception as exc:
-            rb["location_ids_error"] = repr(exc)
-        records.append({
-            "kind": specs[ci]["kind"],
-            "intended_size_mm": float(specs[ci]["size_mm"]),
-            "intended_behavior": specs[ci]["behavior"],
-            "selected_entity_ids": controls[ci],
-            "body_names": selected_body_names[ci] if selected_body_names is not None else [],
-            "readback": rb,
-        })
-    return records
+@SHARED_IRONPYTHON_LIBRARY@
 
 
 out = {
@@ -801,88 +467,28 @@ try:
         if _target_quality is not None:
             mesh.TargetQuality = float(_target_quality)
 
-        method_specs = []
-        _method_name = spec.get("method", "program_controlled")
-        if _method_name != "program_controlled":
-            method_specs.append({"method": _method_name, "scope": "all", "body_indices": [], "selected_entity_ids": [int(b.GetGeoBody().Id) for b in bodies]})
-        for _ms in spec.get("methods", []):
-            _ids = []
-            for _mbi in _ms["body_indices"]:
-                _bi = int(_mbi)
-                if _bi < 0 or _bi >= len(bodies):
-                    raise RuntimeError("method body index out of range: %d (body count=%d)" % (_bi, len(bodies)))
-                _ids.append(int(bodies[_bi].GetGeoBody().Id))
-            method_specs.append({"method": _ms["method"], "scope": "body", "body_indices": [int(x) for x in _ms["body_indices"]], "selected_entity_ids": _ids})
-        for _mrec in method_specs:
-            mobj = mesh.AddAutomaticMethod()
-            method_objects.append(mobj)
-            _msel = ExtAPI.SelectionManager.CreateSelectionInfo(SelectionTypeEnum.GeometryEntities)
-            _msel.Ids = _mrec["selected_entity_ids"]
-            mobj.Location = _msel
-            _enum_member, _algo_member = method_enum_names(_mrec["method"])
-            if _enum_member is None:
-                raise RuntimeError("unsupported mesh method: " + str(_mrec["method"]))
-            mobj.Method = getattr(MethodType, _enum_member)
-            if _algo_member is not None:
-                mobj.Algorithm = getattr(MeshMethodAlgorithm, _algo_member)
+        method_specs = build_method_specs(
+            bodies, spec.get("method", "program_controlled"), spec.get("methods", [])
+        )
+        method_objects = create_method_controls(mesh, method_specs)
         rec["methods_before_mesh"] = read_methods(method_objects, method_specs)
 
-        selected_ids = []
-        selected_body_names = []
-        for ri in range(len(spec["refinements"])):
-            r = spec["refinements"][ri]
-            sizing = mesh.AddSizing()
-            selected_for_control = []
-            if r["kind"] == "body":
-                ids = []
-                for body_index in r["body_indices"]:
-                    bi = int(body_index)
-                    if bi < 0 or bi >= len(bodies):
-                        raise RuntimeError("body index out of range: %d (body count=%d)" % (bi, len(bodies)))
-                    ids.append(int(bodies[bi].GetGeoBody().Id))
-                    selected_for_control.append(clean(getattr(bodies[bi], "Name", "")))
-            elif r["kind"] == "face":
-                ids = [int(x) for x in r["face_ids"]]
-            else:
-                raise RuntimeError("unsupported refinement kind: " + str(r["kind"]))
-            selection = ExtAPI.SelectionManager.CreateSelectionInfo(SelectionTypeEnum.GeometryEntities)
-            selection.Ids = ids
-            sizing.Location = selection
-            sizing.ElementSize = Quantity(float(r["size_mm"]), "mm")
-            if r["behavior"] == "hard":
-                sizing.Behavior = SizingBehavior.Hard
-            else:
-                sizing.Behavior = SizingBehavior.Soft
-            control_objects.append(sizing)
-            selected_ids.append(ids)
-            selected_body_names.append(selected_for_control)
+        control_objects, selected_ids, selected_body_names = create_sizing_controls(
+            mesh, bodies, spec["refinements"]
+        )
 
         mesh.ElementSize = Quantity(float(spec["global_size_mm"]), "mm")
-        rec["applied_global_before_mesh"] = {
-            "element_size": clean(mesh.ElementSize),
-            "element_order": clean(mesh.ElementOrder),
-            "use_adaptive_sizing": safe_attr(mesh, "UseAdaptiveSizing"),
-            "capture_curvature": clean(mesh.CaptureCurvature),
-            "curvature_normal_angle": clean(mesh.CurvatureNormalAngle) if spec["capture_curvature"] else None,
-            "growth_rate": clean(mesh.GrowthRate),
-            "mesh_optimization": safe_attr(mesh, "MeshOptimization"),
-            "target_quality": safe_attr(mesh, "TargetQuality"),
-        }
+        rec["applied_global_before_mesh"] = read_global_readback(
+            mesh, spec["capture_curvature"], False
+        )
 
         t0 = time.time()
         mesh.GenerateMesh()
         rec["generate_seconds"] = round(time.time() - t0, 3)
 
-        rec["applied_global"] = {
-            "element_size": clean(mesh.ElementSize),
-            "element_order": clean(mesh.ElementOrder),
-            "use_adaptive_sizing": safe_attr(mesh, "UseAdaptiveSizing"),
-            "capture_curvature": clean(mesh.CaptureCurvature),
-            "curvature_normal_angle": clean(mesh.CurvatureNormalAngle) if spec["capture_curvature"] else None,
-            "growth_rate": clean(mesh.GrowthRate),
-            "mesh_optimization": safe_attr(mesh, "MeshOptimization"),
-            "target_quality": safe_attr(mesh, "TargetQuality"),
-        }
+        rec["applied_global"] = read_global_readback(
+            mesh, spec["capture_curvature"], False
+        )
         rec["methods"] = read_methods(method_objects, method_specs)
         rec["controls"] = read_controls(selected_ids, spec["refinements"], control_objects, selected_body_names)
         rec["mesh"] = {
@@ -895,89 +501,16 @@ try:
             "body_count": len(bodies),
         }
 
-        metrics = {}
-        try:
-            compute_warning = None
-            try:
-                mesh.ComputeMeshQualityMetrics()
-            except Exception as exc:
-                compute_warning = repr(exc)
-            for name in spec["metrics"]:
-                mrec = {}
-                try:
-                    enum_val = getattr(MeshMetricType, name)
-                    mesh.MeshMetric = enum_val
-                    mrec["metric"] = clean(mesh.MeshMetric)
-                    for attr, key in (("Minimum", "minimum"), ("Maximum", "maximum"),
-                                      ("Average", "average"), ("StandardDeviation", "standard_deviation")):
-                        mrec[key] = clean(getattr(mesh, attr))
-                except Exception as exc:
-                    mrec["error"] = repr(exc)
-                metrics[name] = mrec
-            if compute_warning is not None:
-                rec["compute_metrics_warning"] = compute_warning
-        finally:
-            try:
-                mesh.MeshMetric = getattr(MeshMetricType, "None")
-            except Exception:
-                pass
+        metrics, compute_warning = read_quality_metrics(mesh, spec["metrics"], clean)
+        if compute_warning is not None:
+            rec["compute_metrics_warning"] = compute_warning
         rec["metrics"] = metrics
 
-        ansys_stats = {}
-        for name in spec["metrics"]:
-            astat = {}
-            try:
-                enum_val = getattr(MeshMetricType, name)
-                for method, key in (
-                    ("GetVolumeMeshQualityCountFailed", "count_failed"),
-                    ("GetVolumeMeshQualityPercentageFailed", "percentage_failed"),
-                    ("GetVolumeMeshQualityWarningCountFailed", "warning_count"),
-                    ("GetVolumeMeshQualityWarningPercentageFailed", "warning_percentage_failed"),
-                    ("GetVolumeMeshQualityErrorLimit", "error_limit"),
-                    ("GetVolumeMeshQualityWarningLimit", "warning_limit"),
-                    ("GetVolumeMeshQualityErrorLimitIsDefault", "error_limit_is_default"),
-                    ("GetVolumeMeshQualityWarningLimitIsDefault", "warning_limit_is_default"),
-                ):
-                    try:
-                        astat[key] = clean(getattr(mesh, method)(enum_val))
-                    except Exception as exc:
-                        astat[key + "_error"] = repr(exc)
-            except Exception as exc:
-                astat["error"] = repr(exc)
-            ansys_stats[name] = astat
-        rec["ansys_quality_stats"] = ansys_stats
+        rec["ansys_quality_stats"] = read_ansys_quality_stats(mesh, spec["metrics"], clean)
         if spec.get("custom_warning_thresholds"):
-            custom_exceedance = {}
-            for custom_metric_name, custom_limit in spec["custom_warning_thresholds"]:
-                crec = {"threshold": float(custom_limit)}
-                try:
-                    c_enum = getattr(MeshMetricType, custom_metric_name)
-                    c_old = mesh.GetVolumeMeshQualityWarningLimit(c_enum)
-                    try:
-                        mesh.SetVolumeMeshQualityWarningLimit(c_enum, float(custom_limit))
-                        c_applied_raw = mesh.GetVolumeMeshQualityWarningLimit(c_enum)
-                        crec["applied_limit"] = clean(c_applied_raw)
-                        c_applied = limit_number(c_applied_raw)
-                        if c_applied is None or abs(c_applied - float(custom_limit)) > max(1e-12, 1e-9 * max(1.0, abs(float(custom_limit)))):
-                            raise RuntimeError("mesh quality warning limit not applied: " + str(custom_metric_name) + " requested=" + repr(float(custom_limit)) + " applied=" + repr(c_applied_raw))
-                        crec["warning_count"] = clean(mesh.GetVolumeMeshQualityWarningCountFailed(c_enum))
-                        crec["warning_percentage"] = clean(mesh.GetVolumeMeshQualityWarningPercentageFailed(c_enum))
-                    finally:
-                        mesh.SetVolumeMeshQualityWarningLimit(c_enum, c_old)
-                        try:
-                            c_restored = mesh.GetVolumeMeshQualityWarningLimit(c_enum)
-                            c_old_num = limit_number(c_old)
-                            c_restored_num = limit_number(c_restored)
-                            if c_old_num is None or c_restored_num is None:
-                                crec["restore_error"] = "mesh quality warning limit restore unreadable: old=" + repr(c_old) + " restored=" + repr(c_restored)
-                            elif abs(c_restored_num - c_old_num) > max(1e-12, 1e-9 * max(1.0, abs(c_old_num))):
-                                crec["restore_error"] = "mesh quality warning limit restore mismatch: old=" + repr(c_old) + " restored=" + repr(c_restored)
-                        except Exception as exc:
-                            crec["restore_error"] = repr(exc)
-                except Exception as exc:
-                    crec["error"] = repr(exc)
-                custom_exceedance[custom_metric_name] = crec
-            rec["custom_exceedance"] = custom_exceedance
+            rec["custom_exceedance"] = read_custom_exceedance(
+                mesh, spec["custom_warning_thresholds"], clean, limit_number
+            )
 
         preview_path = os.path.join(RD, "mesh_preview_%s.png" % level)
         try:
@@ -1076,6 +609,7 @@ def render_mechanical_mesh_setup(plan: MechanicalMeshPlan) -> str:
         "@CUSTOM_WARNING_THRESHOLDS@": repr(
             [[str(k), float(v)] for k, v in plan.custom_warning_thresholds]
         ),
+        SHARED_LIBRARY_PLACEHOLDER: render_ironpython_library(),
     }
     script = _SETUP_TEMPLATE
     for token, value in replacements.items():
@@ -1137,6 +671,7 @@ def render_mechanical_mesh_study_setup(plans: Sequence[tuple[str, MechanicalMesh
         "@TEMPLATE_NAME@": json.dumps(next(iter(templates))),
         "@PLANS@": repr(payloads),
         "@USE_ADAPTIVE_SIZING@": "True" if any(p.get("use_adaptive_sizing") for p in payloads) else "False",
+        SHARED_LIBRARY_PLACEHOLDER: render_ironpython_library(),
     }
     script = _STUDY_TEMPLATE
     for token, value in replacements.items():

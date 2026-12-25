@@ -164,8 +164,11 @@ def test_ast_import_resolver_sees_known_internal_dependencies() -> None:
     assert "cae_auto.meshing.common.run_support" in contract_targets
     planner_targets = _resolved_imports(THERMAL_SOLID_DIR / "planner.py")
     assert "cae_auto.meshing.thermal.contract" in planner_targets
-    assert "cae_auto.meshing.common.geometry" in planner_targets
+    assert "cae_auto.meshing.common.planner_core" in planner_targets
     assert "cae_auto.meshing.backends.mechanical_mesh" in planner_targets
+    planner_core_targets = _resolved_imports(COMMON_DIR / "planner_core.py")
+    assert "cae_auto.meshing.common.geometry" in planner_core_targets
+    assert "cae_auto.meshing.common.sizing_v2" in planner_core_targets
     sizing_targets = _resolved_imports(COMMON_DIR / "sizing.py")
     assert "cae_auto.meshing.common.geometry" in sizing_targets
 
