@@ -2,6 +2,19 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [1.3.5] - 2026-12-25
+
+### Fixed — 评审 P2 稳定性/并发/完整性整改
+
+- **暂存命名冲突**：`stage_run_inputs` 保留 `case_snapshot.yaml`/`inventory_snapshot.json` 名称，几何文件同名时改用 `model.<ext>`；extra_files 拒绝路径片段和重名，避免覆盖快照。
+- **求解器锁原子发布**：`SolverLease.acquire` 先写完整临时文件再硬链接到锁路径（不支持硬链接时回退 O_EXCL），消除崩溃留下的空/半写锁文件阻塞 600 秒；POSIX 进程组终止与 Windows `taskkill` 超时保护补齐到 Workbench 批处理。
+- **材质库同步回滚**：`material-library add` 在 Engineering Data 同步失败时原子回滚 `material_library.yaml` 并清缓存，避免“库已改但同步失败”留下半成功状态。
+- **Windows/跨平台进程树**：Workbench 批处理使用统一 `_terminate_process_tree`（POSIX `killpg` + `start_new_session`，Windows `taskkill /T /F` 带超时），异常清理路径不会漏杀进程树。
+
+### 离线验证（2026-12-25）
+
+- `AWP_ROOT252="G:\Program Files\ANSYS Inc\v252" .venv/Scripts/python.exe -m pytest tests/unit -q` → **3790 passed, 1 skipped, 2 warnings**（skip 为 Windows 目录符号链接权限，warning 为 ansys-mapdl-reader PyVista deprecation）。
+
 ## [1.3.4] - 2026-12-25
 
 ### Fixed — 评审 P0/P1 整改（内核正确性 / 证据链 / 安全）

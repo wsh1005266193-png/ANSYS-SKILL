@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 from dataclasses import asdict, dataclass
@@ -36,6 +37,26 @@ class WorkbenchBatchResult:
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, indent=2)
+
+
+def _terminate_process_tree(proc: subprocess.Popen) -> None:
+    """Best-effort cross-platform termination of a Workbench child process tree."""
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    else:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
 
 
 def _iron_string(value: str | Path) -> str:
@@ -354,12 +375,17 @@ def run_workbench_mechanical_batch(
                 f"等待求解租约后已耗尽总超时预算 {timeout_s}s，未启动 Workbench: {run_dir}"
             )
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+            popen_kwargs: dict[str, object] = {
+                "cwd": str(run_dir),
+                "stdout": stdout,
+                "stderr": stderr,
+                "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            }
+            if os.name != "nt":
+                popen_kwargs["start_new_session"] = True
             proc = subprocess.Popen(
                 [str(exe), "-B", "-R", str(journal_path)],
-                cwd=str(run_dir),
-                stdout=stdout,
-                stderr=stderr,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                **popen_kwargs,
             )
             returncode = None
             cleaned = False
@@ -368,12 +394,7 @@ def run_workbench_mechanical_batch(
                     returncode = proc.wait(timeout=remaining)
                 except subprocess.TimeoutExpired:
                     timed_out = True
-                    subprocess.run(
-                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        check=False,
-                    )
+                    _terminate_process_tree(proc)
                     try:
                         returncode = proc.wait(timeout=30)
                     except subprocess.TimeoutExpired:
@@ -383,23 +404,16 @@ def run_workbench_mechanical_batch(
                         except subprocess.TimeoutExpired as exc:
                             cleaned = True
                             raise RuntimeError(
-                                f"Workbench 进程 {proc.pid} 在 taskkill/kill 后仍未退出"
+                                f"Workbench 进程 {proc.pid} 在终止进程树/kill 后仍未退出"
                             ) from exc
                     cleaned = True
             finally:
                 if not cleaned and returncode is None:
+                    _terminate_process_tree(proc)
                     try:
-                        subprocess.run(
-                            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            check=False,
-                        )
-                    finally:
-                        try:
-                            proc.kill()
-                        except Exception:
-                            pass
+                        proc.kill()
+                    except Exception:
+                        pass
     log_path = run_dir / "journal_log.txt"
     journal_log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
     solver_exec_s = round(time.monotonic() - lease_acquired, 3)

@@ -363,8 +363,22 @@ def main(argv: list[str] | None = None) -> int:
                     aliases=aliases,
                     source=args.source,
                 )
+                library_before = ed.default_material_library().source_path.read_bytes()
                 library_path = ed.append_material_entry_to_library(entry)
-                path = ed.ensure_engineering_data_synced(force=True)
+                try:
+                    path = ed.ensure_engineering_data_synced(force=True)
+                except Exception as sync_exc:
+                    try:
+                        ed._atomic_replace_bytes(library_path, library_before)
+                        ed.reset_material_library_cache()
+                    except Exception as rollback_exc:
+                        raise MaterialLibraryError(
+                            "Engineering Data 同步失败，且材质库回滚失败: "
+                            f"sync={sync_exc}; rollback={rollback_exc}"
+                        ) from sync_exc
+                    raise MaterialLibraryError(
+                        f"Engineering Data 同步失败，已原子回滚材质库: {sync_exc}"
+                    ) from sync_exc
                 library = ed.default_material_library()
                 payload = {
                     "status": "succeeded",

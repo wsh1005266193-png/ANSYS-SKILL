@@ -216,6 +216,36 @@ def test_reconciliation_checks_fixed_faces_loads_bolts_and_material_mode() -> No
     ) is not None
 
 
+def test_stage_run_inputs_avoids_snapshot_filename_collisions(tmp_path: Path) -> None:
+    from cae_auto.staging import StagingError, stage_run_inputs
+
+    geometry = tmp_path / "case_snapshot.yaml"
+    geometry.write_text("fake geometry bytes", encoding="utf-8")
+    staged = stage_run_inputs(
+        tmp_path / "run1",
+        case_bytes=b"real case",
+        inventory_bytes=b"{}",
+        geometry_file=geometry,
+    )
+    assert staged.case_snapshot.read_text(encoding="utf-8") == "real case"
+    assert staged.geometry_snapshot is not None
+    assert staged.geometry_snapshot.name == "model.yaml"
+    assert staged.geometry_snapshot.read_text(encoding="utf-8") == "fake geometry bytes"
+
+    with pytest.raises(StagingError, match="文件名非法或冲突"):
+        stage_run_inputs(
+            tmp_path / "run2",
+            case_bytes=b"real case",
+            extra_files={"bad": ("case_snapshot.yaml", b"overwrite")},
+        )
+    with pytest.raises(StagingError, match="文件名非法或冲突"):
+        stage_run_inputs(
+            tmp_path / "run3",
+            case_bytes=b"real case",
+            extra_files={"bad": ("sub/file.yaml", b"nested")},
+        )
+
+
 def test_inventory_binding_missing_mismatch_and_verified() -> None:
     rc = _rv_case()
     model = RV_DIR / "input" / "Cantilever.stp"

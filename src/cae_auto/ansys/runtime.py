@@ -97,9 +97,41 @@ class SolverLease:
                 },
                 ensure_ascii=False,
             )
+            busy = False
+            tmp_path = self.lock_path.with_name(
+                f".{self.lock_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+            )
             try:
-                fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
+                with open(tmp_path, "w", encoding="utf-8") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                try:
+                    # 硬链接原子发布完整内容，避免“空的半写锁文件”阻塞后续运行。
+                    os.link(tmp_path, self.lock_path)
+                    self._owned = True
+                    return
+                except FileExistsError:
+                    busy = True
+                except OSError:
+                    # 文件系统不支持硬链接时退回 O_EXCL 创建（兼容旧行为）。
+                    try:
+                        fd = os.open(
+                            self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                        )
+                    except FileExistsError:
+                        busy = True
+                    else:
+                        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                            handle.write(payload)
+                        self._owned = True
+                        return
+            finally:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if busy:
                 if self._reap_stale_lock(hostname):
                     continue
                 if time.monotonic() >= deadline:
@@ -111,11 +143,6 @@ class SolverLease:
                         f"等待 {self.timeout_s:.0f}s 仍未取得 ANSYS 求解租约；占用者: {owner}"
                     ) from None
                 time.sleep(self.poll_s)
-                continue
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-            self._owned = True
-            return
 
     def _reap_stale_lock(self, hostname: str) -> bool:
         """Remove a lock only when it is still the same stale content we read.

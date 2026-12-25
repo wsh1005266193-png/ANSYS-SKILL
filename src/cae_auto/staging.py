@@ -69,6 +69,9 @@ def stage_run_inputs(
     directory = Path(run_dir).resolve()
     input_dir = directory / "input"
     input_dir.mkdir(parents=True, exist_ok=False)
+    used_names = {"case_snapshot.yaml"}
+    if inventory_bytes is not None:
+        used_names.add("inventory_snapshot.json")
 
     case_snapshot = input_dir / "case_snapshot.yaml"
     case_snapshot.write_bytes(case_bytes)
@@ -90,7 +93,14 @@ def stage_run_inputs(
         if not source.is_file():
             raise StagingError(f"geometry_file 不存在: {source}")
         source_geometry_sha = _sha256_file(source)
-        staged_name = source.name if source.name.isascii() else f"model{source.suffix.lower()}"
+        staged_name = (
+            source.name
+            if source.name.isascii() and source.name not in used_names
+            else f"model{source.suffix.lower()}"
+        )
+        if staged_name in used_names:
+            raise StagingError(f"几何快照文件名与已暂存输入冲突: {staged_name}")
+        used_names.add(staged_name)
         geometry_snapshot = input_dir / staged_name
         # copyfile then hash the COPY: a reader that changes the source during
         # copy cannot make the staged bytes silently differ from the inventory.
@@ -132,6 +142,14 @@ def stage_run_inputs(
     for role, (filename, data) in (extra_files or {}).items():
         if not isinstance(role, str) or not role:
             raise StagingError(f"extra input role 非法: {role!r}")
+        if (
+            not isinstance(filename, str)
+            or not filename.strip()
+            or Path(filename).name != filename
+            or filename in used_names
+        ):
+            raise StagingError(f"extra input 文件名非法或冲突: {filename!r}")
+        used_names.add(filename)
         target = input_dir / filename
         target.write_bytes(data)
         extra_refs[role] = (target, _sha256_bytes(data))

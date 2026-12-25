@@ -192,6 +192,45 @@ def test_cli_material_library_list_sync_and_add(
         assert default_material_library().get("5052-H34") is not None
 
 
+def test_cli_material_library_add_rolls_back_on_sync_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    library_path = _mini_library(tmp_path)
+    xml_path = tmp_path / "lib.xml"
+    before = library_path.read_bytes()
+    monkeypatch.setenv(ENV_LIBRARY_PATH, str(library_path))
+    monkeypatch.setenv(ed.ENV_LIBRARY_XML_PATH, str(xml_path))
+    reset_material_library_cache()
+
+    def boom(*_args, **_kwargs):
+        raise MaterialLibraryError("simulated xml sync failure")
+
+    monkeypatch.setattr(ed, "ensure_engineering_data_synced", boom)
+    try:
+        rc = cli_main(
+            [
+                "material-library",
+                "add",
+                "--grade",
+                "ROLLBACK-GRADE",
+                "--e",
+                "70000000000",
+                "--nu",
+                "0.33",
+                "--rho",
+                "2700",
+            ]
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert rc == 2
+        assert "回滚" in payload["error"]
+        assert library_path.read_bytes() == before
+    finally:
+        monkeypatch.delenv(ENV_LIBRARY_PATH, raising=False)
+        monkeypatch.delenv(ed.ENV_LIBRARY_XML_PATH, raising=False)
+        reset_material_library_cache()
+
+
 def _material(**overrides):
     values = dict(
         name="TEST-ALLOY",
