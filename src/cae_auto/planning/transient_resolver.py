@@ -32,6 +32,12 @@ from cae_auto.ansys.transient_structural import (
 )
 from cae_auto.contract.models import CaseSpec
 from cae_auto.materials import MaterialLibraryError, resolve_structural_material
+from cae_auto.planning._common import (
+    default_result_prefix,
+    face_owner_indices,
+    material_label,
+    unsupported_case_fields,
+)
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
     assert_active_bodies_not_suppressed,
@@ -100,57 +106,36 @@ class ResolvedTransientStructuralCase:
 
 
 def _unsupported_fields(case: CaseSpec) -> list[str]:
-    unsupported: list[str] = []
-    if case.loads:
-        unsupported.append(f"loads({len(case.loads)})")
-    if case.gravity is not None:
-        unsupported.append("gravity")
-    if case.bolts:
-        unsupported.append(f"bolts({len(case.bolts)})")
-    if case.thermal is not None:
-        unsupported.append("thermal")
-    if case.random_vibration is not None:
-        unsupported.append("random_vibration")
-    if case.shock is not None:
-        unsupported.append("shock")
-    if case.coupling is not None:
-        unsupported.append(f"coupling({case.coupling!r})")
-    if case.harmonic_response is not None:
-        unsupported.append("harmonic_response")
-    if case.fatigue is not None:
-        unsupported.append("fatigue")
-    if case.topology_optimization is not None:
-        unsupported.append("topology_optimization")
-    if case.workflow is not None:
-        unsupported.append("workflow")
-    if case.requested_metrics:
-        unsupported.append(f"requested_metrics({len(case.requested_metrics)})")
-    return unsupported
+    return unsupported_case_fields(
+        case,
+        order=(
+            "loads",
+            "gravity",
+            "bolts",
+            "thermal",
+            "random_vibration",
+            "shock",
+            "coupling",
+            "harmonic_response",
+            "fatigue",
+            "topology_optimization",
+            "workflow",
+            "requested_metrics",
+        ),
+        coupling="parens",
+    )
 
 
 def _material_label(case: CaseSpec, grade: str | None) -> str:
-    if grade and grade.isascii() and 0 < len(grade) <= 64:
-        return grade
-    stem = re.sub(r"[^A-Za-z0-9_]", "_", case.case_id)
-    if not stem or not stem[0].isalnum():
-        stem = "case_" + stem
-    return stem[:59] + "_mat1"
+    return material_label(case.case_id, grade)
 
 
 def _default_result_prefix(case_id: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9]+", "_", case_id).strip("_")
-    if not cleaned:
-        cleaned = "case"
-    return f"tr_{cleaned}"[:64]
+    return default_result_prefix(case_id, "tr")
 
 
 def _face_owner_indices(inventory: dict[str, Any]) -> dict[int, int]:
-    owners: dict[int, int] = {}
-    for body in inventory["bodies"]:
-        index = body["index"]
-        for face in body.get("faces", []):
-            owners[int(face["id"])] = int(index)
-    return owners
+    return face_owner_indices(inventory, coerce_index_first=False)
 
 
 def _require_faces_on_active_body(

@@ -44,6 +44,14 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable
 
+from ._iron_helpers import (
+    check_int_ids as _check_int_ids,
+    history_lists as _history_lists,
+    iron_number as _iron_number,
+    is_finite_number as _is_finite_number,
+    python_literal,
+    render_template,
+)
 from .mechanical_static_loads import MechanicalStaticLoadsSetup
 from .mechanical_thermal import MechanicalThermalSetup
 from .mesh_script import MeshOptions, render_mesh_block
@@ -103,32 +111,6 @@ def required_material_fields(kinds: Iterable[str]) -> tuple[str, ...]:
     if "transient_thermal" in values:
         needed.add("density_kg_m3")
     return tuple(field for field in MATERIAL_FIELD_ORDER if field in needed)
-
-
-def _is_finite_number(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
-    )
-
-
-def _check_int_ids(name: str, ids: tuple[int, ...], *, allow_empty: bool) -> None:
-    if not isinstance(ids, (tuple, list)):
-        raise ValueError(f"{name} 必须是整数元组/列表，实际类型 {type(ids).__name__}")
-    if not ids:
-        if allow_empty:
-            return
-        raise ValueError(f"{name} 不能为空")
-    seen: set[int] = set()
-    for item in ids:
-        if isinstance(item, bool) or not isinstance(item, int):
-            raise ValueError(f"{name} 只能包含整数，实际含 {item!r}")
-        if item < 0:
-            raise ValueError(f"{name} 不能含负数，实际含 {item}")
-        if item in seen:
-            raise ValueError(f"{name} 不能重复，重复项 {item}")
-        seen.add(item)
 
 
 def _validate_prefix(name: str, value: str) -> None:
@@ -3760,10 +3742,6 @@ write_json("results_after_update.json", OUT)
 _TOKEN_PATTERN = re.compile(r"@[A-Z0-9_]+@")
 
 
-def _iron_number(value: float) -> str:
-    return repr(float(value))
-
-
 def _iron_number_or_none(value: float | None) -> str:
     return "None" if value is None else repr(float(value))
 
@@ -3771,33 +3749,7 @@ def _iron_number_or_none(value: float | None) -> str:
 def _python_literal(value: object) -> str:
     """Render a JSON-compatible value as an IronPython 2.7 literal."""
 
-    if value is None:
-        return "None"
-    if isinstance(value, bool):
-        return "True" if value else "False"
-    if isinstance(value, (int, float)):
-        return repr(float(value)) if isinstance(value, float) else str(int(value))
-    if isinstance(value, str):
-        return json.dumps(value)
-    if isinstance(value, (list, tuple)):
-        return "[" + ", ".join(_python_literal(item) for item in value) + "]"
-    if isinstance(value, dict):
-        return (
-            "{"
-            + ", ".join(
-                json.dumps(str(key)) + ": " + _python_literal(item)
-                for key, item in value.items()
-            )
-            + "}"
-        )
-    raise TypeError(f"unsupported literal type: {type(value)!r}")
-
-
-def _history_lists(history: tuple[Any, ...]) -> tuple[list[float], list[float]]:
-    return (
-        [float(point.time_s) for point in history],
-        [float(point.value) for point in history],
-    )
+    return python_literal(value, allow_dict=True)
 
 
 def _render_template(
@@ -3805,16 +3757,12 @@ def _render_template(
     replacements: dict[str, str],
     allowed_leftover: tuple[str, ...] = ("@ROUND_DIR@",),
 ) -> str:
-    script = template
-    for token, value in replacements.items():
-        script = script.replace(token, value)
-    leftover = sorted(set(_TOKEN_PATTERN.findall(script)))
-    unexpected = [token for token in leftover if token not in allowed_leftover]
-    if unexpected:
-        raise RuntimeError(f"渲染后仍残留未替换占位符: {unexpected!r}")
-    if not script.isascii():
-        raise RuntimeError("生成的 shared_model Mechanical 脚本不是 ASCII")
-    return script
+    return render_template(
+        template,
+        replacements,
+        allowed_leftover,
+        ascii_message="生成的 shared_model Mechanical 脚本不是 ASCII",
+    )
 
 
 def render_shared_model_setup(

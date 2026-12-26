@@ -1,0 +1,2412 @@
+{
+  "$defs": {
+    "AnalysisChainSpec": {
+      "additionalProperties": false,
+      "description": "Structured chain selection for custom result chains or shared-model groups.\n\n- ``analysis_chain: static_modal`` (string) selects a catalog chain;\n- ``analysis_chain: {steps: [static_structural, modal]}`` asks the gate to\n  classify a custom result-coupled kind sequence;\n- ``analysis_chain: {type: shared_model, analyses: [static_structural,\n  steady_thermal]}`` selects a free shared-model analysis group.",
+      "properties": {
+        "analyses": {
+          "anyOf": [
+            {
+              "items": {
+                "enum": [
+                  "static_structural",
+                  "steady_thermal",
+                  "transient_thermal",
+                  "modal",
+                  "random_vibration",
+                  "response_spectrum_srs",
+                  "harmonic_response",
+                  "transient_structural",
+                  "fatigue",
+                  "topology_optimization"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Analyses"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 2,
+              "pattern": "^[a-z][a-z0-9_]{1,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "steps": {
+          "anyOf": [
+            {
+              "items": {
+                "enum": [
+                  "static_structural",
+                  "steady_thermal",
+                  "transient_thermal",
+                  "modal",
+                  "random_vibration",
+                  "response_spectrum_srs",
+                  "harmonic_response",
+                  "transient_structural",
+                  "fatigue",
+                  "topology_optimization"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Steps"
+        },
+        "type": {
+          "anyOf": [
+            {
+              "enum": [
+                "result_coupled",
+                "shared_model"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Type"
+        }
+      },
+      "title": "AnalysisChainSpec",
+      "type": "object"
+    },
+    "BodyExtremeCentroidRule": {
+      "additionalProperties": false,
+      "description": "Deterministic selector from inventory centroids along one global axis.",
+      "properties": {
+        "axis": {
+          "enum": [
+            "X",
+            "Y",
+            "Z"
+          ],
+          "title": "Axis",
+          "type": "string"
+        },
+        "bodies": {
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Bodies",
+          "type": "array"
+        },
+        "min_area_raw": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Area Raw"
+        },
+        "mode": {
+          "const": "body_extreme_centroid",
+          "title": "Mode",
+          "type": "string"
+        },
+        "side": {
+          "enum": [
+            "min",
+            "max"
+          ],
+          "title": "Side",
+          "type": "string"
+        },
+        "tolerance_raw": {
+          "default": 1e-06,
+          "minimum": 0,
+          "title": "Tolerance Raw",
+          "type": "number"
+        }
+      },
+      "required": [
+        "mode",
+        "bodies",
+        "axis",
+        "side"
+      ],
+      "title": "BodyExtremeCentroidRule",
+      "type": "object"
+    },
+    "BodyIdsRule": {
+      "additionalProperties": false,
+      "properties": {
+        "ids": {
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Ids",
+          "type": "array"
+        },
+        "mode": {
+          "const": "body_ids",
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "ids"
+      ],
+      "title": "BodyIdsRule",
+      "type": "object"
+    },
+    "BodyNameRule": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "const": "body_name",
+          "title": "Mode",
+          "type": "string"
+        },
+        "names": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Names",
+          "type": "array"
+        }
+      },
+      "required": [
+        "mode",
+        "names"
+      ],
+      "title": "BodyNameRule",
+      "type": "object"
+    },
+    "BoltMaterialProperties": {
+      "additionalProperties": false,
+      "description": "Optional explicit linear-elastic properties for a bolt material preset.",
+      "properties": {
+        "density_kg_m3": {
+          "exclusiveMinimum": 0,
+          "title": "Density Kg M3",
+          "type": "number"
+        },
+        "poisson_ratio": {
+          "exclusiveMaximum": 0.5,
+          "exclusiveMinimum": -1,
+          "title": "Poisson Ratio",
+          "type": "number"
+        },
+        "youngs_modulus_Pa": {
+          "exclusiveMinimum": 0,
+          "title": "Youngs Modulus Pa",
+          "type": "number"
+        }
+      },
+      "required": [
+        "youngs_modulus_Pa",
+        "poisson_ratio",
+        "density_kg_m3"
+      ],
+      "title": "BoltMaterialProperties",
+      "type": "object"
+    },
+    "BoltSpec": {
+      "additionalProperties": false,
+      "description": "Bolt/connection input.\n\n``connection='beam'`` selects the simplified equivalent beam connector\n(v0.8.0): one circular beam connects the reference and mobile parts at the\nbolt position; the two parts are not bonded at their mating faces.",
+      "properties": {
+        "allow_non_cylindrical_faces": {
+          "default": false,
+          "title": "Allow Non Cylindrical Faces",
+          "type": "boolean"
+        },
+        "axis": {
+          "default": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Axis",
+          "type": "array"
+        },
+        "connection": {
+          "default": "beam",
+          "enum": [
+            "bonded_equivalent",
+            "beam",
+            "rigid_spider"
+          ],
+          "title": "Connection",
+          "type": "string"
+        },
+        "diameter_mm": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Diameter Mm"
+        },
+        "effective_diameter_mm": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effective Diameter Mm"
+        },
+        "grade": {
+          "anyOf": [
+            {
+              "maxLength": 40,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Grade"
+        },
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_\\-]{0,31}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "material": {
+          "default": "304不锈钢",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Material",
+          "type": "string"
+        },
+        "material_properties": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoltMaterialProperties"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "mobile_body": {
+          "anyOf": [
+            {
+              "description": "Stable selector, e.g. face:F_fixed or body:base",
+              "maxLength": 160,
+              "minLength": 3,
+              "pattern": "^[a-z][a-z_]*:[^\\s].*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mobile Body"
+        },
+        "mobile_face_ids": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "maxItems": 1,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mobile Face Ids"
+        },
+        "position_mm": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Position Mm",
+          "type": "array"
+        },
+        "preload_N": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Preload N"
+        },
+        "reference_body": {
+          "anyOf": [
+            {
+              "description": "Stable selector, e.g. face:F_fixed or body:base",
+              "maxLength": 160,
+              "minLength": 3,
+              "pattern": "^[a-z][a-z_]*:[^\\s].*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reference Body"
+        },
+        "reference_face_ids": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "maxItems": 1,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reference Face Ids"
+        },
+        "scoping": {
+          "default": "direct",
+          "enum": [
+            "direct",
+            "remote_deformable"
+          ],
+          "title": "Scoping",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "position_mm"
+      ],
+      "title": "BoltSpec",
+      "type": "object"
+    },
+    "FaceIdsRule": {
+      "additionalProperties": false,
+      "properties": {
+        "ids": {
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Ids",
+          "type": "array"
+        },
+        "mode": {
+          "const": "face_ids",
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "ids"
+      ],
+      "title": "FaceIdsRule",
+      "type": "object"
+    },
+    "FatigueSpec": {
+      "additionalProperties": false,
+      "description": "Stress-life fatigue post-processing attached to an upstream stress solution.",
+      "properties": {
+        "exposure_duration_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exposure Duration S"
+        },
+        "frequency_selection": {
+          "anyOf": [
+            {
+              "enum": [
+                "single",
+                "multiple",
+                "sine_sweep"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frequency Selection"
+        },
+        "infinite_life_cycles": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Infinite Life Cycles"
+        },
+        "loading_ratio": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Loading Ratio"
+        },
+        "loading_type": {
+          "default": "fully_reversed",
+          "enum": [
+            "fully_reversed",
+            "zero_based",
+            "ratio",
+            "history"
+          ],
+          "title": "Loading Type",
+          "type": "string"
+        },
+        "method": {
+          "const": "stress_life",
+          "default": "stress_life",
+          "title": "Method",
+          "type": "string"
+        },
+        "scale_factor": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "title": "Scale Factor",
+          "type": "number"
+        },
+        "sn_curve": {
+          "items": {
+            "$ref": "#/$defs/SnPoint"
+          },
+          "minItems": 2,
+          "title": "Sn Curve",
+          "type": "array"
+        },
+        "spectral_method": {
+          "anyOf": [
+            {
+              "enum": [
+                "narrow_band",
+                "steinberg",
+                "wirsching"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Spectral Method"
+        },
+        "stress_component": {
+          "default": "signed_von_mises",
+          "enum": [
+            "signed_von_mises",
+            "von_mises",
+            "max_principal",
+            "abs_max_principal",
+            "max_shear"
+          ],
+          "title": "Stress Component",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sn_curve"
+      ],
+      "title": "FatigueSpec",
+      "type": "object"
+    },
+    "FixedSupport": {
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "description": "Stable selector, e.g. face:F_fixed or body:base",
+          "maxLength": 160,
+          "minLength": 3,
+          "pattern": "^[a-z][a-z_]*:[^\\s].*$",
+          "title": "Target",
+          "type": "string"
+        },
+        "type": {
+          "const": "fixed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target"
+      ],
+      "title": "FixedSupport",
+      "type": "object"
+    },
+    "ForceLoad": {
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "description": "Stable selector, e.g. face:F_fixed or body:base",
+          "maxLength": 160,
+          "minLength": 3,
+          "pattern": "^[a-z][a-z_]*:[^\\s].*$",
+          "title": "Target",
+          "type": "string"
+        },
+        "type": {
+          "const": "force",
+          "title": "Type",
+          "type": "string"
+        },
+        "vector_N": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Vector N",
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "target",
+        "vector_N"
+      ],
+      "title": "ForceLoad",
+      "type": "object"
+    },
+    "GravitySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "acceleration_m_s2": {
+          "default": 9.80665,
+          "exclusiveMinimum": 0,
+          "title": "Acceleration M S2",
+          "type": "number"
+        },
+        "direction": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Direction",
+          "type": "array"
+        }
+      },
+      "required": [
+        "direction"
+      ],
+      "title": "GravitySpec",
+      "type": "object"
+    },
+    "HarmonicExcitation": {
+      "additionalProperties": false,
+      "description": "One harmonic excitation on a face selection (v1: force or pressure).",
+      "properties": {
+        "amplitude": {
+          "exclusiveMinimum": 0,
+          "title": "Amplitude",
+          "type": "number"
+        },
+        "phase_deg": {
+          "default": 0.0,
+          "title": "Phase Deg",
+          "type": "number"
+        },
+        "target": {
+          "description": "Stable selector, e.g. face:F_fixed or body:base",
+          "maxLength": 160,
+          "minLength": 3,
+          "pattern": "^[a-z][a-z_]*:[^\\s].*$",
+          "title": "Target",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "force",
+            "pressure"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target",
+        "amplitude"
+      ],
+      "title": "HarmonicExcitation",
+      "type": "object"
+    },
+    "HarmonicFrequencyRange": {
+      "additionalProperties": false,
+      "properties": {
+        "end_Hz": {
+          "exclusiveMinimum": 0,
+          "title": "End Hz",
+          "type": "number"
+        },
+        "points": {
+          "maximum": 1000,
+          "minimum": 2,
+          "title": "Points",
+          "type": "integer"
+        },
+        "start_Hz": {
+          "exclusiveMinimum": 0,
+          "title": "Start Hz",
+          "type": "number"
+        }
+      },
+      "required": [
+        "start_Hz",
+        "end_Hz",
+        "points"
+      ],
+      "title": "HarmonicFrequencyRange",
+      "type": "object"
+    },
+    "HarmonicResponseSpec": {
+      "additionalProperties": false,
+      "description": "Harmonic response (v1: mode-superposition linked to a Modal analysis).",
+      "properties": {
+        "damping_ratio": {
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Damping Ratio",
+          "type": "number"
+        },
+        "excitation": {
+          "$ref": "#/$defs/HarmonicExcitation"
+        },
+        "frequency_range": {
+          "$ref": "#/$defs/HarmonicFrequencyRange"
+        },
+        "method": {
+          "const": "msup",
+          "default": "msup",
+          "title": "Method",
+          "type": "string"
+        }
+      },
+      "required": [
+        "excitation",
+        "frequency_range",
+        "damping_ratio"
+      ],
+      "title": "HarmonicResponseSpec",
+      "type": "object"
+    },
+    "HeatSource": {
+      "additionalProperties": false,
+      "properties": {
+        "power_W": {
+          "title": "Power W",
+          "type": "number"
+        },
+        "target": {
+          "description": "Stable selector, e.g. face:F_fixed or body:base",
+          "maxLength": 160,
+          "minLength": 3,
+          "pattern": "^[a-z][a-z_]*:[^\\s].*$",
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "power_W"
+      ],
+      "title": "HeatSource",
+      "type": "object"
+    },
+    "MaterialSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "grade": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Grade"
+        },
+        "properties": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StructuralProperties"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "target": {
+          "description": "Stable selector, e.g. face:F_fixed or body:base",
+          "maxLength": 160,
+          "minLength": 3,
+          "pattern": "^[a-z][a-z_]*:[^\\s].*$",
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "title": "MaterialSpec",
+      "type": "object"
+    },
+    "MeshMethodSpec": {
+      "additionalProperties": false,
+      "description": "Per-body meshing method (explicit-only / convergence template).",
+      "properties": {
+        "body_indices": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Body Indices",
+          "type": "array"
+        },
+        "method": {
+          "enum": [
+            "automatic",
+            "sweep",
+            "hex_dominant",
+            "multi_zone",
+            "tetra_patch_conforming",
+            "tetra_patch_independent"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "target": {
+          "const": "body",
+          "default": "body",
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "body_indices",
+        "method"
+      ],
+      "title": "MeshMethodSpec",
+      "type": "object"
+    },
+    "MeshRefinementSpec": {
+      "additionalProperties": false,
+      "description": "局部网格加密（与 mesh-structural 的 refinements 字段同义，v0.9.1）。",
+      "properties": {
+        "behavior": {
+          "default": "soft",
+          "enum": [
+            "soft",
+            "hard"
+          ],
+          "title": "Behavior",
+          "type": "string"
+        },
+        "body_indices": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Body Indices"
+        },
+        "face_ids": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Face Ids"
+        },
+        "size_mm": {
+          "exclusiveMinimum": 0,
+          "title": "Size Mm",
+          "type": "number"
+        },
+        "target": {
+          "enum": [
+            "body",
+            "face"
+          ],
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "size_mm"
+      ],
+      "title": "MeshRefinementSpec",
+      "type": "object"
+    },
+    "MeshSpec": {
+      "additionalProperties": false,
+      "description": "case 级网格决定（门 2，v0.9.1）。\n\n``decision=\"ask\"`` 待用户决策（plan 退出码 3、run-case 拒绝）；\n``default`` 原生默认（2.0 mm，全局尺寸可由 --element-size-mm 覆盖）；\n``explicit`` 使用给出的网格设置；``convergence`` 交由 ``mesh-convergence``\n做网格收敛研究（run-case 直接拒绝）。未声明本块等同 default。",
+      "properties": {
+        "auto_retry": {
+          "default": false,
+          "title": "Auto Retry",
+          "type": "boolean"
+        },
+        "capture_curvature": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Capture Curvature"
+        },
+        "curvature_normal_angle_deg": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 180.0,
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Curvature Normal Angle Deg"
+        },
+        "decision": {
+          "default": "ask",
+          "enum": [
+            "ask",
+            "default",
+            "explicit",
+            "convergence"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "element_order": {
+          "anyOf": [
+            {
+              "enum": [
+                "linear",
+                "quadratic",
+                "program_controlled"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Element Order"
+        },
+        "gate_mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "strict",
+                "balanced"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gate Mode"
+        },
+        "global_size_mm": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Global Size Mm"
+        },
+        "growth_rate": {
+          "anyOf": [
+            {
+              "maximum": 5.0,
+              "minimum": 1.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Growth Rate"
+        },
+        "mesh_optimization": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mesh Optimization"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "enum": [
+                "program_controlled",
+                "automatic",
+                "sweep",
+                "hex_dominant",
+                "multi_zone",
+                "tetra_patch_conforming",
+                "tetra_patch_independent"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Method"
+        },
+        "methods": {
+          "items": {
+            "$ref": "#/$defs/MeshMethodSpec"
+          },
+          "title": "Methods",
+          "type": "array"
+        },
+        "quality_gates": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "title": "Quality Gates",
+          "type": "object"
+        },
+        "quality_profile": {
+          "anyOf": [
+            {
+              "enum": [
+                "structural",
+                "thermal_solid"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quality Profile"
+        },
+        "refinements": {
+          "items": {
+            "$ref": "#/$defs/MeshRefinementSpec"
+          },
+          "title": "Refinements",
+          "type": "array"
+        },
+        "target_quality": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 1.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Quality"
+        },
+        "use_adaptive_sizing": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Use Adaptive Sizing"
+        }
+      },
+      "title": "MeshSpec",
+      "type": "object"
+    },
+    "ModelSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "minLength": 1,
+          "title": "File",
+          "type": "string"
+        },
+        "units": {
+          "default": "mm",
+          "enum": [
+            "mm",
+            "m"
+          ],
+          "title": "Units",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "title": "ModelSpec",
+      "type": "object"
+    },
+    "MomentLoad": {
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "description": "Stable selector, e.g. face:F_fixed or body:base",
+          "maxLength": 160,
+          "minLength": 3,
+          "pattern": "^[a-z][a-z_]*:[^\\s].*$",
+          "title": "Target",
+          "type": "string"
+        },
+        "type": {
+          "const": "moment",
+          "title": "Type",
+          "type": "string"
+        },
+        "vector_Nm": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Vector Nm",
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "target",
+        "vector_Nm"
+      ],
+      "title": "MomentLoad",
+      "type": "object"
+    },
+    "PressureLoad": {
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "description": "Stable selector, e.g. face:F_fixed or body:base",
+          "maxLength": 160,
+          "minLength": 3,
+          "pattern": "^[a-z][a-z_]*:[^\\s].*$",
+          "title": "Target",
+          "type": "string"
+        },
+        "type": {
+          "const": "pressure",
+          "title": "Type",
+          "type": "string"
+        },
+        "value_Pa": {
+          "title": "Value Pa",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "target",
+        "value_Pa"
+      ],
+      "title": "PressureLoad",
+      "type": "object"
+    },
+    "PsdPoint": {
+      "additionalProperties": false,
+      "properties": {
+        "frequency_Hz": {
+          "exclusiveMinimum": 0,
+          "title": "Frequency Hz",
+          "type": "number"
+        },
+        "psd_g2_Hz": {
+          "minimum": 0,
+          "title": "Psd G2 Hz",
+          "type": "number"
+        }
+      },
+      "required": [
+        "frequency_Hz",
+        "psd_g2_Hz"
+      ],
+      "title": "PsdPoint",
+      "type": "object"
+    },
+    "RandomVibrationSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "coverage_factor": {
+          "default": 1.5,
+          "exclusiveMinimum": 1.0,
+          "maximum": 5.0,
+          "title": "Coverage Factor",
+          "type": "number"
+        },
+        "damping_ratio": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Damping Ratio"
+        },
+        "direction": {
+          "enum": [
+            "X",
+            "Y",
+            "Z",
+            "-X",
+            "-Y",
+            "-Z"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "maximum_modes": {
+          "anyOf": [
+            {
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maximum Modes"
+        },
+        "psd": {
+          "items": {
+            "$ref": "#/$defs/PsdPoint"
+          },
+          "minItems": 2,
+          "title": "Psd",
+          "type": "array"
+        },
+        "reference": {
+          "const": "base",
+          "default": "base",
+          "title": "Reference",
+          "type": "string"
+        },
+        "target_frequency_hz": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Frequency Hz"
+        }
+      },
+      "required": [
+        "direction",
+        "psd"
+      ],
+      "title": "RandomVibrationSpec",
+      "type": "object"
+    },
+    "ShockPsdSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "damping_ratio": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Damping Ratio"
+        },
+        "direction": {
+          "enum": [
+            "X",
+            "Y",
+            "Z",
+            "-X",
+            "-Y",
+            "-Z"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "kind": {
+          "const": "psd",
+          "title": "Kind",
+          "type": "string"
+        },
+        "psd": {
+          "items": {
+            "$ref": "#/$defs/PsdPoint"
+          },
+          "minItems": 2,
+          "title": "Psd",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "direction",
+        "psd"
+      ],
+      "title": "ShockPsdSpec",
+      "type": "object"
+    },
+    "ShockSrsSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "damping_ratio": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Damping Ratio"
+        },
+        "direction": {
+          "enum": [
+            "X",
+            "Y",
+            "Z",
+            "-X",
+            "-Y",
+            "-Z"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "kind": {
+          "const": "srs",
+          "title": "Kind",
+          "type": "string"
+        },
+        "spectrum": {
+          "items": {
+            "$ref": "#/$defs/SrsPoint"
+          },
+          "minItems": 2,
+          "title": "Spectrum",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "direction",
+        "spectrum"
+      ],
+      "title": "ShockSrsSpec",
+      "type": "object"
+    },
+    "ShockTimeHistorySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "direction": {
+          "enum": [
+            "X",
+            "Y",
+            "Z",
+            "-X",
+            "-Y",
+            "-Z"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "kind": {
+          "const": "time_history",
+          "title": "Kind",
+          "type": "string"
+        },
+        "samples": {
+          "items": {
+            "$ref": "#/$defs/TimeHistoryPoint"
+          },
+          "minItems": 3,
+          "title": "Samples",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "direction",
+        "samples"
+      ],
+      "title": "ShockTimeHistorySpec",
+      "type": "object"
+    },
+    "SnPoint": {
+      "additionalProperties": false,
+      "properties": {
+        "cycles": {
+          "exclusiveMinimum": 0,
+          "title": "Cycles",
+          "type": "number"
+        },
+        "stress_amplitude_Pa": {
+          "exclusiveMinimum": 0,
+          "title": "Stress Amplitude Pa",
+          "type": "number"
+        }
+      },
+      "required": [
+        "stress_amplitude_Pa",
+        "cycles"
+      ],
+      "title": "SnPoint",
+      "type": "object"
+    },
+    "SrsPoint": {
+      "additionalProperties": false,
+      "properties": {
+        "acceleration_g": {
+          "minimum": 0,
+          "title": "Acceleration G",
+          "type": "number"
+        },
+        "frequency_Hz": {
+          "exclusiveMinimum": 0,
+          "title": "Frequency Hz",
+          "type": "number"
+        }
+      },
+      "required": [
+        "frequency_Hz",
+        "acceleration_g"
+      ],
+      "title": "SrsPoint",
+      "type": "object"
+    },
+    "StructuralProperties": {
+      "additionalProperties": false,
+      "properties": {
+        "density_kg_m3": {
+          "exclusiveMinimum": 0,
+          "title": "Density Kg M3",
+          "type": "number"
+        },
+        "poisson_ratio": {
+          "exclusiveMaximum": 0.5,
+          "exclusiveMinimum": -1,
+          "title": "Poisson Ratio",
+          "type": "number"
+        },
+        "specific_heat_J_kgK": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Specific Heat J Kgk"
+        },
+        "thermal_conductivity_W_mK": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thermal Conductivity W Mk"
+        },
+        "ultimate_strength_Pa": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ultimate Strength Pa"
+        },
+        "yield_strength_Pa": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Yield Strength Pa"
+        },
+        "youngs_modulus_Pa": {
+          "exclusiveMinimum": 0,
+          "title": "Youngs Modulus Pa",
+          "type": "number"
+        }
+      },
+      "required": [
+        "youngs_modulus_Pa",
+        "poisson_ratio",
+        "density_kg_m3"
+      ],
+      "title": "StructuralProperties",
+      "type": "object"
+    },
+    "ThermalHistoryPoint": {
+      "additionalProperties": false,
+      "description": "A time-history point for a transient-thermal boundary value.",
+      "properties": {
+        "time_s": {
+          "minimum": 0,
+          "title": "Time S",
+          "type": "number"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "time_s",
+        "value"
+      ],
+      "title": "ThermalHistoryPoint",
+      "type": "object"
+    },
+    "ThermalSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "ambient_C": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": -273.15,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ambient C"
+        },
+        "convection_W_m2K": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Convection W M2K"
+        },
+        "convection_targets": {
+          "items": {
+            "description": "Stable selector, e.g. face:F_fixed or body:base",
+            "maxLength": 160,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z_]*:[^\\s].*$",
+            "type": "string"
+          },
+          "title": "Convection Targets",
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/HeatSource"
+          },
+          "minItems": 1,
+          "title": "Sources",
+          "type": "array"
+        }
+      },
+      "required": [
+        "sources"
+      ],
+      "title": "ThermalSpec",
+      "type": "object"
+    },
+    "TimeHistoryPoint": {
+      "additionalProperties": false,
+      "properties": {
+        "acceleration_g": {
+          "title": "Acceleration G",
+          "type": "number"
+        },
+        "time_s": {
+          "minimum": 0,
+          "title": "Time S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "time_s",
+        "acceleration_g"
+      ],
+      "title": "TimeHistoryPoint",
+      "type": "object"
+    },
+    "TopologyOptimizationSpec": {
+      "additionalProperties": false,
+      "description": "Density-based structural topology optimization (v1 scope).",
+      "properties": {
+        "design_region": {
+          "description": "Stable selector, e.g. face:F_fixed or body:base",
+          "maxLength": 160,
+          "minLength": 3,
+          "pattern": "^[a-z][a-z_]*:[^\\s].*$",
+          "title": "Design Region",
+          "type": "string"
+        },
+        "exclude_regions": {
+          "items": {
+            "description": "Stable selector, e.g. face:F_fixed or body:base",
+            "maxLength": 160,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z_]*:[^\\s].*$",
+            "type": "string"
+          },
+          "title": "Exclude Regions",
+          "type": "array"
+        },
+        "export_stl": {
+          "default": true,
+          "title": "Export Stl",
+          "type": "boolean"
+        },
+        "mass_fraction_percent": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 100,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mass Fraction Percent"
+        },
+        "max_iterations": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Iterations"
+        },
+        "member_size_max_mm": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Member Size Max Mm"
+        },
+        "member_size_min_mm": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Member Size Min Mm"
+        },
+        "objective": {
+          "default": "minimize_compliance",
+          "enum": [
+            "minimize_compliance",
+            "minimize_mass",
+            "minimize_volume"
+          ],
+          "title": "Objective",
+          "type": "string"
+        },
+        "optimization_type": {
+          "const": "topology_density",
+          "default": "topology_density",
+          "title": "Optimization Type",
+          "type": "string"
+        },
+        "smoothing": {
+          "default": true,
+          "title": "Smoothing",
+          "type": "boolean"
+        },
+        "volume_fraction_percent": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 100,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Volume Fraction Percent"
+        }
+      },
+      "required": [
+        "design_region"
+      ],
+      "title": "TopologyOptimizationSpec",
+      "type": "object"
+    },
+    "TransientExcitation": {
+      "additionalProperties": false,
+      "description": "One time-history force/pressure excitation for a transient analysis.",
+      "properties": {
+        "history": {
+          "items": {
+            "$ref": "#/$defs/TransientHistoryPoint"
+          },
+          "minItems": 2,
+          "title": "History",
+          "type": "array"
+        },
+        "target": {
+          "description": "Stable selector, e.g. face:F_fixed or body:base",
+          "maxLength": 160,
+          "minLength": 3,
+          "pattern": "^[a-z][a-z_]*:[^\\s].*$",
+          "title": "Target",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "force",
+            "pressure"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target",
+        "history"
+      ],
+      "title": "TransientExcitation",
+      "type": "object"
+    },
+    "TransientHistoryPoint": {
+      "additionalProperties": false,
+      "properties": {
+        "time_s": {
+          "minimum": 0,
+          "title": "Time S",
+          "type": "number"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "time_s",
+        "value"
+      ],
+      "title": "TransientHistoryPoint",
+      "type": "object"
+    },
+    "TransientStructuralSpec": {
+      "additionalProperties": false,
+      "description": "Linear elastic transient analysis (v1: MSUP linked to Modal only).",
+      "properties": {
+        "damping_ratio": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Damping Ratio"
+        },
+        "end_time_s": {
+          "exclusiveMinimum": 0,
+          "title": "End Time S",
+          "type": "number"
+        },
+        "excitation": {
+          "$ref": "#/$defs/TransientExcitation"
+        },
+        "method": {
+          "default": "msup",
+          "enum": [
+            "direct",
+            "msup"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "time_step_s": {
+          "exclusiveMinimum": 0,
+          "title": "Time Step S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "end_time_s",
+        "time_step_s",
+        "excitation"
+      ],
+      "title": "TransientStructuralSpec",
+      "type": "object"
+    },
+    "TransientThermalSpec": {
+      "additionalProperties": false,
+      "description": "Linear transient-thermal controls (v1.3.1).\n\nSpatial heat boundaries live in the top-level ``thermal`` block; this\nblock owns time stepping, initial temperature and optional time histories.\n``initial_temperature_C`` is required for a standalone transient-thermal\nanalysis and must be omitted for ``steady_thermal -> transient_thermal``\n(the steady temperature field supplies the initial temperature).",
+      "properties": {
+        "convection_ambient_history": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ThermalHistoryPoint"
+              },
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Convection Ambient History"
+        },
+        "convection_coefficient_history": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ThermalHistoryPoint"
+              },
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Convection Coefficient History"
+        },
+        "end_time_s": {
+          "exclusiveMinimum": 0,
+          "title": "End Time S",
+          "type": "number"
+        },
+        "initial_temperature_C": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": -273.15,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Initial Temperature C"
+        },
+        "sink_temperature_history": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ThermalHistoryPoint"
+              },
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sink Temperature History"
+        },
+        "source_history": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ThermalHistoryPoint"
+              },
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source History"
+        },
+        "time_step_s": {
+          "exclusiveMinimum": 0,
+          "title": "Time Step S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "end_time_s",
+        "time_step_s"
+      ],
+      "title": "TransientThermalSpec",
+      "type": "object"
+    },
+    "WorkflowStep": {
+      "additionalProperties": false,
+      "description": "One declarative task block in a multi-stage analysis workflow.\n\n``depends_on`` only names upstream blocks; the v0.6.0 planner accepts a\nsingle linear chain and expands each edge into an explicit solver link\n(for example: static prestress -> modal -> random vibration). Unknown\ncombinations are rejected by the planner instead of silently ignored.",
+      "properties": {
+        "depends_on": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_\\-]{0,31}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "static_structural",
+            "steady_thermal",
+            "transient_thermal",
+            "modal",
+            "random_vibration",
+            "response_spectrum_srs",
+            "harmonic_response",
+            "transient_structural",
+            "fatigue",
+            "topology_optimization"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "title": "WorkflowStep",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "analysis_chain": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "minLength": 2,
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/AnalysisChainSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Analysis Chain"
+    },
+    "bolts": {
+      "items": {
+        "$ref": "#/$defs/BoltSpec"
+      },
+      "title": "Bolts",
+      "type": "array"
+    },
+    "case_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,63}$",
+      "title": "Case Id",
+      "type": "string"
+    },
+    "coupling": {
+      "anyOf": [
+        {
+          "const": "thermal_structural_one_way",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Coupling"
+    },
+    "fatigue": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FatigueSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "gravity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GravitySpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "harmonic_response": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HarmonicResponseSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "loads": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "force": "#/$defs/ForceLoad",
+            "moment": "#/$defs/MomentLoad",
+            "pressure": "#/$defs/PressureLoad"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/ForceLoad"
+          },
+          {
+            "$ref": "#/$defs/PressureLoad"
+          },
+          {
+            "$ref": "#/$defs/MomentLoad"
+          }
+        ]
+      },
+      "title": "Loads",
+      "type": "array"
+    },
+    "materials": {
+      "items": {
+        "$ref": "#/$defs/MaterialSpec"
+      },
+      "minItems": 1,
+      "title": "Materials",
+      "type": "array"
+    },
+    "mesh": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MeshSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "model": {
+      "$ref": "#/$defs/ModelSpec"
+    },
+    "random_vibration": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RandomVibrationSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "requested_metrics": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Requested Metrics",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "selection_rules": {
+      "patternProperties": {
+        "^[a-z][a-z_]*:[^\\s].*$": {
+          "discriminator": {
+            "mapping": {
+              "body_extreme_centroid": "#/$defs/BodyExtremeCentroidRule",
+              "body_ids": "#/$defs/BodyIdsRule",
+              "body_name": "#/$defs/BodyNameRule",
+              "face_ids": "#/$defs/FaceIdsRule"
+            },
+            "propertyName": "mode"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FaceIdsRule"
+            },
+            {
+              "$ref": "#/$defs/BodyExtremeCentroidRule"
+            },
+            {
+              "$ref": "#/$defs/BodyIdsRule"
+            },
+            {
+              "$ref": "#/$defs/BodyNameRule"
+            }
+          ]
+        }
+      },
+      "propertyNames": {
+        "description": "Stable selector, e.g. face:F_fixed or body:base",
+        "maxLength": 160,
+        "minLength": 3
+      },
+      "title": "Selection Rules",
+      "type": "object"
+    },
+    "shock": {
+      "anyOf": [
+        {
+          "discriminator": {
+            "mapping": {
+              "psd": "#/$defs/ShockPsdSpec",
+              "srs": "#/$defs/ShockSrsSpec",
+              "time_history": "#/$defs/ShockTimeHistorySpec"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ShockSrsSpec"
+            },
+            {
+              "$ref": "#/$defs/ShockTimeHistorySpec"
+            },
+            {
+              "$ref": "#/$defs/ShockPsdSpec"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Shock"
+    },
+    "supports": {
+      "items": {
+        "$ref": "#/$defs/FixedSupport"
+      },
+      "minItems": 1,
+      "title": "Supports",
+      "type": "array"
+    },
+    "thermal": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThermalSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "title": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Title"
+    },
+    "topology_optimization": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TopologyOptimizationSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "transient_structural": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TransientStructuralSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "transient_thermal": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TransientThermalSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "workflow": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/WorkflowStep"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Workflow"
+    }
+  },
+  "required": [
+    "case_id",
+    "model",
+    "materials",
+    "supports"
+  ],
+  "title": "CaseSpec",
+  "type": "object"
+}

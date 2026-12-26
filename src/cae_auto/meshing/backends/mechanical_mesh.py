@@ -10,12 +10,12 @@ the single-host solver lease.
 from __future__ import annotations
 
 import json
-import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from ..._utils import is_finite_number as _is_finite_number
 from ..common.quality import QUALITY_METRICS
 
 from ..common.mechanical_parse import (
@@ -171,10 +171,6 @@ class MechanicalMeshPlan:
                 raise ValueError(f"custom_warning_thresholds metric 非法: {metric_name!r}")
             if not _is_finite_number(threshold) or float(threshold) <= 0.0:
                 raise ValueError(f"custom_warning_thresholds threshold 必须为正数: {threshold!r}")
-
-
-def _is_finite_number(value: Any) -> bool:
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
 
 
 _SETUP_TEMPLATE = r'''"""CAE-AUTO generated Mechanical mesh-only script (IronPython 2.7 compatible)."""

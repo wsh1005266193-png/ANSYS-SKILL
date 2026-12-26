@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
+import os
+import re
+import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,6 +20,94 @@ from .pipeline import (
     run_case,
     run_inventory_for_case,
 )
+
+_JSON_OUT_RAW_LIMIT_BYTES = 64 * 1024
+_JSON_OUT_SCAN_LIMIT = 256
+
+
+def _add_json_out_option(parser: argparse.ArgumentParser) -> None:
+    """为根解析器及所有子命令添加 ``--json-out PATH``（保留 stdout 输出）。"""
+    parser.add_argument(
+        "--json-out",
+        default=None,
+        metavar="PATH",
+        help="同时将最终 JSON 结果原子写入指定文件（stdout 行为不变）",
+    )
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for child in action.choices.values():
+                _add_json_out_option(child)
+
+
+def _extract_json_out(argv: list[str]) -> str | None:
+    """在 argparse 之前扫描 ``--json-out`` 值（最后一个生效，与 argparse 一致）。"""
+    value: str | None = None
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == "--json-out" and index + 1 < len(argv):
+            value = argv[index + 1]
+            index += 2
+            continue
+        if token.startswith("--json-out="):
+            value = token.split("=", 1)[1]
+        index += 1
+    return value or None
+
+
+def _json_out_payload_text(output: str) -> str:
+    """把 stdout 文本转成合法 JSON 文本；非 JSON 输出封装为 unparsed payload。"""
+    stripped = output.strip()
+    if not stripped:
+        return output
+    try:
+        json.loads(stripped)
+        return output
+    except json.JSONDecodeError:
+        pass
+    attempts = 0
+    for match in reversed(list(re.finditer(r"[\[{]", stripped))):
+        attempts += 1
+        if attempts > _JSON_OUT_SCAN_LIMIT:
+            break
+        candidate = stripped[match.start() :]
+        try:
+            json.loads(candidate)
+            return candidate + "\n"
+        except json.JSONDecodeError:
+            continue
+    raw_bytes = output.encode("utf-8")
+    if len(raw_bytes) > _JSON_OUT_RAW_LIMIT_BYTES:
+        raw = raw_bytes[:_JSON_OUT_RAW_LIMIT_BYTES].decode("utf-8", errors="ignore")
+    else:
+        raw = output
+    return json.dumps({"status": "unparsed", "raw": raw}, ensure_ascii=False) + "\n"
+
+
+def _write_json_out(path_text: str, output: str) -> None:
+    """同目录临时文件 + fsync + os.replace 原子写入；失败时清理临时文件。"""
+    target = Path(path_text).expanduser()
+    if target.exists() and not target.is_file():
+        raise OSError(f"--json-out 目标不是普通文件: {target}")
+    parent = target.parent if str(target.parent) else Path(".")
+    if not parent.is_dir():
+        raise FileNotFoundError(f"--json-out 目录不存在: {parent}")
+    content = _json_out_payload_text(output)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=target.name + ".", suffix=".tmp", dir=str(parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _study_inventory_path(study_dir: str | Path) -> Path:
@@ -33,7 +127,7 @@ def _implicit_study_inventory(case_yaml: str | Path) -> Path | None:
     return inventory_path
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main_impl(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cae-auto")
     sub = parser.add_subparsers(dest="command", required=True)
     p_inv = sub.add_parser("inventory", help="real Workbench geometry inventory for a case")
@@ -318,6 +412,7 @@ def main(argv: list[str] | None = None) -> int:
     from .meshing.cli import register_mesh_subcommands
 
     register_mesh_subcommands(sub)
+    _add_json_out_option(parser)
     args = parser.parse_args(argv)
     if args.command == "material-library":
         from . import engineering_data as ed
@@ -859,6 +954,26 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI 入口：保留原 stdout 输出，并在指定 ``--json-out`` 时原子写盘。"""
+    argv_list = list(sys.argv[1:] if argv is None else argv)
+    json_out = _extract_json_out(argv_list)
+    if json_out is None:
+        return _main_impl(argv_list)
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        code = _main_impl(argv_list)
+    output = buffer.getvalue()
+    sys.stdout.write(output)
+    sys.stdout.flush()
+    try:
+        _write_json_out(json_out, output)
+    except OSError as exc:
+        # stdout 已经完整输出，写盘失败只警告，不改变原有退出码语义。
+        print(f"json_out_error: {exc}", file=sys.stderr)
+    return code
 
 
 if __name__ == "__main__":

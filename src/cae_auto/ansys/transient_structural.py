@@ -55,6 +55,12 @@ import math
 import re
 from dataclasses import dataclass
 
+from ._iron_helpers import (
+    iron_number as _iron_number,
+    is_finite_number as _is_finite_number,
+    is_int as _is_int,
+    python_literal,
+)
 from .mechanical_static import SingleMaterialOverride
 from .mesh_script import MeshOptions, render_mesh_block
 
@@ -64,18 +70,6 @@ EXCITATION_FORCE = "force"
 EXCITATION_PRESSURE = "pressure"
 DEFAULT_MAXIMUM_MODES = 6
 DEFAULT_FORCE_DIRECTION = (0.0, 1.0, 0.0)
-
-
-def _is_finite_number(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
-    )
-
-
-def _is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
 
 
 @dataclass(frozen=True)
@@ -1261,24 +1255,10 @@ write_json("results_after_update.json", OUT)
 '''
 
 
-def _iron_number(value: float) -> str:
-    return repr(float(value))
-
-
 def _python_literal(value: object) -> str:
     """Render JSON-compatible value as an IronPython 2.7 literal (no null/true)."""
 
-    if value is None:
-        return "None"
-    if isinstance(value, bool):
-        return "True" if value else "False"
-    if isinstance(value, (int, float)):
-        return repr(float(value)) if isinstance(value, float) else str(int(value))
-    if isinstance(value, str):
-        return json.dumps(value)
-    if isinstance(value, (list, tuple)):
-        return "[" + ", ".join(_python_literal(item) for item in value) + "]"
-    raise TypeError(f"unsupported literal type: {type(value)!r}")
+    return python_literal(value)
 
 
 def render_transient_structural_setup(

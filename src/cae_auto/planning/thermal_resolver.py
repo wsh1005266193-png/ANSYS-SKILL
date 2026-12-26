@@ -42,6 +42,10 @@ from cae_auto.materials import (
     material_library_has_grade,
     resolve_structural_material,
 )
+from cae_auto.planning._common import (
+    is_finite_number as _is_finite_number,
+    is_int as _is_int,
+)
 from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
@@ -117,18 +121,6 @@ class ResolvedThermalCase:
                 "result_prefix": setup.result_prefix,
             },
         }
-
-
-def _is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _is_finite_number(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
-    )
 
 
 def _require_finite(name: str, value: object) -> float:

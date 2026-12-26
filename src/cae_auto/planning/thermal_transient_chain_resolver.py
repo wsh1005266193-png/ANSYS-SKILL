@@ -35,6 +35,10 @@ from cae_auto.ansys.transient_thermal import (
     TransientThermalMaterialOverride,
 )
 from cae_auto.contract.models import CaseSpec
+from cae_auto.planning._common import (
+    is_finite_number as _is_finite_number,
+    unsupported_case_fields,
+)
 from cae_auto.planning.static_resolver import SelectionAudit
 from cae_auto.planning.thermal_resolver import (
     ThermalBoundaryConflict,
@@ -114,39 +118,24 @@ class ResolvedThermalTransientChainCase:
         }
 
 
-def _is_finite_number(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
-    )
-
-
 def _unsupported_fields(case: CaseSpec) -> list[str]:
-    unsupported: list[str] = []
-    if case.loads:
-        unsupported.append(f"loads({len(case.loads)})")
-    if case.gravity is not None:
-        unsupported.append("gravity")
-    if case.bolts:
-        unsupported.append(f"bolts({len(case.bolts)})")
-    if case.random_vibration is not None:
-        unsupported.append("random_vibration")
-    if case.shock is not None:
-        unsupported.append("shock")
-    if case.coupling is not None:
-        unsupported.append(f"coupling({case.coupling!r})")
-    if case.harmonic_response is not None:
-        unsupported.append("harmonic_response")
-    if case.transient_structural is not None:
-        unsupported.append("transient_structural")
-    if case.fatigue is not None:
-        unsupported.append("fatigue")
-    if case.topology_optimization is not None:
-        unsupported.append("topology_optimization")
-    if case.requested_metrics:
-        unsupported.append(f"requested_metrics({len(case.requested_metrics)})")
-    return unsupported
+    return unsupported_case_fields(
+        case,
+        order=(
+            "loads",
+            "gravity",
+            "bolts",
+            "random_vibration",
+            "shock",
+            "coupling",
+            "harmonic_response",
+            "transient_structural",
+            "fatigue",
+            "topology_optimization",
+            "requested_metrics",
+        ),
+        coupling="parens",
+    )
 
 
 def _validate_workflow(case: CaseSpec, *, allow_model_default_material: bool = False) -> None:

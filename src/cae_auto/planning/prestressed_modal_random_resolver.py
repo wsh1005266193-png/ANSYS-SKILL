@@ -26,6 +26,7 @@ from cae_auto.ansys.modal_random import (
 )
 from cae_auto.ansys.prestressed_modal_random import PrestressedModalRandomSetup
 from cae_auto.contract.models import CaseSpec
+from cae_auto.planning._common import load_summary
 from cae_auto.planning.bolts_resolver import build_bolt_connection_from_case
 from cae_auto.planning.modal_random_resolver import build_modal_random_setup_from_case
 from cae_auto.planning.multimaterial_resolver import (
@@ -350,14 +351,4 @@ def _build_multi_rv_setup(
 
 
 def _load_summary(static_setup: Any) -> str:
-    parts: list[str] = []
-    if static_setup.gravity is not None:
-        parts.append(
-            "gravity="
-            f"{list(static_setup.gravity.acceleration_vector_m_s2())} m/s^2"
-        )
-    if static_setup.forces:
-        parts.append(f"forces={len(static_setup.forces)}")
-    if static_setup.pressures:
-        parts.append(f"pressures={len(static_setup.pressures)}")
-    return ", ".join(parts) if parts else "none"
+    return load_summary(static_setup)

@@ -45,6 +45,7 @@ import math
 import re
 from dataclasses import dataclass
 
+from ._iron_helpers import is_finite_number as _finite_number, validate_face_ids
 from .mesh_script import MeshOptions, render_mesh_block
 
 ALLOWED_SCOPING = ("direct", "remote_deformable", "remote_rigid")
@@ -52,19 +53,8 @@ _IDENT_RE = re.compile(r"[A-Za-z0-9_]+")
 _PREFIX_RE = re.compile(r"[A-Za-z0-9_]+")
 
 
-def _finite_number(value: object) -> bool:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    return math.isfinite(float(value))
-
-
 def _validate_face_ids(face_ids: tuple[int, ...], label: str) -> None:
-    if not isinstance(face_ids, tuple) or not face_ids:
-        raise ValueError(f"{label} 必须是非空整数元组")
-    if any(isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in face_ids):
-        raise ValueError(f"{label} 必须非空且为非负整数")
-    if len(set(face_ids)) != len(face_ids):
-        raise ValueError(f"{label} 不能重复")
+    validate_face_ids(face_ids, label, require_tuple=True)
 
 
 def _validate_material_name(material: str | None, label: str = "material") -> None:

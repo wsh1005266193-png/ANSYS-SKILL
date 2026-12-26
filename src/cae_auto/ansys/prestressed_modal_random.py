@@ -28,6 +28,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from ._iron_helpers import iron_number as _iron_number
 from .materials_import import (
     LinearElasticMaterial,
     MultiMaterialStaticSetup,
@@ -1295,10 +1296,6 @@ except Exception as exc:
 
 write_json("results_after_update.json", OUT)
 '''
-
-
-def _iron_number(value: float) -> str:
-    return repr(float(value))
 
 
 def render_prestressed_modal_random_setup(

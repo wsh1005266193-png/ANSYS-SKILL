@@ -1,0 +1,162 @@
+{
+  "$defs": {
+    "PlanIssue": {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "severity",
+        "message"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "analysis_chain": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "blockers": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "bolt_resolution": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "case_id": {
+      "type": "string"
+    },
+    "chain_audit": {
+      "type": "object"
+    },
+    "chain_gate": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "chain_options": {
+      "items": {},
+      "type": "array"
+    },
+    "inventory_exists": {
+      "type": "boolean"
+    },
+    "inventory_path": {
+      "type": "string"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/$defs/PlanIssue"
+      },
+      "type": "array"
+    },
+    "materials_count": {
+      "type": "integer"
+    },
+    "mesh_gate": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "missing_selection_rules": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "modal_plan": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "model_exists": {
+      "type": "boolean"
+    },
+    "model_path": {
+      "type": "string"
+    },
+    "next_action": {
+      "type": "string"
+    },
+    "next_action_label_zh": {
+      "type": "string"
+    },
+    "one_shot_supported": {
+      "type": "boolean"
+    },
+    "preflight_version": {
+      "type": "string"
+    },
+    "recommended_command": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "requested_families": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "required_confirmations": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "required_selectors": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "route_error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "single_route": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "workflow_plan": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "case_id",
+    "next_action",
+    "one_shot_supported",
+    "issues",
+    "blockers"
+  ],
+  "title": "PlanResult",
+  "type": "object"
+}

@@ -22,6 +22,11 @@ from cae_auto.ansys.modal_random import (
 )
 from cae_auto.contract.models import CaseSpec
 from cae_auto.materials import MaterialLibraryError, resolve_structural_material
+from cae_auto.planning._common import (
+    default_result_prefix,
+    face_owner_indices,
+    material_label,
+)
 from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
@@ -105,28 +110,15 @@ def _unsupported_fields(case: CaseSpec) -> list[str]:
 
 
 def _material_label(case: CaseSpec, grade: str | None) -> str:
-    if grade and grade.isascii() and 0 < len(grade) <= 64:
-        return grade
-    stem = re.sub(r"[^A-Za-z0-9_]", "_", case.case_id)
-    if not stem or not stem[0].isalnum():
-        stem = "case_" + stem
-    return stem[:59] + "_mat1"
+    return material_label(case.case_id, grade)
 
 
 def _default_result_prefix(case_id: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9]+", "_", case_id).strip("_")
-    if not cleaned:
-        cleaned = "case"
-    return f"rv_{cleaned}"[:64]
+    return default_result_prefix(case_id, "rv")
 
 
 def _face_owner_indices(inventory: dict[str, Any]) -> dict[int, int]:
-    owners: dict[int, int] = {}
-    for body in inventory["bodies"]:
-        index = body["index"]
-        for face in body.get("faces", []):
-            owners[int(face["id"])] = int(index)
-    return owners
+    return face_owner_indices(inventory, coerce_index_first=False)
 
 
 def build_modal_random_setup_from_case(

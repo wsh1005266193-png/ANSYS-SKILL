@@ -8,6 +8,7 @@ from typing import Any
 from cae_auto.ansys.thermal_structural import ThermalStructuralSetup
 from cae_auto.contract.models import CaseSpec
 from cae_auto.materials import material_library_has_grade
+from cae_auto.planning._common import face_owner
 from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
@@ -43,11 +44,7 @@ class ResolvedCoupledThermalCase:
 
 
 def _face_owner(inventory: dict[str, Any]) -> dict[int, int]:
-    return {
-        int(face["id"]): int(body["index"])
-        for body in inventory["bodies"]
-        for face in body.get("faces", [])
-    }
+    return face_owner(inventory)
 
 
 def build_coupled_thermal_structural_from_case(

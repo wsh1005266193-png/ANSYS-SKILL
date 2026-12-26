@@ -34,6 +34,7 @@ from dataclasses import dataclass
 
 from cae_auto.engineering_data import material_xml_for_override
 
+from ._iron_helpers import is_finite_number as _finite_number, validate_face_ids
 from .materials_import import LinearElasticMaterial, build_matml_library
 from .mechanical_bolts import BeamBoltEquivalent
 from .mechanical_static import SingleMaterialOverride
@@ -181,17 +182,8 @@ class MechanicalStaticLoadsSetup:
                 raise ValueError(f"bolt_body_pairs 的参考/移动实体不能相同: {pair!r}")
 
 
-def _finite_number(value: object) -> bool:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    return math.isfinite(float(value))
-
-
 def _validate_face_ids(face_ids: tuple[int, ...], label: str) -> None:
-    if not face_ids or any(isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in face_ids):
-        raise ValueError(f"{label} 必须非空且为非负整数")
-    if len(set(face_ids)) != len(face_ids):
-        raise ValueError(f"{label} 不能重复")
+    validate_face_ids(face_ids, label)
 
 
 def gravity_components_for_act(gravity: GravityLoad) -> tuple[float, float, float]:

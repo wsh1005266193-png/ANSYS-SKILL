@@ -54,6 +54,11 @@ from cae_auto.materials import (
     material_library_has_grade,
     resolve_structural_material,
 )
+from cae_auto.planning._common import (
+    is_finite_number as _is_finite_number,
+    material_label,
+    unsupported_case_fields,
+)
 from cae_auto.planning.static_resolver import SelectionAudit
 from cae_auto.planning.thermal_resolver import (
     ThermalBoundaryConflict,
@@ -116,56 +121,31 @@ class ResolvedTransientThermalCase:
         }
 
 
-def _is_finite_number(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
+def _material_label(case: CaseSpec) -> str:
+    return material_label(
+        case.case_id, case.materials[0].grade, reject_unstripped=True
     )
 
 
-def _material_label(case: CaseSpec) -> str:
-    grade = case.materials[0].grade
-    if (
-        isinstance(grade, str)
-        and grade.isascii()
-        and 1 <= len(grade) <= 64
-        and grade == grade.strip()
-    ):
-        return grade
-    stem = re.sub(r"[^A-Za-z0-9_]", "_", case.case_id)
-    if not stem or not stem[0].isalnum():
-        stem = "case_" + stem
-    return stem[:59] + "_mat1"
-
-
 def _unsupported_fields(case: CaseSpec) -> list[str]:
-    unsupported: list[str] = []
-    if case.loads:
-        unsupported.append(f"loads({len(case.loads)})")
-    if case.gravity is not None:
-        unsupported.append("gravity")
-    if case.bolts:
-        unsupported.append(f"bolts({len(case.bolts)})")
-    if case.random_vibration is not None:
-        unsupported.append("random_vibration")
-    if case.shock is not None:
-        unsupported.append("shock")
-    if case.coupling is not None:
-        unsupported.append(f"coupling({case.coupling!r})")
-    if case.harmonic_response is not None:
-        unsupported.append("harmonic_response")
-    if case.transient_structural is not None:
-        unsupported.append("transient_structural")
-    if case.fatigue is not None:
-        unsupported.append("fatigue")
-    if case.topology_optimization is not None:
-        unsupported.append("topology_optimization")
-    if case.workflow is not None:
-        unsupported.append("workflow")
-    if case.requested_metrics:
-        unsupported.append(f"requested_metrics({len(case.requested_metrics)})")
-    return unsupported
+    return unsupported_case_fields(
+        case,
+        order=(
+            "loads",
+            "gravity",
+            "bolts",
+            "random_vibration",
+            "shock",
+            "coupling",
+            "harmonic_response",
+            "transient_structural",
+            "fatigue",
+            "topology_optimization",
+            "workflow",
+            "requested_metrics",
+        ),
+        coupling="parens",
+    )
 
 
 def _resolve_material_override(

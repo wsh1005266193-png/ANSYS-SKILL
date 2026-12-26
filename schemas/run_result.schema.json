@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "analysis": {
+      "type": "string"
+    },
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "case_id": {
+      "type": "string"
+    },
+    "duration_s": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "input_hashes": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "manifest_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "manifest_verified": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "mesh_decision": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "metrics": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "run_dir": {
+      "type": "string"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "timing": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "transport_ok": {
+      "type": "boolean"
+    },
+    "verification": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "case_id",
+    "run_id",
+    "analysis",
+    "status",
+    "run_dir",
+    "manifest_path",
+    "manifest_verified",
+    "transport_ok",
+    "duration_s"
+  ],
+  "title": "RunResult",
+  "type": "object"
+}

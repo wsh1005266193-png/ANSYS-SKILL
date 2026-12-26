@@ -49,6 +49,7 @@ import json
 import math
 from dataclasses import dataclass
 
+from ._iron_helpers import is_finite_number as _finite_number
 from .mechanical_static import SingleMaterialOverride
 from .mechanical_static_loads import MechanicalStaticLoadsSetup
 from .mesh_script import MeshOptions, render_mesh_block
@@ -93,12 +94,6 @@ FATIGUE_SPECTRAL_METHOD_ENUMS: dict[str, tuple[str, str]] = {
 }
 
 DEFAULT_INFINITE_LIFE_CYCLES = 1.0e9
-
-
-def _finite_number(value: object) -> bool:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    return math.isfinite(float(value))
 
 
 def loading_type_readback_label(loading_type: str) -> str:

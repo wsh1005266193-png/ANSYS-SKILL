@@ -28,6 +28,7 @@ import math
 import re
 from dataclasses import dataclass
 
+from ._iron_helpers import iron_number as _iron_number
 from .mechanical_static import SingleMaterialOverride
 from .mechanical_static_loads import ForceLoad, GravityLoad, PressureLoad, _finite_number, _validate_face_ids
 from .mesh_script import MeshOptions, render_mesh_block
@@ -1315,10 +1316,6 @@ except Exception as exc:
 
 write_json("results_after_update.json", OUT)
 '''
-
-
-def _iron_number(value: float) -> str:
-    return repr(float(value))
 
 
 def _iron_optional_number(value: float | None) -> str:

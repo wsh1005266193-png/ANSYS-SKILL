@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "ChainEntry": {
+      "properties": {
+        "chain_id": {
+          "type": "string"
+        },
+        "edges": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "feasibility": {
+          "type": "string"
+        },
+        "implemented": {
+          "type": "boolean"
+        },
+        "link_type": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "required_inputs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "route": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title_zh": {
+          "type": "string"
+        },
+        "verified": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "chain_id",
+        "title_zh",
+        "steps",
+        "status",
+        "feasibility"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "chains": {
+      "items": {
+        "$ref": "#/$defs/ChainEntry"
+      },
+      "type": "array"
+    },
+    "shared_model": {
+      "type": "object"
+    },
+    "status": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "chains"
+  ],
+  "title": "ChainsResponse",
+  "type": "object",
+  "x-required-inputs": [
+    "fatigue",
+    "gravity",
+    "harmonic_response",
+    "loads",
+    "materials",
+    "random_vibration",
+    "shock",
+    "supports",
+    "thermal",
+    "topology_optimization",
+    "transient_structural",
+    "transient_thermal"
+  ]
+}

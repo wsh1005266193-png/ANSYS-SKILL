@@ -190,3 +190,9 @@ $py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 READM
 - 链状态与证据：`supported` 仅用于离线测试 + v252 真机均通过的链（见 `docs/VERIFIED_MATRIX.md`）；`implemented_unverified` 为已实现但未真机通过；`planned` 为可成链未实现；`infeasible` 为物理/语义不可成立。旧 `workflow`-only 输入仍兼容（warnings 含 `legacy_chain_compat`）。
 - 共享模型组使用顶层分析块给各分析独立输入；不能把有结果传递的组合（如 static→modal 预应力、steady→transient 初温）配成 `shared_model`；共享组 setup/readback 会检查 `result_transfer_detected=false`。
 - 新增模板/示例：`docs/WORKFLOW_CHAINS.md` §8、`GLOSSARY.md`、`docs/ADDING_CHAIN.md`、`docs/ROADMAP.md`；验证矩阵见 `docs/VERIFIED_MATRIX.md`。
+
+## CLI 通用参数与跨仓契约（v1.3.8 阶段 2，2026-12-26）
+
+- `--json-out <path>`：所有 `cae_auto` 子命令（含 `material-library list/sync/add`、`mesh-structural`/`mesh-thermal`、`plan`/`run-case`/`doctor` 等）可用。stdout 输出保持原样（默认行为不变）；最终 JSON 通过「同目录临时文件 + fsync + os.replace」原子写入指定文件。拒绝/失败路径同样写合法 JSON（`{"status":"rejected"|"failed",...}`）；非 JSON 输出（如 `doctor --format markdown`）写 `{"status":"unparsed","raw":...}`（raw 上限 64 KiB 字节）。写盘失败（目录不存在、目标不是普通文件、replace 失败）只在 stderr 打印 `json_out_error: ...`，不改变原退出码与 stdout，且不会留下临时文件。独立 UI 对支持该选项的 Core 自动追加 `--json-out` 并优先读取落盘 JSON；旧 Core 或文件缺失/非法时回退 stdout 解析。
+- Agent 执行器模板：保留 `{prompt}` 单参数替换（未含占位符时仍自动追加 prompt）；新增 `{prompt_file}`：把原始 prompt 以 UTF-8 写入每个任务独立临时文件并传路径（适合长 prompt 与 `.cmd`/`.bat` 模板）。任务成功退出后清理该临时文件；失败/取消/超时保留并在任务日志中记录路径。
+- JSON Schema 单一来源：`scripts/export_schemas.py` 导出 `schemas/case_spec.schema.json`、`chains_response.schema.json`、`plan_result.schema.json`、`run_result.schema.json`（`--check` 校验是否最新）；UI 用 `scripts/generate-types.mjs` 生成 `src/types/generated.ts` 并用测试校验物理域区块映射与 Core 链目录不漂移。

@@ -17,6 +17,7 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from ._iron_helpers import iron_string as _iron_string
 from .runtime import SolverLease, workbench_executable
 from .run_staging import write_runner_scripts
 
@@ -57,14 +58,6 @@ def _terminate_process_tree(proc: subprocess.Popen) -> None:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         except (OSError, ProcessLookupError):
             pass
-
-
-def _iron_string(value: str | Path) -> str:
-    # JSON strings are valid IronPython string literals for ASCII paths.
-    text = str(value)
-    if not text.isascii():
-        raise ValueError(f"Workbench 批处理路径/模板必须为 ASCII: {text!r}")
-    return json.dumps(text)
 
 
 def substitute_run_tokens(
@@ -342,6 +335,7 @@ def run_workbench_mechanical_batch(
         raise FileNotFoundError(f"geometry_file 不存在: {geometry}")
     if not finalize_update and mech_readback_script is not None:
         raise ValueError("finalize_update=False 时不能提供 mech_readback_script")
+    run_dir_created = False
     if input_prepared:
         input_dir = run_dir / "input"
         if not run_dir.is_dir() or not input_dir.is_dir():
@@ -353,6 +347,7 @@ def run_workbench_mechanical_batch(
         if run_dir.exists():
             raise FileExistsError(f"round_dir 已存在，拒绝覆盖旧证据: {run_dir}")
         run_dir.mkdir(parents=True)
+        run_dir_created = True
         input_dir = run_dir / "input"
         input_dir.mkdir()
         staged_name = geometry.name if geometry.name.isascii() else f"model{geometry.suffix.lower()}"
@@ -390,54 +385,63 @@ def run_workbench_mechanical_batch(
     timed_out = False
     lease_timeout_s = max(0.0, deadline - time.monotonic())
     lease_started = time.monotonic()
-    with SolverLease(f"cae_auto:{run_dir.name}", timeout_s=lease_timeout_s):
-        lease_acquired = time.monotonic()
-        lease_wait_s = round(lease_acquired - lease_started, 3)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError(
-                f"等待求解租约后已耗尽总超时预算 {timeout_s}s，未启动 Workbench: {run_dir}"
-            )
-        with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-            popen_kwargs: dict[str, object] = {
-                "cwd": str(run_dir),
-                "stdout": stdout,
-                "stderr": stderr,
-                "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            }
-            if os.name != "nt":
-                popen_kwargs["start_new_session"] = True
-            proc = subprocess.Popen(
-                [str(exe), "-B", "-R", str(journal_path)],
-                **popen_kwargs,
-            )
-            returncode = None
-            cleaned = False
-            try:
+    workbench_started = False
+    try:
+        with SolverLease(f"cae_auto:{run_dir.name}", timeout_s=lease_timeout_s):
+            lease_acquired = time.monotonic()
+            lease_wait_s = round(lease_acquired - lease_started, 3)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"等待求解租约后已耗尽总超时预算 {timeout_s}s，未启动 Workbench: {run_dir}"
+                )
+            with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+                popen_kwargs: dict[str, object] = {
+                    "cwd": str(run_dir),
+                    "stdout": stdout,
+                    "stderr": stderr,
+                    "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                }
+                if os.name != "nt":
+                    popen_kwargs["start_new_session"] = True
+                proc = subprocess.Popen(
+                    [str(exe), "-B", "-R", str(journal_path)],
+                    **popen_kwargs,
+                )
+                workbench_started = True
+                returncode = None
+                cleaned = False
                 try:
-                    returncode = proc.wait(timeout=remaining)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
-                    _terminate_process_tree(proc)
                     try:
-                        returncode = proc.wait(timeout=30)
+                        returncode = proc.wait(timeout=remaining)
                     except subprocess.TimeoutExpired:
-                        proc.kill()
+                        timed_out = True
+                        _terminate_process_tree(proc)
                         try:
-                            returncode = proc.wait(timeout=5)
-                        except subprocess.TimeoutExpired as exc:
-                            cleaned = True
-                            raise RuntimeError(
-                                f"Workbench 进程 {proc.pid} 在终止进程树/kill 后仍未退出"
-                            ) from exc
-                    cleaned = True
-            finally:
-                if not cleaned and returncode is None:
-                    _terminate_process_tree(proc)
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
+                            returncode = proc.wait(timeout=30)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            try:
+                                returncode = proc.wait(timeout=5)
+                            except subprocess.TimeoutExpired as exc:
+                                cleaned = True
+                                raise RuntimeError(
+                                    f"Workbench 进程 {proc.pid} 在终止进程树/kill 后仍未退出"
+                                ) from exc
+                        cleaned = True
+                finally:
+                    if not cleaned and returncode is None:
+                        _terminate_process_tree(proc)
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+    except BaseException:
+        if run_dir_created and not workbench_started:
+            from cae_auto.meshing.common.run_support import discard_partial_run_dir
+
+            discard_partial_run_dir(run_dir)
+        raise
     log_path = run_dir / "journal_log.txt"
     journal_log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
     solver_exec_s = round(time.monotonic() - lease_acquired, 3)

@@ -25,6 +25,7 @@ from cae_auto.ansys.fatigue_static import (
     stress_component_readback_label,
 )
 from cae_auto.contract.models import CaseSpec, FatigueSpec
+from cae_auto.planning._common import unsupported_case_fields
 from cae_auto.planning.static_loads_resolver import build_static_loads_setup_from_case
 from cae_auto.planning.static_resolver import SelectionAudit, StaticMappingError
 
@@ -96,27 +97,28 @@ class ResolvedFatigueStaticCase:
 
 
 def _unsupported_fields(case: CaseSpec, fatigue: FatigueSpec) -> list[str]:
-    unsupported: list[str] = []
-    if case.workflow is not None:
-        unsupported.append(f"workflow({len(case.workflow)} steps; 单组 static->fatigue resolver 不解析 workflow)")
-    if case.random_vibration is not None:
-        unsupported.append("random_vibration")
-    if case.shock is not None:
-        unsupported.append("shock")
-    if case.thermal is not None:
-        unsupported.append("thermal")
-    if case.bolts:
-        unsupported.append(f"bolts({len(case.bolts)})")
-    if case.coupling is not None:
-        unsupported.append(f"coupling={case.coupling!r}")
-    if case.harmonic_response is not None:
-        unsupported.append("harmonic_response")
-    if case.transient_structural is not None:
-        unsupported.append("transient_structural")
-    if case.topology_optimization is not None:
-        unsupported.append("topology_optimization")
-    if case.requested_metrics:
-        unsupported.append(f"requested_metrics({len(case.requested_metrics)})")
+    workflow_text = (
+        f"workflow({len(case.workflow)} steps; 单组 static->fatigue resolver 不解析 workflow)"
+        if case.workflow is not None
+        else "workflow"
+    )
+    unsupported = unsupported_case_fields(
+        case,
+        order=(
+            "workflow",
+            "random_vibration",
+            "shock",
+            "thermal",
+            "bolts",
+            "coupling",
+            "harmonic_response",
+            "transient_structural",
+            "topology_optimization",
+            "requested_metrics",
+        ),
+        coupling="equals",
+        workflow_text=workflow_text,
+    )
     if fatigue.loading_type == "history":
         unsupported.append(
             "fatigue.loading_type=history（Static upstream 没有载荷历程/HistoryDataLocation 输入）"

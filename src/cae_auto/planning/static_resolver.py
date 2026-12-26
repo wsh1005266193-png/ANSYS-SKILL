@@ -21,6 +21,10 @@ from cae_auto.contract.models import (
     SelectionRule,
 )
 from cae_auto.materials import MaterialLibraryError, resolve_structural_material
+from cae_auto.planning._common import (
+    assert_faces_on_active_bodies,
+    material_label,
+)
 from cae_auto.planning.scope_guard import unsupported_top_level_fields
 
 
@@ -67,13 +71,7 @@ class ResolvedStaticCase:
 
 def _static_material_label(case: CaseSpec) -> str:
     """Return an ASCII label of at most 64 characters for the material override."""
-    grade = case.materials[0].grade
-    if grade and grade.isascii() and 1 <= len(grade) <= 64:
-        return grade
-    stem = re.sub(r"[^A-Za-z0-9_]", "_", case.case_id)
-    if not stem or not stem[0].isalnum():
-        stem = "case_" + stem
-    return stem[:59] + "_mat1"
+    return material_label(case.case_id, case.materials[0].grade)
 
 
 def _assert_faces_on_active_bodies(
@@ -83,19 +81,9 @@ def _assert_faces_on_active_bodies(
     selector: str,
 ) -> None:
     """Reject selections on suppressed/non-active bodies instead of letting Mechanical drop them."""
-    owners: dict[int, int] = {}
-    for body in inventory.get("bodies", []) or []:
-        if not isinstance(body, dict):
-            continue
-        for face in body.get("faces", []) or []:
-            if isinstance(face, dict) and isinstance(face.get("id"), int):
-                owners[face["id"]] = body.get("index")
-    active = set(active_body_ids)
-    foreign = [face_id for face_id in face_ids if owners.get(face_id) not in active]
-    if foreign:
-        raise SelectionResolutionError(
-            f"{selector} 选中了未激活实体上的面: {foreign}；active_bodies={sorted(active)}"
-        )
+    assert_faces_on_active_bodies(
+        face_ids, active_body_ids, inventory, selector, tolerant=True
+    )
 
 
 def assert_active_bodies_not_suppressed(

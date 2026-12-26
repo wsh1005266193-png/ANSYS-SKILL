@@ -38,6 +38,7 @@ from cae_auto.contract.models import (
 )
 
 from .static_loads_resolver import build_static_loads_setup_from_case
+from ._common import assert_faces_on_active_bodies
 from .static_resolver import (
     MissingSelectionRule,
     SelectionAudit,
@@ -96,18 +97,14 @@ def _assert_faces_on_active_bodies(
     inventory: dict[str, Any],
     selector: str,
 ) -> None:
-    owners: dict[int, int] = {}
-    for body in inventory.get("bodies", []):
-        for face in body.get("faces", []):
-            face_id = face.get("id")
-            if isinstance(face_id, int) and not isinstance(face_id, bool):
-                owners[face_id] = body.get("index")
-    active = set(active_body_ids)
-    foreign = [face_id for face_id in face_ids if owners.get(face_id) not in active]
-    if foreign:
-        raise SelectionResolutionError(
-            f"{selector} 选中了未激活实体上的面: {foreign}；active_bodies={sorted(active)}"
-        )
+    assert_faces_on_active_bodies(
+        face_ids,
+        active_body_ids,
+        inventory,
+        selector,
+        missing_bodies_ok=True,
+        reject_bool_ids=True,
+    )
 
 
 def build_topology_static_setup_from_case(

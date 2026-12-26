@@ -14,6 +14,7 @@ from cae_auto.materials import (
     material_library_has_grade,
     resolve_structural_material,
 )
+from cae_auto.planning._common import face_owner, material_label
 from cae_auto.planning.scope_guard import unsupported_top_level_fields
 from cae_auto.planning.static_resolver import (
     MissingSelectionRule,
@@ -54,11 +55,8 @@ class ResolvedModalShockCase:
 
 
 def _face_owners(inventory: dict[str, Any]) -> dict[int, int]:
-    return {
-        int(face["id"]): int(body["index"])
-        for body in inventory["bodies"]
-        for face in body.get("faces", [])
-    }
+    # 保留旧 dict comprehension 的逐面 key-first 求值与异常优先级。
+    return face_owner(inventory)
 
 
 def build_modal_shock_setup_from_case(
@@ -108,14 +106,7 @@ def build_modal_shock_setup_from_case(
             raise UnsupportedModalShockScope(
                 "SRS 只应用 E/nu/rho，不能静默忽略已给材料字段: " + ", ".join(unapplied)
             )
-        stem = re.sub(r"[^A-Za-z0-9_]", "_", case.case_id)
-        if not stem or not stem[0].isalnum():
-            stem = "case_" + stem
-        label = (
-            material.grade
-            if material.grade and material.grade.isascii() and 0 < len(material.grade) <= 64
-            else stem[:59] + "_mat1"
-        )
+        label = material_label(case.case_id, material.grade)
         material_override = SingleMaterialOverride(
             label=label,
             youngs_modulus_Pa=float(props.youngs_modulus_Pa),

@@ -43,6 +43,7 @@ from cae_auto.ansys.mechanical_static_loads import (
 from cae_auto.contract.models import CaseSpec
 from cae_auto.materials import MaterialLibraryError, resolve_structural_material
 
+from ._common import assert_faces_on_active_bodies, material_label
 from .static_resolver import (
     MissingExplicitMaterialProperties,
     SelectionAudit,
@@ -75,13 +76,7 @@ class ResolvedStaticLoadsCase:
 
 def _material_label(case: CaseSpec) -> str:
     """Return an ASCII label of at most 64 characters for the material override."""
-    grade = case.materials[0].grade
-    if grade and grade.isascii() and 1 <= len(grade) <= 64:
-        return grade
-    stem = re.sub(r"[^A-Za-z0-9_]", "_", case.case_id)
-    if not stem or not stem[0].isalnum():
-        stem = "case_" + stem
-    return stem[:59] + "_mat1"
+    return material_label(case.case_id, case.materials[0].grade)
 
 
 def _assert_faces_on_active_bodies(
@@ -91,16 +86,7 @@ def _assert_faces_on_active_bodies(
     selector: str,
 ) -> None:
     """Reject selections on suppressed bodies instead of letting Mechanical drop them."""
-    owners: dict[int, int] = {}
-    for body in inventory["bodies"]:
-        for face in body.get("faces", []):
-            owners[face["id"]] = body["index"]
-    active = set(active_body_ids)
-    foreign = [face_id for face_id in face_ids if owners.get(face_id) not in active]
-    if foreign:
-        raise SelectionResolutionError(
-            f"{selector} 选中了未激活实体上的面: {foreign}；active_bodies={sorted(active)}"
-        )
+    assert_faces_on_active_bodies(face_ids, active_body_ids, inventory, selector)
 
 
 def build_static_loads_setup_from_case(

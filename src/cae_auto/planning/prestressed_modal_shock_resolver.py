@@ -23,6 +23,7 @@ from typing import Any
 
 from cae_auto.ansys.prestressed_modal_shock import PrestressedModalShockSetup
 from cae_auto.contract.models import CaseSpec
+from cae_auto.planning._common import face_owner_indices, load_summary
 from cae_auto.planning.modal_shock_resolver import build_modal_shock_setup_from_case
 from cae_auto.planning.static_loads_resolver import build_static_loads_setup_from_case
 from cae_auto.planning.static_resolver import SelectionAudit
@@ -276,23 +277,8 @@ def build_prestressed_modal_shock_setup_from_case(
 
 
 def _face_owner_indices(inventory: dict[str, Any]) -> dict[int, int]:
-    owners: dict[int, int] = {}
-    for body in inventory.get("bodies", []):
-        index = int(body["index"])
-        for face in body.get("faces", []):
-            owners[int(face["id"])] = index
-    return owners
+    return face_owner_indices(inventory, missing_bodies_ok=True)
 
 
 def _load_summary(static_setup: Any) -> str:
-    parts: list[str] = []
-    if static_setup.gravity is not None:
-        parts.append(
-            "gravity="
-            f"{list(static_setup.gravity.acceleration_vector_m_s2())} m/s^2"
-        )
-    if static_setup.forces:
-        parts.append(f"forces={len(static_setup.forces)}")
-    if static_setup.pressures:
-        parts.append(f"pressures={len(static_setup.pressures)}")
-    return ", ".join(parts) if parts else "none"
+    return load_summary(static_setup)

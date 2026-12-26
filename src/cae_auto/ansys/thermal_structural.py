@@ -44,32 +44,17 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ._iron_helpers import (
+    check_face_ids as _check_face_ids,
+    iron_string as _iron_string,
+    is_finite_number as _is_finite_number,
+    parse_quantity_string,
+    render_template,
+)
 from .mesh_script import MeshOptions, render_mesh_block
 from .runtime import SolverLease, workbench_executable
 from .workbench_batch import WorkbenchBatchResult, render_unit_sync_script
 from .run_staging import write_runner_scripts
-
-
-def _is_finite_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
-
-
-def _check_face_ids(name: str, ids: tuple[int, ...], *, allow_empty: bool) -> None:
-    if not isinstance(ids, (tuple, list)):
-        raise ValueError(f"{name} 必须是整数元组/列表，实际类型 {type(ids).__name__}")
-    if not ids:
-        if allow_empty:
-            return
-        raise ValueError(f"{name} 不能为空")
-    seen: set[int] = set()
-    for item in ids:
-        if isinstance(item, bool) or not isinstance(item, int):
-            raise ValueError(f"{name} 只能包含整数，实际含 {item!r}")
-        if item < 0:
-            raise ValueError(f"{name} 不能含负数，实际含 {item}")
-        if item in seen:
-            raise ValueError(f"{name} 不能重复，重复项 {item}")
-        seen.add(item)
 
 
 @dataclass(frozen=True)
@@ -205,22 +190,9 @@ def bar_free_expansion_1d(
     }
 
 
+# 保留原模块级常量供外部/测试直接引用；解析实现统一在 _iron_helpers。
 _NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?"
 _QUANTITY_RE = re.compile(rf"^\s*({_NUMBER})\s*\[([^\]]+)\]\s*$")
-
-
-def parse_quantity_string(text: str) -> tuple[float, str]:
-    """Parse a Mechanical quantity string like ``-6.9E-05 [m]`` or ``0. [Pa]``."""
-
-    if not isinstance(text, str):
-        raise TypeError("quantity text 必须是 str")
-    match = _QUANTITY_RE.match(text)
-    if match is None:
-        raise ValueError(f"无法解析带单位的 Mechanical 量: {text!r}")
-    value = float(match.group(1))
-    if not math.isfinite(value):
-        raise ValueError(f"Mechanical 量不是有限数: {text!r}")
-    return value, match.group(2).strip()
 
 
 def relative_error(actual: float, expected: float) -> float:
@@ -1199,16 +1171,7 @@ _TOKEN_PATTERN = re.compile(r"@[A-Z0-9_]+@")
 
 
 def _render_template(template: str, replacements: dict[str, str], allowed_leftover: tuple[str, ...]) -> str:
-    script = template
-    for token, value in replacements.items():
-        script = script.replace(token, value)
-    leftover = sorted(set(_TOKEN_PATTERN.findall(script)))
-    unexpected = [token for token in leftover if token not in allowed_leftover]
-    if unexpected:
-        raise RuntimeError(f"渲染后仍残留未替换占位符: {unexpected!r}")
-    if not script.isascii():
-        raise RuntimeError("生成的 Mechanical 脚本不是 ASCII")
-    return script
+    return render_template(template, replacements, allowed_leftover)
 
 
 def render_thermal_structural_setup(
@@ -1448,13 +1411,6 @@ except Exception as exc:
         pass
     write_text(os.path.join(ROUND_DIR, "FAILED"), repr(exc))
 '''
-
-
-def _iron_string(value: str | Path) -> str:
-    text = str(value)
-    if not text.isascii():
-        raise ValueError(f"Workbench 批处理路径/模板必须为 ASCII: {text!r}")
-    return json.dumps(text)
 
 
 def render_thermal_structural_journal(

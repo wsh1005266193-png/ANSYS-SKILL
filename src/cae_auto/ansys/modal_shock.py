@@ -26,6 +26,12 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ._iron_helpers import (
+    iron_number as _iron_number,
+    iron_path as _iron_path,
+    is_finite_number as _is_finite_number,
+    is_int as _is_int,
+)
 from .modal_random import (
     OUTPUT_DIRECTIONAL_DEFORMATION,
     OUTPUT_EQUIVALENT_STRESS,
@@ -41,14 +47,6 @@ from .run_staging import write_runner_scripts
 ALLOWED_OUTPUTS = (OUTPUT_DIRECTIONAL_DEFORMATION, OUTPUT_EQUIVALENT_STRESS)
 ALLOWED_MODE_COMBINATIONS = ("CQC", "SRSS")
 STANDARD_GRAVITY_M_S2 = 9.80665
-
-
-def _is_finite_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
-
-
-def _is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
 
 
 @dataclass(frozen=True)
@@ -1240,10 +1238,6 @@ write_json("results_after_update.json", OUT)
 '''
 
 
-def _iron_number(value: float) -> str:
-    return repr(float(value))
-
-
 def render_modal_shock_setup(
     config: ModalShockSetup, *, mesh_options: MeshOptions | None = None
 ) -> str:
@@ -1484,13 +1478,6 @@ except Exception as exc:
         pass
     write_text(os.path.join(ROUND_DIR, "FAILED"), repr(exc))
 '''
-
-
-def _iron_path(value: str | Path) -> str:
-    text = str(value)
-    if not text.isascii():
-        raise ValueError(f"Workbench 批处理路径必须为 ASCII: {text!r}")
-    return json.dumps(text)
 
 
 def render_modal_shock_journal(

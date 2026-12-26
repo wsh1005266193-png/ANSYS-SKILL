@@ -33,6 +33,12 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ._iron_helpers import (
+    iron_number as _iron_number,
+    iron_path as _iron_path,
+    is_finite_number as _is_finite_number,
+    render_template,
+)
 from .mechanical_static_loads import MechanicalStaticLoadsSetup
 from .mesh_script import MeshOptions, render_mesh_block
 from .modal_shock import (
@@ -43,14 +49,6 @@ from .modal_shock import (
 from .run_staging import write_runner_scripts
 from .runtime import SolverLease, workbench_executable
 from .workbench_batch import WorkbenchBatchResult
-
-
-def _is_finite_number(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
-    )
 
 
 @dataclass(frozen=True)
@@ -1407,20 +1405,12 @@ write_json("results_after_update.json", OUT)
 def _render_template(
     template: str, replacements: dict[str, str], allowed_leftover: tuple[str, ...]
 ) -> str:
-    script = template
-    for token, value in replacements.items():
-        script = script.replace(token, value)
-    leftover = sorted(set(re.findall(r"@[A-Z0-9_]+@", script)))
-    unexpected = [token for token in leftover if token not in allowed_leftover]
-    if unexpected:
-        raise RuntimeError(f"生成的脚本含未替换占位符: {unexpected!r}")
-    if not script.isascii():
-        raise RuntimeError("生成的 Mechanical 脚本不是 ASCII")
-    return script
-
-
-def _iron_number(value: float) -> str:
-    return repr(float(value))
+    return render_template(
+        template,
+        replacements,
+        allowed_leftover,
+        missing_message="生成的脚本含未替换占位符",
+    )
 
 
 def render_prestressed_modal_shock_setup(
@@ -1704,13 +1694,6 @@ except Exception as exc:
         pass
     write_text(os.path.join(ROUND_DIR, "FAILED"), repr(exc))
 '''
-
-
-def _iron_path(value: str | Path) -> str:
-    text = str(value)
-    if not text.isascii():
-        raise ValueError(f"Workbench 批处理路径必须为 ASCII: {text!r}")
-    return json.dumps(text)
 
 
 def render_prestressed_modal_shock_journal(

@@ -21,30 +21,13 @@ import math
 import re
 from dataclasses import dataclass
 
+from ._iron_helpers import check_face_ids as _check_face_ids
 from .mesh_script import MeshOptions, render_mesh_block
 
 
 def _check_finite(name: str, value: float) -> None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"{name} 必须是有限数，实际为 {value!r}")
-
-
-def _check_face_ids(name: str, ids: tuple[int, ...], *, allow_empty: bool) -> None:
-    if not isinstance(ids, (tuple, list)):
-        raise ValueError(f"{name} 必须是整数元组/列表，实际类型 {type(ids).__name__}")
-    if not ids:
-        if allow_empty:
-            return
-        raise ValueError(f"{name} 不能为空")
-    seen: set[int] = set()
-    for item in ids:
-        if isinstance(item, bool) or not isinstance(item, int):
-            raise ValueError(f"{name} 只能包含整数，实际含 {item!r}")
-        if item < 0:
-            raise ValueError(f"{name} 不能含负数，实际含 {item}")
-        if item in seen:
-            raise ValueError(f"{name} 不能重复，重复项 {item}")
-        seen.add(item)
 
 
 @dataclass(frozen=True)

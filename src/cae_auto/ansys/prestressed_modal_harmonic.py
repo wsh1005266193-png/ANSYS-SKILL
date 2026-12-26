@@ -33,6 +33,7 @@ import math
 import re
 from dataclasses import dataclass
 
+from ._iron_helpers import iron_number as _iron_number
 from .harmonic_response import (
     DEFAULT_FORCE_DIRECTION_AXIS,
     OUTPUT_EQUIVALENT_STRESS,
@@ -1471,10 +1472,6 @@ except Exception as exc:
 
 write_json("results_after_update.json", OUT)
 '''
-
-
-def _iron_number(value: float) -> str:
-    return repr(float(value))
 
 
 def render_prestressed_modal_harmonic_setup(

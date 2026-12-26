@@ -33,6 +33,12 @@ import math
 import re
 from dataclasses import dataclass
 
+from ._iron_helpers import (
+    iron_number as _iron_number,
+    is_finite_number as _is_finite_number,
+    is_int as _is_int,
+    parse_quantity_string,
+)
 from .mechanical_static import SingleMaterialOverride
 from .mesh_script import MeshOptions, render_mesh_block
 
@@ -40,14 +46,6 @@ from .mesh_script import MeshOptions, render_mesh_block
 OUTPUT_DIRECTIONAL_DEFORMATION = "directional_deformation"
 OUTPUT_EQUIVALENT_STRESS = "equivalent_stress"
 ALLOWED_OUTPUTS = (OUTPUT_DIRECTIONAL_DEFORMATION, OUTPUT_EQUIVALENT_STRESS)
-
-
-def _is_finite_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
-
-
-def _is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
 
 
 @dataclass(frozen=True)
@@ -1098,10 +1096,6 @@ write_json("results_after_update.json", OUT)
 '''
 
 
-def _iron_number(value: float) -> str:
-    return repr(float(value))
-
-
 def render_modal_random_setup(
     config: ModalRandomSetup, *, mesh_options: MeshOptions | None = None
 ) -> str:
@@ -1249,17 +1243,3 @@ def extract_psd_values(solve_out: str) -> tuple[float, ...]:
     if not values:
         raise ValueError("solve.out 中未找到 PSDVAL 数据行")
     return tuple(values)
-
-
-def parse_quantity_string(text: str) -> tuple[float, str]:
-    """Parse a Mechanical Quantity rendered like ``4.8E-06 [m]``."""
-
-    if not isinstance(text, str):
-        raise TypeError("quantity text 必须是 str")
-    match = re.fullmatch(rf"\s*({_NUMBER})\s*\[([^\]]+)\]\s*", text)
-    if match is None:
-        raise ValueError(f"无法解析带单位的 Mechanical 量: {text!r}")
-    value = float(match.group(1))
-    if not math.isfinite(value):
-        raise ValueError(f"Mechanical 量不是有限数: {text!r}")
-    return value, match.group(2).strip()

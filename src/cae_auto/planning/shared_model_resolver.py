@@ -60,6 +60,12 @@ from cae_auto.materials import (
     material_library_has_grade,
     resolve_structural_material,
 )
+from cae_auto.planning._common import (
+    assert_faces_on_active,
+    face_owner,
+    is_finite_number as _is_finite_number,
+    material_label,
+)
 from cae_auto.planning.static_loads_resolver import (
     build_static_loads_setup_from_case,
 )
@@ -134,42 +140,14 @@ _UNSUPPORTED_FIELDS = (
 _THERMAL_KINDS = ("steady_thermal", "transient_thermal")
 
 
-def _is_finite_number(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
+def _material_label(case: CaseSpec) -> str:
+    return material_label(
+        case.case_id, case.materials[0].grade, reject_unstripped=True
     )
 
 
-def _material_label(case: CaseSpec) -> str:
-    grade = case.materials[0].grade
-    if (
-        isinstance(grade, str)
-        and grade.isascii()
-        and 1 <= len(grade) <= 64
-        and grade == grade.strip()
-    ):
-        return grade
-    stem = re.sub(r"[^A-Za-z0-9_]", "_", case.case_id)
-    if not stem or not stem[0].isalnum():
-        stem = "case_" + stem
-    return stem[:59] + "_mat1"
-
-
 def _face_owner(inventory: dict[str, Any]) -> dict[int, int]:
-    owners: dict[int, int] = {}
-    for body in inventory.get("bodies", []) or []:
-        if not isinstance(body, dict):
-            continue
-        for face in body.get("faces", []) or []:
-            if not isinstance(face, dict):
-                continue
-            try:
-                owners[int(face["id"])] = int(body["index"])
-            except Exception:
-                continue
-    return owners
+    return face_owner(inventory, tolerant=True)
 
 
 def _assert_faces_on_active(
@@ -179,14 +157,14 @@ def _assert_faces_on_active(
     selector: str,
 ) -> None:
     owners = _face_owner(inventory)
-    active = set(active_ids)
-    foreign = [
-        face_id for face_id in face_ids if owners.get(face_id) not in active
-    ]
-    if foreign:
-        raise UnsupportedSharedModelScope(
-            f"{selector} 选中了未激活实体上的面/不存在的面: {foreign}；active_bodies={sorted(active)}"
-        )
+    assert_faces_on_active(
+        face_ids,
+        active_ids,
+        inventory,
+        selector,
+        error_cls=UnsupportedSharedModelScope,
+        owners=owners,
+    )
 
 
 def _dedupe_audits(audits: list[SelectionAudit]) -> tuple[SelectionAudit, ...]:

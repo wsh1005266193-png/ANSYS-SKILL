@@ -58,6 +58,12 @@ from cae_auto.materials import (
     material_library_has_grade,
     resolve_structural_material,
 )
+from cae_auto.planning._common import (
+    assert_faces_on_active,
+    face_owner,
+    is_finite_number as _is_finite_number,
+    material_label,
+)
 from cae_auto.planning.static_loads_resolver import build_static_loads_setup_from_case
 from cae_auto.planning.static_resolver import (
     SelectionAudit,
@@ -116,27 +122,13 @@ _UNSUPPORTED_FIELDS = (
 )
 
 
-def _is_finite_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
-
-
 def _material_label(case: CaseSpec) -> str:
     """ASCII label of at most 64 characters for the unified material override."""
-    grade = case.materials[0].grade
-    if grade and grade.isascii() and 1 <= len(grade) <= 64:
-        return grade
-    stem = re.sub(r"[^A-Za-z0-9_]", "_", case.case_id)
-    if not stem or not stem[0].isalnum():
-        stem = "case_" + stem
-    return stem[:59] + "_mat1"
+    return material_label(case.case_id, case.materials[0].grade)
 
 
 def _face_owner(inventory: dict[str, Any]) -> dict[int, int]:
-    owners: dict[int, int] = {}
-    for body in inventory.get("bodies", []):
-        for face in body.get("faces", []):
-            owners[int(face["id"])] = int(body["index"])
-    return owners
+    return face_owner(inventory, missing_bodies_ok=True)
 
 
 def _assert_faces_on_active(
@@ -146,12 +138,14 @@ def _assert_faces_on_active(
     selector: str,
 ) -> None:
     owners = _face_owner(inventory)
-    active = set(active_ids)
-    foreign = [face_id for face_id in face_ids if owners.get(face_id) not in active]
-    if foreign:
-        raise SelectionResolutionError(
-            f"{selector} 选中了未激活实体上的面/不存在的面: {foreign}；active_bodies={sorted(active)}"
-        )
+    assert_faces_on_active(
+        face_ids,
+        active_ids,
+        inventory,
+        selector,
+        error_cls=SelectionResolutionError,
+        owners=owners,
+    )
 
 
 def _dedupe_audits(audits: list[SelectionAudit]) -> tuple[SelectionAudit, ...]:

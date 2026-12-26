@@ -2,6 +2,26 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [1.3.8] - 2026-12-26
+
+### Changed — 架构治理阶段 1：Core helper 收口（行为等价）
+
+- **底层共享**：新增 `src/cae_auto/_utils.py`（`is_finite_number`/`is_int` 及旧别名）、`src/cae_auto/ansys/_iron_helpers.py`（IronPython 数值/路径/模板渲染、Python 字面量、时间表、ID/面 ID 校验、Mechanical 量解析）与 `src/cae_auto/planning/_common.py`（材料标签、结果前缀、面归属/活动体校验、载荷摘要、未消费字段收集）。
+- **ansys 收口**：`fatigue_static`、`harmonic_response`、`mechanical_bolts`、`mechanical_static_loads`、`mechanical_thermal`、`modal_random`、`modal_shock`、`prestressed_modal_harmonic`/`random`/`shock`/`transient`、`shared_model`、`thermal_static_chain`、`thermal_structural`、`thermal_transient_chain`、`topology_static`、`transient_structural`、`transient_thermal`、`workbench_batch` 删除重复 helper 实现；保留原私有符号别名/薄包装及 monkeypatch 调用点，不改 IronPython 长模板字符串、模板渲染校验、数值/ID 边界与错误文案。
+- **planning 收口**：`coupled_thermal_resolver`、`fatigue_resolver`、`harmonic_resolver`、`modal_random_resolver`、`modal_shock_resolver`、5 个 `prestressed_modal_*_resolver`、`shared_model_resolver`、`static_loads_resolver`、`static_resolver`、`thermal_chain_resolver`、`thermal_resolver`、`thermal_transient_chain_resolver`、`topology_resolver`、`transient_resolver`、`transient_thermal_resolver` 改为调用共享实现或薄包装；保留各 resolver 的字段顺序、`coupling` 三种历史文案、异常类型、`missing_bodies_ok`/`coerce_index_first`/容错/拒绝 bool 等分支差异。
+- **测试**：新增 `tests/unit/test_shared_helpers.py`（19 条）覆盖共享函数等价、旧私有符号、6 处 monkeypatch 调用点及 `modal_shock_resolver` 面归属逐面求值/异常优先级边界；本阶段未改物理求解语义；全量测试与 v252 真机烟测结果见阶段 2/3 测试条。
+
+### Changed — 架构治理阶段 2/3：跨仓契约、模板/路由试点与 M-10（含 v252 真机烟测）
+
+- **CLI `--json-out`**：`cli.py` 为根解析器与全部子命令（含 `material-library` 嵌套命令、`mesh-structural`/`mesh-thermal`）注册可选 `--json-out PATH`；stdout 输出保持原样，最终 JSON 通过同目录临时文件 + fsync + `os.replace` 原子写盘（拒绝/失败路径写合法 JSON；非 JSON 输出封装为 `{"status":"unparsed","raw":...}`，raw 上限 64 KiB；写盘失败只 stderr 警告，不改退出码与 stdout，失败清理临时文件）。新增 `tests/unit/test_cli_json_out.py`（10 条）。
+- **Schema 单一来源**：新增 `scripts/export_schemas.py` 导出 `schemas/case_spec.schema.json`（Pydantic `CaseSpec`）、`chains_response.schema.json`（含 `x-required-inputs`）、`plan_result.schema.json`、`run_result.schema.json`，支持 `--check`；新增 `tests/unit/test_schema_export.py`（7 条，校验产物可重复、覆盖 `preview_case`/`PipelineOutcome`/链目录实际输出）。
+- **Route Registry 影子阶段**：新增 `src/cae_auto/route_registry.py`（`RouteHandler` 协议、`LegacyRouteAdapter`、20 条路由元数据、`StaticLoadsHandler` 包装试点）；不替换 `classify_case`/`_prepare_route`/`_summarize_metrics` 控制流。新增 `tests/unit/test_route_registry.py`（5 条：AST 覆盖、目标可解析、`static_loads` prepare/summarize/evidence 与旧路径等价）。
+- **IronPython 模板抽离试点**：新增 `src/cae_auto/ansys/templates/template_engine.py` 与 `snippets/{clean,kind_of,prefer_engineering_data_material}.py.tmpl`，`harmonic_response.py` 的 setup/readback 模板改为占位符展开；新增 `tests/unit/test_ironpython_snapshots.py`（渲染 SHA-256 字节级快照 + IronPython 2.7 `ipy.exe` 编译检查）。仅试点单模块，未推广到其它模板；**2026-12-26 v252 真机烟测通过**：独立 `harmonic_response`（MSUP）探针 case `run-case` → `succeeded`、`manifest_verified=true`、`transport_ok=true`、modal/harmonic 均 `Solved`（证据 `G:/AI/04_tests/v252_wp9_harmonic_20261226/`，已在 `docs/VERIFIED_MATRIX.md` 登记；未跑全量 `release_check` 矩阵）。
+- **收口补漏**：`convergence.py`、`meshing/backends/mechanical_mesh.py` 的 `_is_finite_number` 收口到 `cae_auto._utils.is_finite_number`（保留旧私有名别名）。
+- **待真机确认清单**：新增 `docs/V252_PENDING_PROBES.md`（M-10 / M-16 / PSD Direction）。
+- **M-10 修复**：`ansys/workbench_batch.py` 记录 `run_dir_created`/`workbench_started`，在 `with SolverLease(...)` 外层捕获异常——仅 standalone（`input_prepared=False`）本次新建且尚未启动 Workbench 前失败时调用 `discard_partial_run_dir(run_dir)` 清理无证据 scaffold；`input_prepared=True` 与正常求解顺序、租约/超时语义、返回结构不变。新增 `tests/unit/test_workbench_batch_lease_cleanup.py`（5 条）；离线探针（修复前残留 → 修复后清理）证据 `G:/AI/04_tests/v252_wp10_probes_20261226/`；修复后 v252 真机 `hr_wp9_02`/最终代码 `hr_wp9_03` 复测均 `succeeded` 且指标与 `hr_wp9_01` 一致。
+- **测试**：全量 `tests/unit -q` → **4056 passed, 1 skipped, 2 warnings**（本段新增 29 条：`--json-out` 10、schema 7、route registry 5、IronPython 快照 2、M-10 清理 5）；`compileall -q src tests/unit` 通过；`scripts/export_schemas.py --check` 最新。
+
 ## [1.3.7] - 2026-12-25
 
 ### Fixed — 评审剩余 P2 分模块清理

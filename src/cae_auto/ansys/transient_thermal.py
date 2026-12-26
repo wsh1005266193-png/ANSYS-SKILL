@@ -27,33 +27,13 @@ import math
 import re
 from dataclasses import dataclass
 
+from ._iron_helpers import (
+    check_face_ids as _check_face_ids,
+    history_lists as _history_lists,
+    history_tuple,
+    is_finite_number as _is_finite_number,
+)
 from .mesh_script import MeshOptions, render_mesh_block
-
-
-def _is_finite_number(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
-    )
-
-
-def _check_face_ids(name: str, ids: tuple[int, ...], *, allow_empty: bool) -> None:
-    if not isinstance(ids, (tuple, list)):
-        raise ValueError(f"{name} 必须是整数元组/列表，实际类型 {type(ids).__name__}")
-    if not ids:
-        if allow_empty:
-            return
-        raise ValueError(f"{name} 不能为空")
-    seen: set[int] = set()
-    for item in ids:
-        if isinstance(item, bool) or not isinstance(item, int):
-            raise ValueError(f"{name} 只能包含整数，实际含 {item!r}")
-        if item < 0:
-            raise ValueError(f"{name} 不能含负数，实际含 {item}")
-        if item in seen:
-            raise ValueError(f"{name} 不能重复，重复项 {item}")
-        seen.add(item)
 
 
 @dataclass(frozen=True)
@@ -153,30 +133,7 @@ def _history_tuple(
     | list[object]
     | None,
 ) -> tuple[TransientThermalHistoryPoint, ...]:
-    if points is None:
-        return ()
-    out: list[TransientThermalHistoryPoint] = []
-    for point in points:
-        if isinstance(point, TransientThermalHistoryPoint):
-            out.append(point)
-        elif isinstance(point, dict):
-            out.append(
-                TransientThermalHistoryPoint(
-                    time_s=point["time_s"], value=point["value"]
-                )
-            )
-        elif hasattr(point, "time_s") and hasattr(point, "value"):
-            out.append(
-                TransientThermalHistoryPoint(
-                    time_s=getattr(point, "time_s"), value=getattr(point, "value")
-                )
-            )
-        else:
-            raise ValueError(
-                "时间表元素必须是 TransientThermalHistoryPoint 或含 time_s/value 的对象，"
-                f"实际为 {point!r}"
-            )
-    return tuple(out)
+    return history_tuple(points, TransientThermalHistoryPoint)
 
 
 @dataclass(frozen=True)
@@ -2054,15 +2011,6 @@ finally:
 
 
 _TOKEN_PATTERN = re.compile(r"@[A-Z0-9_]+@")
-
-
-def _history_lists(
-    history: tuple[TransientThermalHistoryPoint, ...],
-) -> tuple[list[float], list[float]]:
-    return (
-        [float(point.time_s) for point in history],
-        [float(point.value) for point in history],
-    )
 
 
 def render_transient_thermal_setup(

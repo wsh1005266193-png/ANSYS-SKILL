@@ -24,6 +24,7 @@ from typing import Any
 import yaml
 
 from cae_auto import pipeline
+from cae_auto._utils import is_finite_number as _is_finite_number
 from cae_auto.ansys.run_staging import REQUIRED_DELIVERY_FILES
 from cae_auto.contract import load_case_file
 from cae_auto.gci import evaluate_metric_gci, metric_role, summarize_gci
@@ -512,14 +513,6 @@ def _find_reusable_level(
                 return None, reason
         return None, other_reasons[0]
     return None, "no_candidate_levels_found"
-
-
-def _is_finite_number(value: Any) -> bool:
-    return (
-        not isinstance(value, bool)
-        and isinstance(value, (int, float))
-        and math.isfinite(float(value))
-    )
 
 
 def _common_numeric_metric_names(runs: list[dict[str, Any]]) -> list[str]:

@@ -26,8 +26,14 @@ import math
 import re
 from dataclasses import dataclass
 
+from ._iron_helpers import (
+    iron_number as _iron_number,
+    is_finite_number as _is_finite_number,
+    is_int as _is_int,
+)
 from .mechanical_static import SingleMaterialOverride
 from .mesh_script import MeshOptions, render_mesh_block
+from .templates.template_engine import render_with_snippets
 
 
 OUTPUT_TOTAL_DEFORMATION = "total_deformation"
@@ -35,14 +41,6 @@ OUTPUT_EQUIVALENT_STRESS = "equivalent_stress"
 ALLOWED_OUTPUTS = (OUTPUT_TOTAL_DEFORMATION, OUTPUT_EQUIVALENT_STRESS)
 ALLOWED_EXCITATION_TYPES = ("force", "pressure")
 DEFAULT_FORCE_DIRECTION_AXIS = "Y"
-
-
-def _is_finite_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
-
-
-def _is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
 
 
 @dataclass(frozen=True)
@@ -197,47 +195,7 @@ MATERIAL_DENSITY = @MATERIAL_DENSITY@
 MATERIAL_XML = @MATERIAL_XML@
 
 
-def _prefer_engineering_data_material(model):
-    if not MATERIAL_ENABLED:
-        return
-    name = MATERIAL_LABEL
-    if not name:
-        return
-    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-    matches = [m for m in materials if unicode(m.Name) == name]
-    if len(matches) == 0:
-        xml_path = os.path.join(RD, "engineering_data_material.xml")
-        fh = open(xml_path, "wb")
-        try:
-            fh.write(unicode(MATERIAL_XML).encode("utf-8"))
-        finally:
-            fh.close()
-        model.Materials.Import(xml_path)
-        try:
-            model.Materials.RefreshMaterials()
-        except Exception:
-            pass
-        materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-        matches = [m for m in materials if unicode(m.Name) == name]
-    if len(matches) != 1:
-        raise Exception(
-            "cannot resolve Engineering Data named material %r (matches=%d)"
-            % (name, len(matches))
-        )
-    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
-    for body in bodies:
-        body.Material = name
-    try:
-        model.Materials.RefreshMaterials()
-    except Exception:
-        pass
-    assigned = sorted(set([unicode(b.Material) for b in bodies]))
-    if assigned != [name]:
-        raise Exception(
-            "Engineering Data named material assignment mismatch: %r (expected %r)"
-            % (assigned, [name])
-        )
-
+@SNIPPET_PREFER_ENGINEERING_DATA_MATERIAL@
 STATUS_PATH = os.path.join(RD, "mech_status.txt")
 RESULT_PATH = os.path.join(RD, "results.json")
 ERROR_PATH = os.path.join(RD, "mechanical_error.txt")
@@ -248,20 +206,9 @@ INFO = {}
 DATA = {}
 
 
-def clean(value):
-    try:
-        text = unicode(value)
-    except Exception:
-        text = repr(value)
-    return text.replace(u"\x00", u"").strip()
+@SNIPPET_CLEAN@
 
-
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
-
+@SNIPPET_KIND_OF@
 
 def state_of(obj, attr="ObjectState"):
     try:
@@ -1008,20 +955,9 @@ RESULT_KINDS = (
 )
 
 
-def clean(value):
-    try:
-        text = unicode(value)
-    except Exception:
-        text = repr(value)
-    return text.replace(u"\x00", u"").strip()
+@SNIPPET_CLEAN@
 
-
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
-
+@SNIPPET_KIND_OF@
 
 def state_of(obj):
     try:
@@ -1265,10 +1201,6 @@ write_json("results_after_update.json", OUT)
 '''
 
 
-def _iron_number(value: float) -> str:
-    return repr(float(value))
-
-
 def render_harmonic_response_setup(
     config: HarmonicResponseSetup, *, mesh_options: MeshOptions | None = None
 ) -> str:
@@ -1315,26 +1247,22 @@ def render_harmonic_response_setup(
             mesh_options, indent="    ", result_var="result"
         ),
     }
-    script = _SETUP_TEMPLATE
-    for token, value in replacements.items():
-        script = script.replace(token, value)
-    leftover = sorted(set(re.findall(r"@[A-Z0-9_]+@", script)))
-    unexpected = [token for token in leftover if token != "@ROUND_DIR@"]
-    if unexpected:
-        raise RuntimeError(f"生成的 Mechanical setup 含未替换占位符: {unexpected!r}")
-    if not script.isascii():
-        raise RuntimeError("生成的 Mechanical setup 不是 ASCII")
-    return script
+    return render_with_snippets(
+        _SETUP_TEMPLATE,
+        replacements,
+        ("@ROUND_DIR@",),
+        missing_message="生成的 Mechanical setup 含未替换占位符",
+        ascii_message="生成的 Mechanical setup 不是 ASCII",
+    )
 
 
 def render_harmonic_response_readback() -> str:
     """Render the ASCII IronPython 2.7 readback script."""
 
-    script = _READBACK_TEMPLATE
-    leftover = sorted(set(re.findall(r"@[A-Z0-9_]+@", script)))
-    unexpected = [token for token in leftover if token != "@ROUND_DIR@"]
-    if unexpected:
-        raise RuntimeError(f"生成的 Mechanical readback 含未替换占位符: {unexpected!r}")
-    if not script.isascii():
-        raise RuntimeError("生成的 Mechanical readback 不是 ASCII")
-    return script
+    return render_with_snippets(
+        _READBACK_TEMPLATE,
+        {},
+        ("@ROUND_DIR@",),
+        missing_message="生成的 Mechanical readback 含未替换占位符",
+        ascii_message="生成的 Mechanical readback 不是 ASCII",
+    )

@@ -35,6 +35,7 @@ import math
 import re
 from dataclasses import dataclass
 
+from ._iron_helpers import iron_number as _iron_number, python_literal
 from .mechanical_static_loads import MechanicalStaticLoadsSetup
 from .mesh_script import MeshOptions, render_mesh_block
 from .transient_structural import TransientStructuralSetup
@@ -1345,24 +1346,10 @@ write_json("results_after_update.json", OUT)
 '''
 
 
-def _iron_number(value: float) -> str:
-    return repr(float(value))
-
-
 def _python_literal(value: object) -> str:
     """Render JSON-compatible value as an IronPython 2.7 literal (no null/true)."""
 
-    if value is None:
-        return "None"
-    if isinstance(value, bool):
-        return "True" if value else "False"
-    if isinstance(value, (int, float)):
-        return repr(float(value)) if isinstance(value, float) else str(int(value))
-    if isinstance(value, str):
-        return json.dumps(value)
-    if isinstance(value, (list, tuple)):
-        return "[" + ", ".join(_python_literal(item) for item in value) + "]"
-    raise TypeError(f"unsupported literal type: {type(value)!r}")
+    return python_literal(value)
 
 
 def render_prestressed_modal_transient_setup(
