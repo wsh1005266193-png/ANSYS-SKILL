@@ -37,3 +37,510 @@ materials:
       specific_heat_J_kgK: 896.0
       yield_strength_Pa: 276000000.0
       ultimate_strength_Pa: 310000000.0
+
+  - grade: "Q235"
+    aliases: ["Q235A", "Q235B"]
+    source: "机械工程知识库《02_工程材料.md》§2.2 钢材表 Q235 热轧（GB/T 700）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 210000000000.0
+      poisson_ratio: 0.28
+      density_kg_m3: 7860.0
+      thermal_conductivity_W_mK: 43.0
+      specific_heat_J_kgK: 470.0
+      yield_strength_Pa: 235000000.0
+      ultimate_strength_Pa: 390000000.0
+
+  - grade: "Q355"
+    aliases: ["Q345", "Q355B", "Q345B"]
+    source: "机械工程知识库《02_工程材料.md》§2.2 钢材表 Q355 热轧（原 Q345，GB/T 1591）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 206000000000.0
+      poisson_ratio: 0.28
+      density_kg_m3: 7850.0
+      thermal_conductivity_W_mK: 45.0
+      specific_heat_J_kgK: 470.0
+      yield_strength_Pa: 355000000.0
+      ultimate_strength_Pa: 490000000.0
+
+  - grade: "20"
+    aliases: ["20#"]
+    source: "机械工程知识库《02_工程材料.md》§2.2 钢材表 20 退火（GB/T 699）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 210000000000.0
+      poisson_ratio: 0.28
+      density_kg_m3: 7850.0
+      thermal_conductivity_W_mK: 48.0
+      specific_heat_J_kgK: 470.0
+      yield_strength_Pa: 245000000.0
+      ultimate_strength_Pa: 410000000.0
+
+  - grade: "45"
+    aliases: ["45#"]
+    source: "机械工程知识库《02_工程材料.md》§2.2 钢材表 45 调质；σb/σs 取表中范围下限 600/355 MPa；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 210000000000.0
+      poisson_ratio: 0.28
+      density_kg_m3: 7850.0
+      thermal_conductivity_W_mK: 43.0
+      specific_heat_J_kgK: 470.0
+      yield_strength_Pa: 355000000.0
+      ultimate_strength_Pa: 600000000.0
+
+  - grade: "40Cr"
+    source: "机械工程知识库《02_工程材料.md》§2.2 钢材表 40Cr 调质（GB/T 3077）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 211000000000.0
+      poisson_ratio: 0.28
+      density_kg_m3: 7850.0
+      thermal_conductivity_W_mK: 41.9
+      specific_heat_J_kgK: 461.0
+      yield_strength_Pa: 785000000.0
+      ultimate_strength_Pa: 980000000.0
+
+  - grade: "42CrMo"
+    source: "机械工程知识库《02_工程材料.md》§2.2 钢材表 42CrMo 调质（GB/T 3077）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 212000000000.0
+      poisson_ratio: 0.28
+      density_kg_m3: 7850.0
+      thermal_conductivity_W_mK: 42.0
+      specific_heat_J_kgK: 460.0
+      yield_strength_Pa: 930000000.0
+      ultimate_strength_Pa: 1080000000.0
+
+  - grade: "20CrMnTi"
+    source: "机械工程知识库《02_工程材料.md》§2.2 钢材表 20CrMnTi 渗碳（GB/T 3077）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 210000000000.0
+      poisson_ratio: 0.27
+      density_kg_m3: 7850.0
+      thermal_conductivity_W_mK: 43.0
+      specific_heat_J_kgK: 470.0
+      yield_strength_Pa: 850000000.0
+      ultimate_strength_Pa: 1080000000.0
+
+  - grade: "GCr15"
+    source: "机械工程知识库《02_工程材料.md》§2.2 钢材表 GCr15 淬回火（GB/T 18254）；表中屈服强度未列；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 210000000000.0
+      poisson_ratio: 0.3
+      density_kg_m3: 7830.0
+      thermal_conductivity_W_mK: 40.0
+      specific_heat_J_kgK: 460.0
+      ultimate_strength_Pa: 1700000000.0
+
+  - grade: "304"
+    aliases: ["06Cr19Ni10", "SUS304"]
+    source: "机械工程知识库《02_工程材料.md》§2.2 钢材表 304（06Cr19Ni10）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 193000000000.0
+      poisson_ratio: 0.29
+      density_kg_m3: 7930.0
+      thermal_conductivity_W_mK: 16.2
+      specific_heat_J_kgK: 500.0
+      yield_strength_Pa: 205000000.0
+      ultimate_strength_Pa: 520000000.0
+
+  - grade: "316L"
+    aliases: ["022Cr17Ni12Mo2", "SUS316L"]
+    source: "机械工程知识库《02_工程材料.md》§2.2 钢材表 316L；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 193000000000.0
+      poisson_ratio: 0.3
+      density_kg_m3: 8000.0
+      thermal_conductivity_W_mK: 16.2
+      specific_heat_J_kgK: 500.0
+      yield_strength_Pa: 205000000.0
+      ultimate_strength_Pa: 480000000.0
+
+  - grade: "430"
+    aliases: ["10Cr17", "SUS430"]
+    source: "机械工程知识库《02_工程材料.md》§2.2 钢材表 430（10Cr17）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 200000000000.0
+      poisson_ratio: 0.28
+      density_kg_m3: 7700.0
+      thermal_conductivity_W_mK: 26.1
+      specific_heat_J_kgK: 460.0
+      yield_strength_Pa: 205000000.0
+      ultimate_strength_Pa: 450000000.0
+
+  - grade: "1060-H14"
+    aliases: ["1060H14"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 1060-H14；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 69000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2705.0
+      thermal_conductivity_W_mK: 230.0
+      specific_heat_J_kgK: 900.0
+      yield_strength_Pa: 85000000.0
+      ultimate_strength_Pa: 105000000.0
+
+  - grade: "3003-H14"
+    aliases: ["3003H14"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 3003-H14；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 69000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2730.0
+      thermal_conductivity_W_mK: 193.0
+      specific_heat_J_kgK: 890.0
+      yield_strength_Pa: 115000000.0
+      ultimate_strength_Pa: 150000000.0
+
+  - grade: "5052-H32"
+    aliases: ["5052H32", "AL5052-H32"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 5052-H32；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2680.0
+      thermal_conductivity_W_mK: 138.0
+      specific_heat_J_kgK: 880.0
+      yield_strength_Pa: 193000000.0
+      ultimate_strength_Pa: 228000000.0
+
+  - grade: "5083-H112"
+    aliases: ["5083H112"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 5083-H112；强度取表中范围下限；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2720.0
+      thermal_conductivity_W_mK: 120.0
+      specific_heat_J_kgK: 880.0
+      yield_strength_Pa: 125000000.0
+      ultimate_strength_Pa: 275000000.0
+
+  - grade: "6061-T4"
+    aliases: ["6061T4", "AL6061-T4"]
+    source: "机械工程知识库《02_工程材料.md》§3.1.3 6系状态表列 T4/T6/T651；E/ν/ρ/k/cp 取 6061 行，强度表中未列不登记；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 69000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+      thermal_conductivity_W_mK: 167.0
+      specific_heat_J_kgK: 896.0
+
+  - grade: "6061-T6"
+    aliases: ["6061T6", "AL6061-T6"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 6061-T6/T651（板材 T6）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 69000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+      thermal_conductivity_W_mK: 167.0
+      specific_heat_J_kgK: 896.0
+      yield_strength_Pa: 276000000.0
+      ultimate_strength_Pa: 310000000.0
+
+  - grade: "6063-T5"
+    aliases: ["6063T5", "AL6063-T5"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 6063-T5；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 69000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2690.0
+      thermal_conductivity_W_mK: 200.0
+      specific_heat_J_kgK: 900.0
+      yield_strength_Pa: 145000000.0
+      ultimate_strength_Pa: 185000000.0
+
+  - grade: "6063-T6"
+    aliases: ["6063T6", "AL6063-T6"]
+    source: "机械工程知识库《02_工程材料.md》§3.1.3 6系状态表 6063-T6；强度取表中范围下限，其余取 6063 行；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 69000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2690.0
+      thermal_conductivity_W_mK: 200.0
+      specific_heat_J_kgK: 900.0
+      yield_strength_Pa: 160000000.0
+      ultimate_strength_Pa: 195000000.0
+
+  - grade: "6082-T6"
+    aliases: ["6082T6"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 6082-T6；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+      thermal_conductivity_W_mK: 170.0
+      specific_heat_J_kgK: 890.0
+      yield_strength_Pa: 260000000.0
+      ultimate_strength_Pa: 310000000.0
+
+  - grade: "2024-T3"
+    aliases: ["2024T3", "AL2024-T3", "LY12"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 2024-T3/T351；强度取范围下限；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 73000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2780.0
+      thermal_conductivity_W_mK: 121.0
+      specific_heat_J_kgK: 875.0
+      yield_strength_Pa: 325000000.0
+      ultimate_strength_Pa: 470000000.0
+
+  - grade: "2024-T351"
+    aliases: ["2024T351", "AL2024-T351"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 2024-T3/T351；强度取范围下限；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 73000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2780.0
+      thermal_conductivity_W_mK: 121.0
+      specific_heat_J_kgK: 875.0
+      yield_strength_Pa: 325000000.0
+      ultimate_strength_Pa: 470000000.0
+
+  - grade: "7050-T7451"
+    aliases: ["7050T7451"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 7050-T7451；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 72000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2820.0
+      thermal_conductivity_W_mK: 157.0
+      specific_heat_J_kgK: 860.0
+      yield_strength_Pa: 455000000.0
+      ultimate_strength_Pa: 510000000.0
+
+  - grade: "7075-T6"
+    aliases: ["7075T6", "AL7075-T6"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 7075-T6/T651；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 72000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2810.0
+      thermal_conductivity_W_mK: 130.0
+      specific_heat_J_kgK: 960.0
+      yield_strength_Pa: 503000000.0
+      ultimate_strength_Pa: 572000000.0
+
+  - grade: "7075-T651"
+    aliases: ["7075T651", "AL7075-T651"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 7075-T6/T651；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 72000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2810.0
+      thermal_conductivity_W_mK: 130.0
+      specific_heat_J_kgK: 960.0
+      yield_strength_Pa: 503000000.0
+      ultimate_strength_Pa: 572000000.0
+
+  - grade: "ADC12"
+    aliases: ["YL113"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 ADC12（YL113）压铸；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 72000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+      thermal_conductivity_W_mK: 100.0
+      specific_heat_J_kgK: 880.0
+      yield_strength_Pa: 150000000.0
+      ultimate_strength_Pa: 320000000.0
+
+  - grade: "A356-T6"
+    aliases: ["A356T6"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 A356-T6 铸造；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 72000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2680.0
+      thermal_conductivity_W_mK: 151.0
+      specific_heat_J_kgK: 880.0
+      yield_strength_Pa: 210000000.0
+      ultimate_strength_Pa: 280000000.0
+
+  - grade: "ZL102"
+    aliases: ["ZAlSi12"]
+    source: "机械工程知识库《02_工程材料.md》§3.1 铝合金表 ZL102 铸造（GB/T 1173）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 71000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2660.0
+      thermal_conductivity_W_mK: 120.0
+      specific_heat_J_kgK: 880.0
+      yield_strength_Pa: 90000000.0
+      ultimate_strength_Pa: 160000000.0
+
+  - grade: "HT150"
+    source: "机械工程知识库《02_工程材料.md》§2.4 铸铁表 HT150；ν 表给 0.19～0.25 取范围下限；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 116000000000.0
+      poisson_ratio: 0.19
+      density_kg_m3: 7000.0
+      thermal_conductivity_W_mK: 45.0
+      specific_heat_J_kgK: 500.0
+      ultimate_strength_Pa: 150000000.0
+
+  - grade: "HT200"
+    source: "机械工程知识库《02_工程材料.md》§2.4 铸铁表 HT200；ν 表给 0.25～0.31 取范围下限；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 148000000000.0
+      poisson_ratio: 0.25
+      density_kg_m3: 7200.0
+      thermal_conductivity_W_mK: 45.0
+      specific_heat_J_kgK: 500.0
+      ultimate_strength_Pa: 200000000.0
+
+  - grade: "HT250"
+    source: "机械工程知识库《02_工程材料.md》§2.4 铸铁表 HT250；ν 表给 0.15～0.27 取范围下限；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 138000000000.0
+      poisson_ratio: 0.15
+      density_kg_m3: 7280.0
+      thermal_conductivity_W_mK: 45.0
+      specific_heat_J_kgK: 500.0
+      ultimate_strength_Pa: 250000000.0
+
+  - grade: "QT400-15"
+    aliases: ["QT40015"]
+    source: "机械工程知识库《02_工程材料.md》§2.4 铸铁表 QT400-15；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 161000000000.0
+      poisson_ratio: 0.27
+      density_kg_m3: 7010.0
+      thermal_conductivity_W_mK: 47.0
+      specific_heat_J_kgK: 500.0
+      yield_strength_Pa: 250000000.0
+      ultimate_strength_Pa: 400000000.0
+
+  - grade: "QT450-10"
+    aliases: ["QT45010"]
+    source: "机械工程知识库《02_工程材料.md》§2.4 铸铁表 QT450-10；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 169000000000.0
+      poisson_ratio: 0.26
+      density_kg_m3: 7060.0
+      thermal_conductivity_W_mK: 47.0
+      specific_heat_J_kgK: 500.0
+      yield_strength_Pa: 310000000.0
+      ultimate_strength_Pa: 450000000.0
+
+  - grade: "QT500-7"
+    aliases: ["QT5007"]
+    source: "机械工程知识库《02_工程材料.md》§2.4 铸铁表 QT500-7；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 162000000000.0
+      poisson_ratio: 0.29
+      density_kg_m3: 7000.0
+      thermal_conductivity_W_mK: 47.0
+      specific_heat_J_kgK: 500.0
+      yield_strength_Pa: 320000000.0
+      ultimate_strength_Pa: 500000000.0
+
+  - grade: "QT600-3"
+    aliases: ["QT6003"]
+    source: "机械工程知识库《02_工程材料.md》§2.4 铸铁表 QT600-3；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 169000000000.0
+      poisson_ratio: 0.29
+      density_kg_m3: 7120.0
+      thermal_conductivity_W_mK: 47.0
+      specific_heat_J_kgK: 500.0
+      yield_strength_Pa: 370000000.0
+      ultimate_strength_Pa: 600000000.0
+
+  - grade: "T2"
+    source: "机械工程知识库《02_工程材料.md》§3.2 铜合金表 T2 纯铜（软态）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 117000000000.0
+      poisson_ratio: 0.34
+      density_kg_m3: 8900.0
+      thermal_conductivity_W_mK: 390.0
+      specific_heat_J_kgK: 385.0
+      yield_strength_Pa: 60000000.0
+      ultimate_strength_Pa: 200000000.0
+
+  - grade: "H62"
+    source: "机械工程知识库《02_工程材料.md》§3.2 铜合金表 H62 黄铜；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 103000000000.0
+      poisson_ratio: 0.34
+      density_kg_m3: 8430.0
+      thermal_conductivity_W_mK: 109.0
+      specific_heat_J_kgK: 380.0
+      yield_strength_Pa: 130000000.0
+      ultimate_strength_Pa: 370000000.0
+
+  - grade: "H68"
+    source: "机械工程知识库《02_工程材料.md》§3.2 铜合金表 H68 黄铜；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 110000000000.0
+      poisson_ratio: 0.34
+      density_kg_m3: 8500.0
+      thermal_conductivity_W_mK: 121.0
+      specific_heat_J_kgK: 380.0
+      yield_strength_Pa: 90000000.0
+      ultimate_strength_Pa: 320000000.0
+
+  - grade: "QSn6.5-0.1"
+    source: "机械工程知识库《02_工程材料.md》§3.2 铜合金表 QSn6.5-0.1 锡青铜；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 110000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 8800.0
+      thermal_conductivity_W_mK: 60.0
+      specific_heat_J_kgK: 380.0
+      yield_strength_Pa: 200000000.0
+      ultimate_strength_Pa: 350000000.0
+
+  - grade: "QAl10-4-4"
+    source: "机械工程知识库《02_工程材料.md》§3.2 铜合金表 QAl10-4-4 铝青铜；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 115000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 7600.0
+      thermal_conductivity_W_mK: 55.0
+      specific_heat_J_kgK: 440.0
+      yield_strength_Pa: 350000000.0
+      ultimate_strength_Pa: 650000000.0
+
+  - grade: "QBe2"
+    source: "机械工程知识库《02_工程材料.md》§3.2 铜合金表 QBe2 铍青铜（时效）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 130000000000.0
+      poisson_ratio: 0.3
+      density_kg_m3: 8250.0
+      thermal_conductivity_W_mK: 105.0
+      specific_heat_J_kgK: 420.0
+      yield_strength_Pa: 1000000000.0
+      ultimate_strength_Pa: 1150000000.0
+
+  - grade: "TC4"
+    aliases: ["Ti-6Al-4V"]
+    source: "机械工程知识库《02_工程材料.md》§3.3 其他材料表 TC4 钛合金（退火）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 110000000000.0
+      poisson_ratio: 0.34
+      density_kg_m3: 4430.0
+      thermal_conductivity_W_mK: 7.2
+      specific_heat_J_kgK: 520.0
+      yield_strength_Pa: 830000000.0
+      ultimate_strength_Pa: 900000000.0
+
+  - grade: "AZ91D"
+    source: "机械工程知识库《02_工程材料.md》§3.3 其他材料表 AZ91D 镁合金（压铸）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 45000000000.0
+      poisson_ratio: 0.35
+      density_kg_m3: 1810.0
+      thermal_conductivity_W_mK: 73.0
+      specific_heat_J_kgK: 1020.0
+      yield_strength_Pa: 150000000.0
+      ultimate_strength_Pa: 230000000.0
+
+  - grade: "ZZnAl4Cu1"
+    source: "机械工程知识库《02_工程材料.md》§3.3 其他材料表 ZZnAl4Cu1 锌合金（3#）；室温典型值，ANSYS 仿真参考。"
+    properties:
+      youngs_modulus_Pa: 86000000000.0
+      poisson_ratio: 0.3
+      density_kg_m3: 6700.0
+      thermal_conductivity_W_mK: 109.0
+      specific_heat_J_kgK: 419.0
+      yield_strength_Pa: 269000000.0
+      ultimate_strength_Pa: 328000000.0

@@ -56,6 +56,28 @@ def test_default_library_resolves_5052_and_6061_with_aliases() -> None:
     assert library.get("not-a-grade") is None
 
 
+def test_default_library_includes_kb_metal_grades() -> None:
+    library = load_material_library()
+    assert len(library.entries) >= 46
+    q235 = library.get("Q235")
+    assert q235 is not None
+    assert q235.properties.youngs_modulus_Pa == pytest.approx(210e9)
+    assert q235.properties.yield_strength_Pa == 235e6
+    assert library.get("Q235B") == q235
+
+    states = {library.get(name).grade for name in ("6061-T4", "6061-T6", "6061-T651") if library.get(name)}
+    assert states == {"6061-T4", "6061-T6", "6061-T651"}
+    al6061_t6 = library.get("6061-T6")
+    assert al6061_t6.properties.thermal_conductivity_W_mK == 167.0
+    assert al6061_t6.properties.specific_heat_J_kgK == 896.0
+    assert library.get("LY12").grade == "2024-T3"
+    assert library.get("sus304").grade == "304"
+    tc4 = library.get("Ti-6Al-4V")
+    assert tc4 is not None
+    assert tc4.properties.density_kg_m3 == 4430.0
+    assert tc4.properties.youngs_modulus_Pa == pytest.approx(110e9)
+
+
 def test_resolve_library_filters_unapplied_fields_and_explicit_wins() -> None:
     grade_only = MaterialSpec(target="body:cavity", grade="5052-H34")
     resolved = resolve_structural_material(grade_only)

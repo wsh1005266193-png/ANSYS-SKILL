@@ -2,6 +2,18 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [1.3.9] - 2026-12-26
+
+### Added — 材质牌号库扩充（机械工程知识库金属牌号）
+
+- 按 `G:\AI\03_reference\03_技术资料\机械工程知识库\02_工程材料.md`（室温典型值）向 `config/material_library.yaml` 新增 44 个常用金属牌号（含 ASCII 别名）：碳素/低合金/合金钢（Q235（Q235A/Q235B）、Q355（Q345/Q355B/Q345B）、20、45、40Cr、42CrMo、20CrMnTi、GCr15、304（06Cr19Ni10/SUS304）、316L（022Cr17Ni12Mo2/SUS316L）、430（10Cr17/SUS430））、铝合金各状态（1060-H14、3003-H14、5052-H32、5083-H112、6061-T4/T6、6063-T5/T6、6082-T6、2024-T3/T351（LY12）、7050-T7451、7075-T6/T651、ADC12（YL113）、A356-T6、ZL102（ZAlSi12））、铸铁（HT150/HT200/HT250、QT400-15/QT450-10/QT500-7/QT600-3）、铜合金（T2、H62、H68、QSn6.5-0.1、QAl10-4-4、QBe2）、其他（TC4（Ti-6Al-4V）、AZ91D、ZZnAl4Cu1）；加上既有 5052-H34、6061-T651 共 **46 个牌号**。
+- 每个条目 `source` 记录知识库章节与标准号；σb/σs 为范围时取范围下限、灰铸铁泊松比取范围下限，知识库未给强度的条目（如 6061-T4、GCr15 屈服）留空不臆造。
+- 已通过 `material-library sync` 重新生成并校验 `materials/engineering_data/ANSYS-SKILL-Materials.xml`（同步写入 Engineering Data 用户库）；`material-library list` 输出新增条目供 UI 按牌号联想（输入 `6061` 列出 T4/T6/T651）并自动带出 E/ν/ρ/k/cp。
+
+### 测试
+
+- `pytest tests/unit/test_materials.py tests/unit/test_engineering_data.py -q` → 44 passed（新增 `test_default_library_includes_kb_metal_grades`）；`python -m cae_auto.cli material-library list --json-out` 返回 46 个牌号；`scripts/export_schemas.py --check` 无变化；物理求解语义不变。
+
 ## [1.3.8] - 2026-12-26
 
 ### Changed — 架构治理阶段 1：Core helper 收口（行为等价）
