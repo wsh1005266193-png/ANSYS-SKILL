@@ -1,18 +1,19 @@
 # ANSYS-SKILL ROADMAP
 
 > 长期任务与路线图；未完成项不得在 SKILL/VERIFIED_MATRIX 中宣称已通过。
-> 状态快照：2026-12-26（**已发布并推送 ANSYS-SKILL v1.3.9** / **UI 仓库 v0.4.3「许愿池」**：架构治理 §2.5 阶段 1/2 与阶段 3 离线试点完成，WP9 `harmonic_response` 模板片段试点与 M-10 清理通过 v252 真机烟测；UI v0.4.2 中文/容错英文分析链、物性/分力布局修复与文案白话化，UI v0.4.3 材质牌号联想/选中自动填物性，核心材质库按机械工程知识库《02_工程材料.md》扩充至 46 个牌号并同步 Engineering Data XML；历史发布基线 ANSYS-SKILL v1.3.7 `eb4d9fb`、UI v0.4.0 `deade42`。2026-12-25/26 评审 P0/P1/P2 整改：v1.3.4–v1.3.5 正确性/安全、v1.3.6 网格 P1-5/P1-6 共用层重构 + v252 3/3 release_check 与 thermal-solid 三档真机、v1.3.7 分模块 P2 清理；UI v0.3.4–v0.4.0 安全/工具链/两栏改版与去版本号；v1.3.8/UI v0.4.1 含 helper 收口、跨仓契约/Schema/结构拆分与真机烟测）。从 v1.3.1 起每个小版本推进一小块；每个小版本推进可验证的一块并在此登记。
+> 状态快照：2026-12-26（**已发布并推送 ANSYS-SKILL v1.3.9** / **UI 仓库 v0.4.4「许愿池」**：架构治理 §2.5 阶段 1/2 与阶段 3 离线试点完成，WP9 `harmonic_response` 模板片段试点与 M-10 清理通过 v252 真机烟测；UI v0.4.2 中文/容错英文分析链、物性/分力布局修复与文案白话化，UI v0.4.4 分析链链式点选（下一步推导/路径回退/最终确认/共享模型提示）； UI v0.4.3 材质牌号联想/选中自动填物性，核心材质库按机械工程知识库《02_工程材料.md》扩充至 46 个牌号并同步 Engineering Data XML；历史发布基线 ANSYS-SKILL v1.3.7 `eb4d9fb`、UI v0.4.0 `deade42`。2026-12-25/26 评审 P0/P1/P2 整改：v1.3.4–v1.3.5 正确性/安全、v1.3.6 网格 P1-5/P1-6 共用层重构 + v252 3/3 release_check 与 thermal-solid 三档真机、v1.3.7 分模块 P2 清理；UI v0.3.4–v0.4.0 安全/工具链/两栏改版与去版本号；v1.3.8/UI v0.4.1 含 helper 收口、跨仓契约/Schema/结构拆分与真机烟测）。从 v1.3.1 起每个小版本推进一小块；每个小版本推进可验证的一块并在此登记。
 
-## 0. 当前发布状态（已发布 v1.3.9 + UI v0.4.3，2026-12-26）
+## 0. 当前发布状态（已发布 v1.3.9 + UI v0.4.4，2026-12-26）
 
-- **发布状态（2026-12-26）**：`ANSYS-SKILL` `main` 已推送 v1.3.9；`ANSYS-SKILL-UI` `main` 已推送 v0.4.3「许愿池」（含重新构建安装的 NSIS 安装包）；父仓库 MAVIS 子模块指针同步；上一基线为 `e43d255`（v1.3.8 + docs）/ UI v0.4.2（`73d5839`）。
+- **发布状态（2026-12-26）**：`ANSYS-SKILL` `main` 已推送 v1.3.9；`ANSYS-SKILL-UI` `main` 已推送 v0.4.4「许愿池」（含重新构建安装的 NSIS 安装包）；父仓库 MAVIS 子模块指针同步；上一基线为 `1855a5e`（v1.3.9）/ UI v0.4.3（`493bcf9`）。
 - **2026-12-25/26 评审整改交付**：v1.3.4 回读校验门/预检一致/证据链/study 并发锁/装配环境隔离/网格后处理收敛 fail-closed/子技能深孔与圆角；v1.3.5 P2 稳定性（暂存命名冲突、SolverLease 原子发布、跨平台进程树、材质库同步回滚）；v1.3.6 网格 P1-5/P1-6 共用层重构（Mechanical 脚本 helper/控制/指标/阈值单一来源、structural/thermal-solid contract/planner/runner 共用核心、移除 `controls_section` 漂移）；v1.3.7 网格/后处理/装配工程数据/收敛复核/子技能剩余 P2 清理。
-- **UI 交付**：v0.3.4 路径/IPC 约束/原子写/进程树；v0.3.5 任务跨页重连/设置校验/文件读取保护；v0.3.6 改名「许愿池」+ P2；v0.4.0 两栏工作区、模态与结果页重排、去版本号、doctor 自检状态、项目池筛选胶囊与统一的模态/Toast/骨架样式；v0.4.1 任务运行期有界缓冲 + 日志批量 IPC + 设置 legacy/可移植回退与自动建目录；v0.4.2 中文/容错英文选分析链（多候选点选、共享模型中文写法、保留 JSON 通道）、材料物性/载荷分力/重力单位布局防重叠、全界面文案白话化；v0.4.3 材质牌号联想（输入 6061 列出 T4/T6/T651 等）与选中自动填 E/ν/ρ/k/cp，配合核心材质库 46 牌号并同步 Engineering Data。
+- **UI 交付**：v0.3.4 路径/IPC 约束/原子写/进程树；v0.3.5 任务跨页重连/设置校验/文件读取保护；v0.3.6 改名「许愿池」+ P2；v0.4.0 两栏工作区、模态与结果页重排、去版本号、doctor 自检状态、项目池筛选胶囊与统一的模态/Toast/骨架样式；v0.4.1 任务运行期有界缓冲 + 日志批量 IPC + 设置 legacy/可移植回退与自动建目录；v0.4.2 中文/容错英文选分析链（多候选点选、共享模型中文写法、保留 JSON 通道）、材料物性/载荷分力/重力单位布局防重叠、全界面文案白话化；v0.4.3 材质牌号联想（输入 6061 列出 T4/T6/T651 等）与选中自动填 E/ν/ρ/k/cp，配合核心材质库 46 牌号并同步 Engineering Data；v0.4.4 分析链改为链式点选（先选第一个分析再按目录合法承接关系出下一步，路径标签可回退重选，命中目录链「最终确认」；不能传结果的组合提示按共享模型分别计算；原「全部链」与「手动指定分析链」保留）。
 - **验证基线（离线）**：
   - 已发布基线（v1.3.7 / UI v0.4.0）：Core `pytest tests/unit -q` → `4008 passed, 1 skipped, 2 warnings`（skip 为 Windows 目录符号链接权限）；子技能 `130 passed`；UI `npx tsc --noEmit` 通过、`npx vitest run` 71 passed、`cargo test` 23 passed。
   - 最终版（v1.3.8 / UI v0.4.1）：Core `pytest tests/unit -q` → **4056 passed, 1 skipped, 2 warnings**；`compileall` 通过、`export_schemas.py --check` 最新；UI `npx tsc --noEmit` 通过、`npx vitest run` **82 passed**、`cargo test` **44 passed**、`npm run build` 通过；NSIS `许愿池_0.4.1_x64-setup.exe`（1,835,842 B，SHA-256 `992f6be246ae1e51729d7c07989edae3d02989358f9b543be08460dde82747ee`）已 `/S` 覆盖安装（DisplayVersion/exe 0.4.1、settings.json 哈希保持）并启动响应验证，证据 `G:/AI/04_tests/v041_ui_release_20261226/`（阶段 1 旧构建证据 `v041_ui_stage1_20261226/` 保留）。
   - UI v0.4.2 增量（2026-12-26）：`npx tsc --noEmit` 通过、`npx vitest run` **92 passed**（9 个测试文件，含新增 `chainParser.test.ts` 10 个）、`cargo test` **44 passed**、`npm run build` 通过；NSIS `许愿池_0.4.2_x64-setup.exe`（1,837,899 B，SHA-256 `b42bc93b8b6cfe9708cd0054034ccddb60890cd19ae7c89902890dd392f8db76`）已 `/S` 覆盖安装（DisplayVersion/exe 0.4.2、5,226,496 B、settings.json 哈希保持 `9813564e…21c39`），证据 `G:/AI/04_tests/v042_ui_release_20261226/`。
   - Core v1.3.9 / UI v0.4.3 增量（2026-12-26）：Core 材质库按机械工程知识库《02_工程材料.md》新增 44 个金属牌号（共 46）并同步 `materials/engineering_data/ANSYS-SKILL-Materials.xml`，`pytest tests/unit -q` → **4057 passed, 1 skipped, 2 warnings**（材质库专项 44 passed，新增 `test_default_library_includes_kb_metal_grades`）、`export_schemas.py --check` 最新；UI `npx tsc --noEmit` 通过、`npx vitest run` **97 passed**（10 个测试文件，新增 `materials.test.ts` 5 个）、`cargo test` **44 passed**、`npm run build` 通过；NSIS `许愿池_0.4.3_x64-setup.exe`（1,839,967 B，SHA-256 `3eed962300789394fcc2de336b1128d87e00944208812c0ee1d52cce99c43a58`）已 `/S` 覆盖安装（DisplayVersion/exe 0.4.3、5,227,520 B、settings.json 哈希保持 `9813564e…21c39`），证据 `G:/AI/04_tests/v043_ui_release_20261226/`。
+  - UI v0.4.4 增量（2026-12-26）：`npx tsc --noEmit` 通过、`npx vitest run` **102 passed**（11 个测试文件，新增 `chainFlow.test.ts` 5 个）、`npm run build` 通过（Rust 未改，沿用 0.4.3 `cargo test` 44 passed）；NSIS `许愿池_0.4.4_x64-setup.exe`（1,841,533 B，SHA-256 `5129d2a24488c5d10e69fff1165cd3af6dce6ac3130e3a0975e2c86abe984011`）已 `/S` 覆盖安装（DisplayVersion/exe 0.4.4、5,229,056 B、settings.json 哈希保持 `9813564e…21c39`，启动 1–8 秒 `Responding=True`、标题「许愿池」），证据 `G:/AI/04_tests/v044_ui_release_20261226/`。
   - v1.3.6 v252 真机：`doctor` 14/14 ok、`precheck_gate --skip-tests` passed、`release_check --flows static_cantilever,static_bolts,mesh_structural` 3/3 passed（`G:/AI/04_tests/v136_validation_20261225/release_matrix/verified_matrix_2026-12-25_113733.md`）、`mesh-thermal --all-levels` thermal-solid 三档 succeeded（`mesh_runs/mesh_thermal_solid_beam/rel_v136_mesh_thermal/mesh_study_outcome.json`）。v1.3.7 P2 与阶段 1 改动未重跑全量真机。
 - **历史已完成项复核（2026-12-26）**：本文件 §1 与 §2.1 中标记已完成/已验证的链门、`export-viz`、UI 阶段 B/C/D（3D、装配、归档/删除、打包/恢复）均在当前代码/仓库中存在，无“标为完成但代码缺失”的遗漏。
 - **明确未实施的后续路线（planned，非漏项）**：§2.2 `shared_model` 同类型多工况与复杂动态分析、§2.2 共享组结果汇总/混合编排、§2.3 热应力 3 条 `planned` 链与其它待核实链、§2.4 `case.mesh.use_adaptive_sizing=true` 真机支持及更细粒度回读/更多 benchmark；这些均未在 SKILL/VERIFIED_MATRIX 宣称 supported。M-10（`workbench_batch` 目录创建时序仅 `input_prepared=False` 分支相关）、M-16 `body.Volume` 单位、PSD Direction 写入顺序待 v252 探针/真机确认后处理。
@@ -37,7 +38,7 @@
 
 ## 2. 后续路线（v1.3.2 起，按小版本推进）
 
-### 2.1 全流程独立仿真 UI（阶段 B/C/D 已验证；已发布 UI v0.4.3「许愿池」）
+### 2.1 全流程独立仿真 UI（阶段 B/C/D 已验证；已发布 UI v0.4.4「许愿池」）
 
 **目标**：用户从独立桌面界面完成**模型输入到拿到仿真结果**的全流程，不依赖 Agent 对话；内核仍调用 ANSYS-SKILL（`cae_auto` / CLI / runner / 证据链）。界面为独立仓库 `MAVIS/ANSYS-SKILL-UI`（MAVIS 子模块，独立版本与发布），不改变技能是唯一仿真内核维护位置的约束。
 
@@ -69,7 +70,7 @@
   - 安装到沙箱 → 0.1.0→0.2.0 覆盖升级（`VersionInfo` 0.1.0→0.2.0、`settings.json` SHA 不变）→ 已安装版启动列出 study；
   - 恢复演练：`_archive` 归档目录移回可被列表识别；损坏 `settings.json` 启动回退默认设置并正常工作（还原备份校验 SHA）；跨版本数据 schema_version 1.0 未变；
   - 边界：未签名（SmartScreen 可能提示）、仅 NSIS x64；静默安装会自动拉起应用；详细步骤与证据见 UI 仓库 `docs/PACKAGING.md` 与 `G:/AI/04_tests/v133_ui_packaging_20261224/`。
-- **阶段 D 后续（v0.3.4–v0.4.3 已完成并发布）**：v0.3.4 评审 P0/P1 安全与单一状态源修复；v0.3.5 任务跨页重连、设置校验与文件读取保护；v0.3.6 软件改名「许愿池」+ P2 清理；v0.4.0 两栏工作区、模态/结果页重排、去界面版本号、真实 doctor 状态与统一 Overlay/Toast/骨架样式；v0.4.1 架构治理阶段 1–2（任务缓冲/日志批处理/设置可移植、`--json-out`、`{prompt_file}`、Schema 类型生成与结构拆分，证据 `G:/AI/04_tests/v041_ui_release_20261226/`）；v0.4.2 中文/容错英文分析链解析、物性/分力布局防重叠与全界面文案白话化（证据 `G:/AI/04_tests/v042_ui_release_20261226/`）；v0.4.3 材质牌号联想与选中自动填物性（核心材质库 46 牌号并同步 Engineering Data，证据 `G:/AI/04_tests/v043_ui_release_20261226/`）。
+- **阶段 D 后续（v0.3.4–v0.4.4 已完成并发布）**：v0.3.4 评审 P0/P1 安全与单一状态源修复；v0.3.5 任务跨页重连、设置校验与文件读取保护；v0.3.6 软件改名「许愿池」+ P2 清理；v0.4.0 两栏工作区、模态/结果页重排、去界面版本号、真实 doctor 状态与统一 Overlay/Toast/骨架样式；v0.4.1 架构治理阶段 1–2（任务缓冲/日志批处理/设置可移植、`--json-out`、`{prompt_file}`、Schema 类型生成与结构拆分，证据 `G:/AI/04_tests/v041_ui_release_20261226/`）；v0.4.2 中文/容错英文分析链解析、物性/分力布局防重叠与全界面文案白话化（证据 `G:/AI/04_tests/v042_ui_release_20261226/`）；v0.4.3 材质牌号联想与选中自动填物性（核心材质库 46 牌号并同步 Engineering Data，证据 `G:/AI/04_tests/v043_ui_release_20261226/`）；v0.4.4 分析链链式点选（证据 `G:/AI/04_tests/v044_ui_release_20261226/`）。
 
 **约束**：每个小版本至少推进一个可验证块并在本文件登记状态；未完成的 UI 能力不得在 README/SKILL/VERIFIED_MATRIX 宣称已支持。
 
