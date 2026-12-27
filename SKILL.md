@@ -288,6 +288,20 @@ $py = "$PWD\.venv\Scripts\python.exe"
   --run-root G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases [--output observed_inventory.json]
 ```
 
+### UI 与对话协同约定（独立仿真 UI · 4 步闭环）
+
+独立仿真 UI 与对话 Agent 共用同一份 `<study>\03_case\case.yaml`：人负责「提目标 + 看结果拍板」，Agent 负责「补空缺参数 + 查标准 + 批处理算」，两边不重复追问、不互相覆盖。
+
+**两套「步骤」编号不是一回事**：本节与 `GLOSSARY.md` 里的「步骤 1～4」指 UI 的 4 步闭环（1 模型与分析链、2 前处理工作台、3 预检与求解、4 结果与复核）；本文其余章节的「步骤 0 / 步骤 1」指 Agent 走 CLI 的流程阶段（步骤 0 = 门 1 `start-case`，步骤 1 = 手动选面补全 `case.yaml` 并决定门 2 `mesh.decision`）。对应关系：CLI 步骤 0 ≈ UI 步骤 1；CLI 步骤 1 的选面与补全 ≈ UI 步骤 2，其中门 2 的网格方案在 UI 步骤 3 决定。跟用户对话时先说清用的是哪套编号。
+
+- **接手已有 study 先读工况**：动任何参数前先读 `03_case\case.yaml`（必要时再读 `study.json` 与 `02_inventory\observed_inventory.json`）。凡 UI 已写入的 `analysis_chain`、`materials`、`mesh`、`selection_rules` 及各模块载荷 / 激励参数，一律**沿用**，不要再向用户追问一遍；只补明显缺失的项——先跑 `plan`，按 `missing_selection_rules` / `required_confirmations` / `blockers` 的提示补。
+- **术语跟 UI 对齐**（见 `GLOSSARY.md`）：界面上的「面组」= 一条作用于面的 `selection_rules` 规则（`face_ids` / `body_extreme_centroid`）；「作用对象」= 材料 / 约束 / 载荷 / 激励的 `target` 选择器（界面上材料叫「作用实体」、约束与载荷叫「作用面组」）；「定温面」= 纯热链里承载固定约束的面组；「链外配置」= 当前分析链没有任何模块承载、但工况里已填的顶层块。
+- **不替用户清链外配置**：UI 切换分析链时**不删**不在新链里的块，预检会因此拒绝——多步链报 `case.X 已提供，但 workflow 未编排 X 步骤`，单步链不走 workflow 计划、由 resolver 报 `…不支持这些输入，不能静默忽略: …`，两种是同一回事。Agent 遇到这类报错先问用户是「选错了链」还是「这项不再需要」，得到明确答复再删；不要自作主张清工况。
+- **模块按契约块归属，不发明字段**：UI 的模态页只读、随机振动页没有独立"激励面"——因为契约没有 `modal` 块（`CaseSpec` 是 `extra="forbid"`），`random_vibration.reference` 是字面量 `base`（基础激励施加在 `supports` 面上），模态阶数只能经 `random_vibration.maximum_modes` 设置。Agent 同样不要写 `modal`、`random_vibration.target` 这类契约里没有的字段。
+- **UI 写出的工况与手写等价**：UI 保存时重新 dump YAML（键序可能变、注释会丢），语义不变；Agent 读到刚被 UI 保存过的文件时不必怀疑内容被改。
+
+决策记录：`docs/adr/0004-ui-four-step-loop-contract-alignment.md`。
+
 输出契约：
 - 所有子命令（含 `material-library`、`mesh-structural`/`mesh-thermal`、`plan`/`run-case`/`doctor`）支持 `--json-out <path>`：stdout 保持原样，同时将最终 JSON 以「同目录临时文件 + fsync + os.replace」原子写入指定文件（拒绝/失败路径同样写合法 JSON；非 JSON 输出写 `{"status":"unparsed","raw":...}`；写盘失败只 stderr 警告、不改变退出码）。未指定 `--json-out` 时行为与旧版完全一致。
 - `pipeline_result.json`：状态、路由、指标、假设、manifest 校验；
