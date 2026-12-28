@@ -332,6 +332,26 @@ def _main_impl(argv: list[str] | None = None) -> int:
     p_cand.add_argument("--axis-angle-tol-deg", type=float, default=3.0)
     p_cand.add_argument("--position-tol-mm", type=float, default=0.5)
 
+    p_suggest = sub.add_parser(
+        "suggest-selections",
+        help="suggest face selection rules: feature groups + candidates with suggested use and confidence (read-only, no solver launch)",
+    )
+    p_suggest.add_argument("case_yaml")
+    p_suggest.add_argument(
+        "--inventory",
+        default=None,
+        help="observed_inventory.json（缺省自动找 <study>/02_inventory/observed_inventory.json）",
+    )
+
+    p_preview = sub.add_parser(
+        "preview-selections",
+        help="colour bound faces and suggestion candidates in Mechanical and export a 3D highlight PNG (real Workbench batch)",
+    )
+    p_preview.add_argument("case_yaml")
+    p_preview.add_argument("--run-id", required=True)
+    p_preview.add_argument("--study", default=None, help="study 目录（缺省：case 在 <study>/03_case 下时自动取 <study>）")
+    p_preview.add_argument("--inventory", default=None)
+
     p_conv = sub.add_parser(
         "mesh-convergence",
         help="gate 2 option D: solve the case at 2-5 global mesh sizes and compare metrics",
@@ -594,6 +614,128 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 indent=2,
             )
         )
+        return 0
+    if args.command == "suggest-selections":
+        from .planning.selection_suggester import suggest_selections
+
+        case_path = Path(args.case_yaml).expanduser().resolve()
+        try:
+            import yaml as _yaml
+
+            try:
+                case_payload = _yaml.safe_load(case_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, _yaml.YAMLError) as exc:
+                print(
+                    json.dumps(
+                        {"status": "rejected", "error": f"无法读取工况文件: {exc}"},
+                        ensure_ascii=False,
+                    )
+                )
+                return 2
+        except ImportError:
+            print(
+                json.dumps(
+                    {"status": "rejected", "error": "缺少 PyYAML，无法读取 case.yaml"},
+                    ensure_ascii=False,
+                )
+            )
+            return 2
+        if not isinstance(case_payload, dict):
+            print(
+                json.dumps(
+                    {"status": "rejected", "error": "case.yaml 顶层必须是映射对象"},
+                    ensure_ascii=False,
+                )
+            )
+            return 2
+        inventory_path = args.inventory
+        if inventory_path is None:
+            inventory_path = _implicit_study_inventory(case_path)
+        if inventory_path is None:
+            print(
+                json.dumps(
+                    {
+                        "status": "rejected",
+                        "error": "找不到盘点文件：请用 --inventory 指定 observed_inventory.json"
+                        "（或把工况放在带 study.json 的 study/03_case 下）",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 2
+        try:
+            inventory = json.loads(
+                Path(inventory_path).expanduser().resolve().read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError) as exc:
+            print(
+                json.dumps(
+                    {"status": "rejected", "error": f"无法读取盘点文件: {exc}"},
+                    ensure_ascii=False,
+                )
+            )
+            return 2
+        rules = case_payload.get("selection_rules")
+        existing = list(rules.keys()) if isinstance(rules, dict) else []
+        try:
+            suggested = suggest_selections(
+                inventory,
+                analysis_chain=case_payload.get("analysis_chain"),
+                existing_selectors=existing,
+            )
+        except (ValueError, TypeError, KeyError) as exc:
+            print(
+                json.dumps(
+                    {"status": "rejected", "error": f"生成选面建议失败: {exc}"},
+                    ensure_ascii=False,
+                )
+            )
+            return 2
+        payload = {
+            "status": "ok",
+            "case": str(case_path),
+            "inventory": str(Path(inventory_path).expanduser().resolve()),
+            "analysis_chain": suggested.get("analysis_chain"),
+            "degraded": suggested.get("degraded"),
+            "degraded_reason": suggested.get("degraded_reason"),
+            "groups": suggested.get("groups"),
+            "candidates": suggested.get("candidates"),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "preview-selections":
+        from .ansys.selection_preview import run_selection_preview
+
+        case_path = Path(args.case_yaml).expanduser().resolve()
+        study_arg = args.study
+        if study_arg is None:
+            if case_path.parent.name == "03_case" and (case_path.parent.parent / "study.json").is_file():
+                study_arg = str(case_path.parent.parent)
+        if not study_arg:
+            print(
+                json.dumps(
+                    {
+                        "status": "rejected",
+                        "error": "需要 --study <study目录>（或把工况放在 <study>/03_case/ 下）",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 2
+        try:
+            inventory_path = args.inventory
+            if inventory_path is None:
+                inventory_path = _implicit_study_inventory(case_path)
+            payload = run_selection_preview(
+                case_path,
+                study_dir=study_arg,
+                run_id=str(args.run_id),
+                inventory_path=inventory_path,
+            )
+        except (ValueError, FileNotFoundError, FileExistsError, RuntimeError, OSError) as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
     if args.command == "study-confirm-case":
         from .study import confirm_case

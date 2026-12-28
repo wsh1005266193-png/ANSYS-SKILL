@@ -109,3 +109,19 @@ _Avoid_: 激励面、激励目标、基础面
 **网格方案（mesh decision）**：
 门 2 的决策，`case.mesh.decision` 取 `ask` / `default` / `explicit` / `convergence`，决定**预检**给出的下一步是待确认、直接求解还是收敛研究。
 _Avoid_: 网格策略、网格模式、网格类型
+
+**面功能分组（feature groups）**：
+`face_grouper` 纯离线读盘点，按几何特征把面归成的组：外表面（外底面 / 顶面 / 侧壁）、连接孔（同轴圆柱面合并为一处孔）、搭接面（多零件间的贴合平面）、细碎面（倒角 / 小特征）；旧盘点 `surface_type` 缺失时降级（按面积与质心方向分大外表面，其余归细碎）并标 `degraded`。
+_Avoid_: 自动选面、智能选面、面分类
+
+**预选建议（selection suggestion）**：
+`cae-auto suggest-selections` 输出的一条候选**选面规则**，带建议用途、**置信度**与理由；只读、不写 `case.yaml`，用户确认后才创建为**面组**。
+_Avoid_: 自动选面结果、AI 选面、预填规则
+
+**置信度（confidence）**：
+**预选建议**的把握程度，取 `high` / `medium` / `low`；界面上高置信度默认勾选，低置信度默认不勾。
+_Avoid_: 概率、可信度分数
+
+**3D 高亮预览（selection preview）**：
+`cae-auto preview-selections` 用真实 Mechanical 模型给面着色导出的 PNG：已绑定用途（固定=蓝、载荷=红、激励=橙）与**预选建议**的候选面组（另一种颜色）同图展示；存 `<study>/04_preview/<preview_id>/selection_preview.png`，重型临时工程出图后清理。
+_Avoid_: 3D 云图、截图、效果图

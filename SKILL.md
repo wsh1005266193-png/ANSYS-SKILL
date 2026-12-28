@@ -16,6 +16,8 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 | `run_case` 路由/入口 | 当前验证范围 |
 |---|---|
 | `inventory` | STEP 导入后真实盘点 body/face ID、面积、质心、体积、质量、当前单位；v0.5.0 起输出新增 `model_sha256`（模型文件 SHA-256），供网格模块校验盘点是否为当前模型 |
+| `suggest-selections <case.yaml> [--inventory PATH]`（Batch 2，只读） | 离线读盘点 + 工况的 `analysis_chain` / 已有 `selection_rules`：输出面功能分组（外表面 / 连接孔 / 搭接面 / 细碎面；旧盘点缺 `surface_type` 时降级并标 `degraded`）与**预选建议**（候选 `selection_rules`，带建议用途、置信度 high / medium / low 与理由；`suggested_name` 已避开已有选择器重名）。只读、**不写 `case.yaml`**，由用户确认后再建面组；`--json-out` 同其它子命令 |
+| `preview-selections <case.yaml> --run-id ID [--study DIR] [--inventory PATH]`（Batch 2，真机） | 真实 Mechanical 里给已绑定面（固定约束=蓝、载荷=红、激励/热源=橙）与**预选建议**候选（绿）上色并导出 PNG：`<study>/04_preview/<run-id>/selection_preview.png` + `preview_result.json`（含 `legend`）；重型临时工程放 `run_root` 下、出图后清理。说明：v252 脚本接口无「逐组自定义颜色」API，实现为逐个命名选择激活高亮导出 + 图像差分按图例色合成；视角里被遮挡的面不会着色，并在 `notes` 里注明 |
 | `static_loads` | 单材料显式 E/ν/ρ；1 个 fixed；重力、任意多个 force、pressure；可选 `bolts` 简化梁连接（v0.8.0：`connection=beam`，自动找孔/抑制面绑定，默认 304 不锈钢可改；单材料静力内有效）；无 thermal/dynamic |
 | `static_multimaterial` | ≥2 材料 MatML 导入独立赋给 body（每 body 冲突/覆盖校验）；1 个 fixed + gravity / 任意多个 force / pressure（moment 拒绝）；v0.12.0 支持可选 `bolts` 简化梁连接（参考/移动零件均须在材料活动体内；螺栓材料/接触抑制/梁连接与 static_loads 同款）；支持 grade-only 材质库解析 |
 | `steady_thermal` | 恰好 1 个热源（体发热或面热流）、1 个 fixed 温度端；无对流时其余面绝热；支持模型默认材料显式 opt-in 或显式 `k/cp` 原地覆盖 |
@@ -136,10 +138,12 @@ assembly.yaml（parts: [{id, file}]，每件单实体 STEP，已按配合坐标�
 ### 1. 边界条件：在最终几何上手动选面
 
 1. 读 `<study>/02_inventory/observed_inventory.json` 的面清单：每个面给出 `id`、`area_raw`、`centroid_raw`、`surface_type`；圆柱面另有 `radius_raw`、`axis_point_raw`、`axis_direction_raw`。
-2. 把清单（或与工况相关的候选面摘要：id / 面积 / 质心 / 类型）给用户，**由用户手动指定 face id**，写进 `selection_rules` 的 `face_ids` 规则；也可沿用 `body_extreme_centroid` / `body_ids` / `body_name` 规则。
-3. 补全 `03_case/case.yaml` 的 `materials`、`loads`、`supports`、`selection_rules`（骨架中这些是注释）。
+2. **先跑只读预选**（Batch 2 起）：`cae-auto suggest-selections <case.yaml> [--inventory ...]` 拿到面功能分组与带置信度的候选 `selection_rules`（含建议用途、理由、`suggested_name`）。把候选跟理由一起给用户看，**用户确认后**再把选中的规则写进 `selection_rules`；未经确认不要批量写入或覆盖已有规则。
+3. 需要看图核对时：`cae-auto preview-selections <case.yaml> --study <study> --run-id <id>` 在真实 Mechanical 里出 3D 高亮图（固定=蓝、载荷=红、激励/热源=橙、预选候选=绿），产物在 `<study>/04_preview/<id>/selection_preview.png`。
+4. 没有候选可用时再回到手动：把清单（或候选面摘要：id / 面积 / 质心 / 类型）给用户，**由用户手动指定 face id**，写进 `selection_rules` 的 `face_ids` 规则；也可沿用 `body_extreme_centroid` / `body_ids` / `body_name` 规则。
+5. 补全 `03_case/case.yaml` 的 `materials`、`loads`、`supports`、`selection_rules`（骨架中这些是注释）。
 
-**v0.9.1 不提供按几何特征自动选面的新规则，也没有 inventory `normal_raw` 面法向字段**；不要猜面，也不要编造法向。重新做几何优化或换模型后必须重开 study 重新盘点。
+**盘点没有 `normal_raw` 面法向字段**；`suggest-selections` 的功能分组与预选建议只按盘点现有字段推，不猜面、不编造法向。重新做几何优化或换模型后必须重开 study 重新盘点。
 
 ### 2. 门 2：`case.mesh` 契约与门控
 
