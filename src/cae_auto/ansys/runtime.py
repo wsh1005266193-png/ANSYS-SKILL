@@ -6,6 +6,7 @@ import json
 import math
 import os
 import socket
+import subprocess
 import time
 import uuid
 from datetime import datetime, timezone
@@ -266,3 +267,29 @@ def workbench_executable(version: str = "252") -> Path:
     if not executable.is_file():
         raise FileNotFoundError(f"RunWB2.exe 不存在: {executable}")
     return executable
+
+
+def launch_workbench_interactive(project_path: str | Path, *, version: str = "252") -> int:
+    """以交互 GUI 方式打开 Workbench 工程（不占求解租约、不等待退出），返回进程 pid。
+
+    v252 实测：``RunWB2.exe -F <project.wbpj>`` 打开项目页（原理图，不自动进
+    Mechanical）；GUI 会创建 ``proj_files/.lock`` 并独占 ``.wbpj``，正常关闭窗口
+    （Ctrl+S 保存后关闭）会释放锁与进程。
+    """
+    project = Path(project_path).expanduser().resolve()
+    if not project.is_file():
+        raise FileNotFoundError(f"Workbench 工程不存在: {project}")
+    exe = workbench_executable(version)
+    kwargs: dict[str, object] = {
+        "cwd": str(project.parent),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "DETACHED_PROCESS", 0
+        )
+    proc = subprocess.Popen([str(exe), "-F", str(project)], **kwargs)
+    return int(proc.pid)

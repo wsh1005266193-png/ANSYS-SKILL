@@ -352,6 +352,31 @@ def _main_impl(argv: list[str] | None = None) -> int:
     p_preview.add_argument("--study", default=None, help="study 目录（缺省：case 在 <study>/03_case 下时自动取 <study>）")
     p_preview.add_argument("--inventory", default=None)
 
+    p_open_review = sub.add_parser(
+        "open-selection-review",
+        help="create a Workbench review project with NamedSelections and launch Workbench GUI for manual face edits",
+    )
+    p_open_review.add_argument("case_yaml")
+    p_open_review.add_argument("--review-id", required=True)
+    p_open_review.add_argument("--study", default=None, help="study 目录（缺省：case 在 <study>/03_case 下时自动取 <study>）")
+    p_open_review.add_argument("--inventory", default=None)
+    p_open_review.add_argument(
+        "--no-launch",
+        action="store_true",
+        help="只生成复核工程，不拉起 Workbench 窗口",
+    )
+
+    p_sync_review = sub.add_parser(
+        "sync-selections-from-project",
+        help="read NamedSelection face ids from a review project and sync changed selection_rules back to case.yaml",
+    )
+    p_sync_review.add_argument("case_yaml")
+    review_target = p_sync_review.add_mutually_exclusive_group(required=True)
+    review_target.add_argument("--review-id", default=None)
+    review_target.add_argument("--review-dir", default=None, help="复核临时目录（含 review_manifest.json）")
+    p_sync_review.add_argument("--study", default=None, help="study 目录（缺省：case 在 <study>/03_case 下时自动取 <study>）")
+    p_sync_review.add_argument("--inventory", default=None)
+
     p_conv = sub.add_parser(
         "mesh-convergence",
         help="gate 2 option D: solve the case at 2-5 global mesh sizes and compare metrics",
@@ -730,6 +755,76 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 case_path,
                 study_dir=study_arg,
                 run_id=str(args.run_id),
+                inventory_path=inventory_path,
+            )
+        except (ValueError, FileNotFoundError, FileExistsError, RuntimeError, OSError) as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "open-selection-review":
+        from .ansys.selection_review import open_selection_review
+
+        case_path = Path(args.case_yaml).expanduser().resolve()
+        study_arg = args.study
+        if study_arg is None:
+            if case_path.parent.name == "03_case" and (case_path.parent.parent / "study.json").is_file():
+                study_arg = str(case_path.parent.parent)
+        if not study_arg:
+            print(
+                json.dumps(
+                    {
+                        "status": "rejected",
+                        "error": "需要 --study <study目录>（或把工况放在 <study>/03_case/ 下）",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 2
+        try:
+            inventory_path = args.inventory
+            if inventory_path is None:
+                inventory_path = _implicit_study_inventory(case_path)
+            payload = open_selection_review(
+                case_path,
+                study_dir=study_arg,
+                review_id=str(args.review_id),
+                inventory_path=inventory_path,
+                launch_gui=not bool(args.no_launch),
+            )
+        except (ValueError, FileNotFoundError, FileExistsError, RuntimeError, OSError) as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "sync-selections-from-project":
+        from .ansys.selection_review import sync_selections_from_project
+
+        case_path = Path(args.case_yaml).expanduser().resolve()
+        study_arg = args.study
+        if study_arg is None:
+            if case_path.parent.name == "03_case" and (case_path.parent.parent / "study.json").is_file():
+                study_arg = str(case_path.parent.parent)
+        if not study_arg:
+            print(
+                json.dumps(
+                    {
+                        "status": "rejected",
+                        "error": "需要 --study <study目录>（或把工况放在 <study>/03_case/ 下）",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 2
+        try:
+            inventory_path = args.inventory
+            if inventory_path is None:
+                inventory_path = _implicit_study_inventory(case_path)
+            payload = sync_selections_from_project(
+                case_path,
+                study_dir=study_arg,
+                review_id=args.review_id,
+                review_dir=args.review_dir,
                 inventory_path=inventory_path,
             )
         except (ValueError, FileNotFoundError, FileExistsError, RuntimeError, OSError) as exc:

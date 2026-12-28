@@ -125,3 +125,15 @@ _Avoid_: 概率、可信度分数
 **3D 高亮预览（selection preview）**：
 `cae-auto preview-selections` 用真实 Mechanical 模型给面着色导出的 PNG：已绑定用途（固定=蓝、载荷=红、激励=橙）与**预选建议**的候选面组（另一种颜色）同图展示；存 `<study>/04_preview/<preview_id>/selection_preview.png`，重型临时工程出图后清理。
 _Avoid_: 3D 云图、截图、效果图
+
+**选面复核（selection review）**：
+在 Workbench 里人工核对 / 修改面组并读回工况的闭环：`open-selection-review` 生成**复核工程**并拉起 Workbench，用户改完保存关闭后 `sync-selections-from-project` 读回面编号、diff 后写回 `selection_rules`；临时工程在 `<run_root>/reviews/<study_id>/<review_id>/`，同步成功后清理。
+_Avoid_: 交互选面、手动选面、复核流程
+
+**复核工程（review project）**：
+`open-selection-review` 生成的 Workbench 工程：每个被绑定的**选择器**对应一个 NamedSelection（`PV_<规则名>`），用户只改 NamedSelection 的几何选择；工程只用于选面核对，不用于求解。
+_Avoid_: 工作副本、临时工程、review 项目
+
+**读回同步（sync back）**：
+`sync-selections-from-project` 只读重开**复核工程**，把 NamedSelection 的面编号与当前 `selection_rules` 做 diff，原子写回有变化的规则并留 `sync_result.json` 证据后清理复核工程。
+_Avoid_: 同步工程、导出面、更新面
