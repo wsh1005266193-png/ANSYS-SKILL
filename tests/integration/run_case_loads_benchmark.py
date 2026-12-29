@@ -8,7 +8,7 @@ force objects (+Y 40 N, +Y 60 N on face 362) plus one pressure (20000 Pa on the
 +Z top face 361), with a single explicit-property steel-like material. Every
 ANSYS launch goes through ``run_workbench_mechanical_batch`` and its shared
 ``SolverLease``; the fresh run directory is
-``G:\\ansys_work\\cae_auto\\cases\\lane_g_case_loads_<run_tag>``.
+``G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto//cases//lane_g_case_loads_<run_tag>``.
 """
 
 from __future__ import annotations
@@ -214,7 +214,7 @@ def main() -> int:
     setup_script = render_mechanical_static_loads_setup(setup)
     if "GRAVITY_ACCEL_VECTOR_M_S2 = [0.0, -9.80665, 0.0]" not in setup_script:
         raise RuntimeError("rendered gravity physical vector is not -Y 9.80665")
-    run_dir = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases") / f"lane_g_case_loads_{tag}"
+    run_dir = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases") / f"lane_g_case_loads_{tag}"
     if run_dir.exists():
         raise SystemExit(f"refusing to reuse existing run dir: {run_dir}")
     print(

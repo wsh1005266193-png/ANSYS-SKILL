@@ -88,7 +88,7 @@
 | L-11 | setup 结果也写 readback_status="OK" 语义混淆 | ❌ | 统一约定：setup `results.json` 的 `readback_status` 只表示 setup 完成，最终验收只读 `results_after_update.json` 的 `readback_status` + 状态键 + pipeline 门禁；不改变既有字段兼容性 |
 | L-12 | 网格低危：--all-levels 忽略 --level；sizing 不校验；defaults fluid 连带校验；monotonic 非严格；report 缺 UseAdaptiveSizing/共用标志 | ✅ | 全部修复并补测试（`--level` 默认 None、显式冲突拒绝；`_finite_positive` 校验；按域 accessor；严格递增；报告两行拆分标志） |
 | L-13 | 测试硬编码 G:\ 外部路径 | 🟡 | `tests/unit/mesh/test_mesh_study_backend.py` 的 ipy.exe 改为环境发现+回退+skipif；`tests/integration` 手动脚本与其它单测的 G:\ 绝对路径未全面改造（不影响本机运行） |
-| L-14 | 文档/模板过期；缺 v0.7.0 模板/benchmark/报告 | ✅ | SKILL/README/USER_INPUT_GUIDE/WORKFLOW_CHAINS/MESHING/ANSYS_AUTO_SIMULATION_PLAN 同步 v0.7.0；新增 5 个合法 CaseSpec 模板，更新全域模板；benchmark 夹具与专项报告仍只在外部 `G:\ansys_work`/`G:\测试文件`，未复制/编造入库（见 §7 行为与遗留） |
+| L-14 | 文档/模板过期；缺 v0.7.0 模板/benchmark/报告 | ✅ | SKILL/README/USER_INPUT_GUIDE/WORKFLOW_CHAINS/MESHING/ANSYS_AUTO_SIMULATION_PLAN 同步 v0.7.0；新增 5 个合法 CaseSpec 模板，更新全域模板；benchmark 夹具与专项报告仍只在外部 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work`/`G:\测试文件`，未复制/编造入库（见 §7 行为与遗留） |
 | L-15 | pyproject 依赖声明与 requirements 不一致；缺 LICENSE | ✅ | pyproject extras 对齐 requirements（ansys/fluent/test/dev）；新增根 `LICENSE`（MIT，`Copyright (c) 2026 ANSYS-SKILL contributors`）与 SPDX `license="MIT"`；用户已确认 everyone can use |
 | L-16 | configs 旧阶段字段体系/icepak 单位注释误读 | ✅ | 仅加“旧阶段 A/B 模板，非 run_case/CaseSpec 输入”头部注释；mapdl_steady_thermal 注释改为“体积发热率 W/m³；芯片总功耗 W 须除以体积”；字段值不动 |
 | L-17 | cases 生成/基准脚本：rectangular 覆盖/无校验；two_bar 不验体积/半成品；keyopt2 诊断；readback close 误报 | ✅ | rectangular 默认拒绝覆盖+回读体积/包围盒；two_bar 校验 4000/6000 体积+原子替换；run_benchmark keyopt2 诊断修正；mechanical_readback 已有 close 属误报不改 |
@@ -216,6 +216,6 @@ $env:PYTHONPATH="$PWD\src"
 1. M-16 体积/单位语义比对、PSD Direction 写入顺序：待真机。
 2. M-10：`workbench_batch.py` 的 `run_dir.mkdir` 仍在租约前，靠 runner 回滚兜底。
 3. 报2 S1–S33 未逐条真机/夹具复核（S29/S30 已并入）。
-4. benchmark 新夹具与专项报告仍在外部 `G:\ansys_work`、`G:\测试文件`，未入库；未编造数据。
+4. benchmark 新夹具与专项报告仍在外部 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work`、`G:\测试文件`，未入库；未编造数据。
 5. `tests/integration` 手动脚本 G:\ 绝对路径未全面参数化。
 6. 低危未改：`material_thermal_props` untouched guard、`mechanical_bolts` 结果文件名、static_resolver inventory 畸形 AttributeError/selector 前缀校验、契约层低危输入前瞻约束等（均不影响主路径拒绝面）。

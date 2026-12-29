@@ -19,7 +19,7 @@
 
 ## 安装
 
-本机使用 Python 3.12 独立虚拟环境（避免改动 ANSYS-SKILL 现有 `.venv`）：
+本机使用 Python 3.12 独立虚拟环境（避免改动 ANSYS-SKILL 现有 `ANSYS_cae_wish`）：
 
 ```powershell
 cd subskills\sim-geom-opt   # 从 ANSYS-SKILL 根目录进入子技能
@@ -147,16 +147,16 @@ sim-geom-opt/
 
 ## 与 ANSYS-SKILL 的衔接
 
-本子技能通过 `ANSYS-SKILL` 根仓库（v0.4.1+）提供可选命令（注意用根仓库 `.venv`，不是子技能 `.venv`）：
+本子技能通过 `ANSYS-SKILL` 根仓库（v0.4.1+）提供可选命令（注意用根仓库 `ANSYS_cae_wish`，不是子技能 `.venv`）：
 
 ```powershell
 cd <ANSYS-SKILL 根目录>
 $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
-& .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli optimize-geometry `
+& .\ANSYS_cae_wish\Scripts\python.exe -X utf8 -m cae_auto.cli optimize-geometry `
   input.step --mode structural --config geom.yaml --output optimized.step
 ```
 
-桥接层在子进程中使用本仓库的独立 `.venv`，**不会向 ANSYS-SKILL 的 `.venv` 安装 OCP/VTK**，原有 `plan` / `inventory` / `run-case` 命令、依赖和行为均保持不变。几何简化会改变面 ID，所以优化后的 STEP 必须重新 `inventory` 并更新 case 选择器，再运行 `run-case`。
+桥接层在子进程中使用本仓库的独立 `.venv`，**不会向 ANSYS-SKILL 的 `ANSYS_cae_wish` 安装 OCP/VTK**，原有 `plan` / `inventory` / `run-case` 命令、依赖和行为均保持不变。几何简化会改变面 ID，所以优化后的 STEP 必须重新 `inventory` 并更新 case 选择器，再运行 `run-case`。
 
 ## 验证
 

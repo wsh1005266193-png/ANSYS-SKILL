@@ -7,8 +7,8 @@ fixture. No direct RunWB2 launch.
 Usage:
     python tests/integration/run_topology_probe.py [run_tag] [--case DIR]
 
-Outputs stay under G:\\ansys_work\\cae_auto\\phase4_topology_probe\\<run_tag>\\
-and a summary JSON is copied to G:\\测试文件\\phase4_topology_probe\\.
+Outputs stay under G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto//phase4_topology_probe//<run_tag>\\
+and a summary JSON is copied to G:/AI/01_git/MAVIS/ANSYS-SKILL/tests/fixtures/probes/phase4_topology_probe//.
 """
 
 from __future__ import annotations
@@ -33,8 +33,8 @@ from cae_auto.ansys.workbench_batch import run_workbench_mechanical_batch  # noq
 from cae_auto.contract import load_case_file  # noqa: E402
 from cae_auto.planning.topology_resolver import build_topology_static_setup_from_case  # noqa: E402
 
-DEFAULT_RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\phase4_topology_probe")
-DEFAULT_TEST_ROOT = Path(r"G:\AI\04_tests\phase4_topology_probe")
+DEFAULT_RUN_ROOT = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/phase4_topology_probe")
+DEFAULT_TEST_ROOT = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/tests/fixtures/probes/phase4_topology_probe")
 DEFAULT_CASE_DIR = DEFAULT_TEST_ROOT / "cantilever_topology_case"
 ELEMENT_SIZE_MM = 2.0
 RESULT_PREFIX = "topo"

@@ -8,7 +8,7 @@ the conformal interface plane x=40 mm.
 
 The OCC fragment keeps the shared interface conformal so both solids mesh and
 solve together.  This fixture is new and independent of the earlier
-G:\\ansys_work\\cae_auto\\probes\\materials_import_fixture\\two_bar.step probe
+G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto//probes//materials_import_fixture//two_bar.step probe
 (even though the geometry parameters are the same benchmark definition).
 """
 

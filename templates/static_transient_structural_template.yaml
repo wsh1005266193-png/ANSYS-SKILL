@@ -1,11 +1,11 @@
 # v1.3.1 链选择模板（静力 → 瞬态结构快捷：analysis_chain: static_transient_structural）
 #
-# 运行（仓库根目录，使用 .venv）：
+# 运行（仓库根目录，使用 ANSYS_cae_wish）：
 #   $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
-#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli chains --json
-#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
-#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
-#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
+#   & .\ANSYS_cae_wish\Scripts\python.exe -X utf8 -m cae_auto.cli chains --json
+#   & .\ANSYS_cae_wish\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
+#   & .\ANSYS_cae_wish\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
+#   & .\ANSYS_cae_wish\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
 #
 # 占位 selection_rules 必须用 inventory 输出的真实 body/face ID 替换；模板不是直接可跑组合。
 # 字段契约见 src/cae_auto/contract/models.py；链语义/限制见 docs/WORKFLOW_CHAINS.md §8。

@@ -62,7 +62,7 @@
 | 本机原有 Python | 无（仅 WindowsApps 商店占位，无 py 启动器）→ 经确认方案后 winget 安装 |
 | 已装 | Python 3.12.10（用户级，winget） |
 | 虚拟环境 | `G:\ANSYS仿真分析\ansys-automation\.venv`（venv 由 3.12.10 创建） |
-| 运行目录 | `G:\ansys_work`（ASCII，已建）——所有求解工作目录固定在此，规避中文路径 |
+| 运行目录 | `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work`（ASCII，已建）——所有求解工作目录固定在此，规避中文路径 |
 
 ## 5. §2.5 PyAnsys 实装与真实连接 —— ✅（除 aedt）
 

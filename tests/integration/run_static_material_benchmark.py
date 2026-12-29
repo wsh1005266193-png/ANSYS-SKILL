@@ -34,7 +34,7 @@ def numeric(text: str) -> float:
 def main() -> int:
     tag = sys.argv[1] if len(sys.argv) > 1 else "r05"
     case = ROOT / "cases" / "_benchmarks" / "cantilever_static"
-    run_dir = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\benchmarks\cantilever_static") / tag
+    run_dir = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/cantilever_static") / tag
     setup_script = render_mechanical_static_setup(
         MechanicalStaticSetup(
             active_body_indices=(1,),
@@ -78,7 +78,7 @@ def main() -> int:
     res = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
     after = json.loads((run_dir / "results_after_update.json").read_text(encoding="utf-8"))
     baseline = json.loads(
-        Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\benchmarks\cantilever_static\r04\results.json").read_text(
+        Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/cantilever_static/r04/results.json").read_text(
             encoding="utf-8"
         )
     )

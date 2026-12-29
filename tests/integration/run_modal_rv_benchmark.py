@@ -35,7 +35,7 @@ from cae_auto.ansys.modal_random import (  # noqa: E402
 )
 
 
-RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\benchmarks\modal_random")
+RUN_ROOT = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/modal_random")
 GEOMETRY = ROOT / "cases" / "_benchmarks" / "cantilever_static" / "input" / "Cantilever.stp"
 INVENTORY = ROOT / "cases" / "_benchmarks" / "cantilever_static" / "observed_inventory.json"
 TRANSPORT_REPORT = ROOT / "reports" / "G3_modal_random_transport.json"

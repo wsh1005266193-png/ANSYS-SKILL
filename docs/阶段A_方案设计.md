@@ -169,7 +169,7 @@ outputs:
 3. **严禁静默吞错**：许可 checkout 失败、几何导入失败、网格失败一律 fail-fast 并回传具体错误；代码中禁止 `except: pass`。
 4. **收敛监控**：MAPDL 求解输出逐行解析 ERROR/WARNING 与收敛残差，摘要进报告。
 5. **求解互斥**：`solver_lock.py` 文件锁，防止多子智能体在同一 ANSYS 许可上并发求解（§8）。
-6. **运行目录隔离**：工作区路径含中文（`G:\ANSYS仿真分析`），ANSYS 对非 ASCII 路径偶发故障 → 求解在 ASCII 运行目录（如 `G:\ansys_work`）执行，输入复制过去、结果回拷。
+6. **运行目录隔离**：工作区路径含中文（`G:\ANSYS仿真分析`），ANSYS 对非 ASCII 路径偶发故障 → 求解在 ASCII 运行目录（如 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work`）执行，输入复制过去、结果回拷。
 
 ## 8. 子智能体并行边界（落实 §8）
 
@@ -217,7 +217,7 @@ outputs:
 
 1. **几何链路**：主选乙（PyMechanical），降级丙（SpaceClaim 命令行）——是否同意？
 2. **Python 环境**：在 `ansys-automation/.venv` 建虚拟环境（需 Python 3.10–3.12；本机若无合用版本则装 3.12）——是否同意？
-3. **求解运行目录**：`G:\ansys_work`（ASCII）——是否同意？
+3. **求解运行目录**：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work`（ASCII）——是否同意？
 4. **阶段 C 首个模块**：默认从稳态热开始——是否同意？
 5. **Icepak 验收条件**（功率/环境温度等）可后置到阶段 C 的 §6 表，暂不阻塞——是否同意？
 

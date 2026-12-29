@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0",
+  "verified_version": "ANSYS 2025 R2 v252",
+  "real_run": {
+    "run_dir": "G:\\ansys_work\\cae_auto\\phase4_topology_probe\\run02",
+    "case_dir": "G:\\测试文件\\phase4_topology_probe\\cantilever_topology_case",
+    "batch_returncode": 0,
+    "done_marker": true,
+    "failed_marker": false,
+    "duration_s": 159.14,
+    "results_readback_status": "OK",
+    "results_after_update_readback_status": "OK",
+    "setup_complete": "1",
+    "static_state": "Solved",
+    "static_solution_state": "Solved",
+    "topology_state": "Solved",
+    "topology_solution_state": "Solved",
+    "topology_density_state": "Solved",
+    "element_size_mm": 2.0,
+    "exclude_face_ids": [361, 368],
+    "volume_fraction_percent": 40.0,
+    "member_size_min_mm": 3.0,
+    "member_size_max_mm": 12.0,
+    "max_iterations": 15,
+    "iterations_executed": 8,
+    "metrics_raw": {
+      "OriginalVolume": "4.2250001985877361E-06 [m m m]",
+      "FinalVolume": "2.564299963925265E-06 [m m m]",
+      "OriginalMass": "0.033166251605507568 [kg]",
+      "FinalMass": "0.020129754637309816 [kg]",
+      "PercentVolumeOfOriginal": "60.6934874176",
+      "PercentMassOfOriginal": "60.6934870927",
+      "IterationNumber": "8",
+      "Minimum": "0.0010000000475",
+      "Maximum": "1.0"
+    },
+    "optimizer_log_note": "topo.out: Volume Constraint_66 LB=9.57812e-07 <= Value=9.57812e-07 <= UB=9.57812e-07, deviation -2.73738e-05 %; initial constraint value 2.39453e-06 m3. TopologyDensity.PercentVolumeOfOriginal 60.693% includes boundary-padded/excluded retained volume (~1.606e-6 m3) beyond the 40% designable volume."
+  },
+  "live_api_facts": {
+    "workflow": "template Static Structural; Model.AddTopologyOptimizationAnalysis() -> Analysis Name='Structural Optimization', AnalysisType='TopologyOptimization'; same Model as Static; TransferDataFrom(static) OK",
+    "transfer_defaults": "TransferDataFrom auto-creates OptimizationRegion (BoundaryCondition=AllLoadsAndSupports, OptimizationType=MixableDensity), one Objective (Worksheet.RowCount=1, default GetObjectiveType(0)=MinimizeCompliance), one MassConstraint (PercentageToRetain=50, DefineBy=Constant, min/max=50)",
+    "objective": "reuse existing Objective and call objective.Worksheet.SetObjectiveType(0, ObjectiveType.MinimizeCompliance); adding a second Objective leaves both UnderDefined and solve fails",
+    "constraints": "AddVolumeConstraint()/AddMassConstraint(); set DefineBy=ResponseConstraintDefineBy.Constant then PercentageToRetain; must delete TransferDataFrom default MassConstraint before adding VolumeConstraint; member: AddMemberSizeManufacturingConstraint(); Minimum/Maximum=ManuMemberSizeControlledType.Manual; MinSize/MaxSize=Quantity(mm); v252 hard check maximum member size >= 4.4 * maximal element radius (2mm mesh needed >= 0.0101779 m; 8mm failed, 12mm passed)",
+    "region": "OptimizationType=OptimizationType.TopologyDensity; DesignRegionLocation selection GeometryEntities with body.GetGeoBody().Id; ExclusionScopingMethod=GeometryDefineByType.Geometry; ExclusionRegionLocation GeometryEntities with face IDs",
+    "analysis_settings": "topo.AnalysisSettings.MaximumNumberOfIterations exists, default 500; set 15 and read back 15",
+    "solve_and_result": "topo.Solution.Solve(True) solved after fully-defined checks; Solution already owns TopologyDensity result; density.EvaluateAllResults OK; properties OriginalVolume/FinalVolume/OriginalMass/FinalMass/PercentVolumeOfOriginal/PercentMassOfOriginal/IterationNumber/Minimum/Maximum returned",
+    "smoothing": "density.AddSmoothing() returns Smoothing object (MoveLimit/FileName/ExportModel props, Evaluate method); Smoothing.Evaluate() hung the Mechanical thread in probe01 on a failed solve and was not invoked in the verified run",
+    "export": "TopologyDensity has no ExportStl method; Solution.ExportTopologyFile default GeometryOnly; no topology STL exported; warnings recorded, nothing fabricated",
+    "design_validation": "not probed / not implemented in v1"
+  }
+}

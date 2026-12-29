@@ -2,12 +2,12 @@
 
 - 日期：2026-12-18（Asia/Shanghai）
 - 结论：**通过**。在 ANSYS 2025 R2（v252）Mechanical 中用同一个 shared Model 建成并求解三个分析：Static Structural（重力 + 2 个 tip force + 20 kPa pressure + 固定约束）→ 预应力 Modal → 基础 +Y PSD Random Vibration。`run_case` 返回 `succeeded`，`transport_ok=true`，`manifest_verified=true`。
-- 输入契约：`cases/_benchmarks/prestressed_rv_case/case.yaml`；用户测试副本在 `G:\测试文件\prestressed_rv_case\`（含 `run_test.py`、夹具、带 `model_sha256` 的 inventory）。
-- 原始运行：`G:\ansys_work\cae_auto\cases\prestressed_rv_case\chain05`（含完整 Workbench 项目 `proj\proj.wbpj`）。
+- 输入契约：`cases/_benchmarks/prestressed_rv_case/case.yaml`；用户测试副本在 `G:/AI/01_git/MAVIS/ANSYS-SKILL/tests/fixtures/probes/prestressed_rv_case/`（含 `run_test.py`、夹具、带 `model_sha256` 的 inventory）。
+- 原始运行：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/prestressed_rv_case/chain05`（含完整 Workbench 项目 `proj\proj.wbpj`）。
 - 关键证据副本：`G:\测试文件\结果\chain05\`。
 - 运行时长：`duration_s=102.032`。
 - manifest：`tool_version=0.6.1`，`final_status=succeeded`；离线 `load_manifest` + `verify_evidence_hashes` 返回 `verify_ok=True, failures=()`。
-- 交叉对照（单族静力）：`cases/_benchmarks/cantilever_loads_case` → `G:\ansys_work\cae_auto\audit_v061\cantilever_loads_case\audit01`（v0.6.1）得到与 chain05 Static 段**完全一致**的三项指标与相同网格回读，副本在 `G:\测试文件\结果\audit_static01\`。
+- 交叉对照（单族静力）：`cases/_benchmarks/cantilever_loads_case` → `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/audit_v061/cantilever_loads_case/audit01`（v0.6.1）得到与 chain05 Static 段**完全一致**的三项指标与相同网格回读，副本在 `G:\测试文件\结果\audit_static01\`。
 
 ## 1. 链路实现（v252 实测事实）
 
@@ -65,7 +65,7 @@
 
 - 新增/扩展单测：`tests/unit/test_prestressed_workflow.py`（9）、`tests/unit/test_pipeline_validation.py`（管线校验/单位/绑定/快照/故障注入）、`tests/unit/test_runtime.py`（租约/超时/readback 缺失，15）、`tests/unit/test_contract.py`（17）、各模板网格/回读断言等。
 - 全量 `tests/unit`：见 `G:\测试文件\结果\unit_tests_v061.log`（最终运行 2457 passed，2 个既有 PyVista deprecation warnings）。
-- 离线 `plan`（`G:\测试文件\prestressed_rv_case\case.yaml`）：`single_route=static_prestressed_modal_random_vibration`，`one_shot_supported=true`，`blockers=[]`，`workflow_plan` 列出三步。
+- 离线 `plan`（`G:/AI/01_git/MAVIS/ANSYS-SKILL/tests/fixtures/probes/prestressed_rv_case/case.yaml`）：`single_route=static_prestressed_modal_random_vibration`，`one_shot_supported=true`，`blockers=[]`，`workflow_plan` 列出三步。
 
 ## 5. 限制
 

@@ -46,7 +46,7 @@
 
 ## 6. v252 真机验证
 
-1. 用全新 ASCII run 目录（`G:/AI/04_tests/...`，不覆盖旧证据）；
+1. 用全新 ASCII run 目录（`G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/...`，不覆盖旧证据）；
 2. 运行 `plan` → `run-case`（必要时 `mesh-convergence` 等），核对 `status=succeeded`、`manifest_verified=true`、`readback`/状态 `Solved`；
 3. 记录证据路径与指标到 `docs/VERIFIED_MATRIX.md`；
 4. 真机通过后才把目录状态改为 `supported`；失败/超时/未跑保持 `implemented_unverified`/`planned` 并如实记录；

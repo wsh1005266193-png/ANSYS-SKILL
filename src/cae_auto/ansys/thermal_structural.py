@@ -6,7 +6,7 @@ The mechanical-side script configures *both* analyses in the shared Mechanical
 model that Workbench creates when a ``Static Structural`` system is generated
 from a solved/unsolved ``Steady-State Thermal`` system with
 ``CreateSystemFromTemplateAndSystem`` (the same Workbench-level linking pattern
-proven for Modal -> Random Vibration in ``G:\\ansys_work\\m0\\l1_link_modal``):
+proven for Modal -> Random Vibration in ``G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/m0//l1_link_modal``):
 
 * Steady-State Thermal: face Temperature, face Heat Flow, optional Perfectly
   Insulated faces, automatic mesh, global + optional face-scoped Temperature
@@ -27,7 +27,7 @@ Transport
 ``run_workbench_mechanical_batch`` only creates one system from a template, so
 this module carries its own Workbench journal renderer and runner.  The runner
 is an equivalent same-lease wrapper: it uses the same ``SolverLease`` at
-``G:\\ansys_work\\.cae_auto_solver.lock``, the same RunWB2 batch executable,
+``G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/.cae_auto_solver.lock``, the same RunWB2 batch executable,
 fresh ASCII run directories and the same journal_log/DONE/FAILED evidence
 contract.
 """

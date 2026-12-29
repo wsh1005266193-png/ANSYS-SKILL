@@ -23,7 +23,7 @@ inside a Workbench project with two linked systems:
 * Structural side: gravity, zero or more forces, zero or more pressures.
 
 All real launches go through :func:`run_thermal_static_chain`, a same-lease
-wrapper (``G:\\ansys_work\\.cae_auto_solver.lock`` via ``SolverLease``, RunWB2
+wrapper (``G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/.cae_auto_solver.lock`` via ``SolverLease``, RunWB2
 ``-B -R``, fresh ASCII run dir, DONE/FAILED markers).  The Workbench journal is
 the verified two-system journal from :mod:`thermal_structural`.
 """

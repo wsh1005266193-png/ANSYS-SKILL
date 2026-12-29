@@ -62,8 +62,8 @@ FAIL: MAPDL 冒烟失败: RuntimeError: MAPDL 处于 VERIFICATION RUN 模式：�
 ## 4. Workbench 项目层与既有证据
 
 - 已将 `ansys-workbench-core==0.15.0` 安装到技能隔离环境，导入版本确认成功；源码调研确认其本质是低层 gRPC 客户端，项目命令仍通过 Workbench journal 字符串执行。本轮没有单独调用 PyWorkbench，而采用更直接的 `RunWB2.exe -B -R journal.wbjn`。
-- 本机发现既有 `G:\ansys_work\m0` 实验目录（日期 2026-12-12，非本轮新流水线生成）：其中 `g0_minimal/r14` 记录 Mechanical 静力求解完成且支反力平衡，`l1_link_modal/r10` 记录 Modal→Random Vibration 联动求解得到非零 1σ 响应。它们只作为可复用线索/复现参照，不冒充新流水线结果。
-- 本轮新传输器 `cae_auto.ansys.run_workbench_mechanical_batch` 已在 `G:\ansys_work\cae_auto\benchmarks\cantilever_static\r02` 重新完成真实导入、网格、静力求解与回读，证明环境当前仍可用。详见 `reports/G2_static_benchmark.md`。
+- 本机发现既有 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/m0` 实验目录（日期 2026-12-12，非本轮新流水线生成）：其中 `g0_minimal/r14` 记录 Mechanical 静力求解完成且支反力平衡，`l1_link_modal/r10` 记录 Modal→Random Vibration 联动求解得到非零 1σ 响应。它们只作为可复用线索/复现参照，不冒充新流水线结果。
+- 本轮新传输器 `cae_auto.ansys.run_workbench_mechanical_batch` 已在 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/cantilever_static/r02` 重新完成真实导入、网格、静力求解与回读，证明环境当前仍可用。详见 `reports/G2_static_benchmark.md`。
 - `ansys-mapdl-reader 0.56.0` 已安装，可作为 RST/RTH 外部读取候选；`ansys-dpf-core` 尚未安装或验证。
 
 ## 5. 门禁结论与下一步

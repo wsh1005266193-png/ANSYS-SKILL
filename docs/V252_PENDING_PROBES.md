@@ -1,14 +1,14 @@
 # v252 真机待确认探针清单（M-10 / M-16 / PSD Direction）
 
 - 创建日期：2026-12-26（架构治理阶段 3 前置）
-- 状态：**待 v252 真机窗口执行**（需要 ANSYS v252 许可与时间；本轮未运行任何真实求解）
+- 状态（2026-12-27 更新）：**M-10 已完成**（离线探针 → 修复 → v252 真机复测通过，见 §1 与 §4）；**M-16、PSD Direction 待 v252 真机窗口执行**（需要 ANSYS v252 许可与时间）。
 - 约束：本轮只记录现状与探针步骤，**不改物理求解语义/API 调用顺序**；必须先在真实模型上记录当前行为与回读证据，再决定是否改代码。任何改动需保留原回归测试，并在 `docs/VERIFIED_MATRIX.md` 登记真机证据。
 
 ## 0. 公共前提与证据规范
 
-- 环境：`AWP_ROOT252='G:\Program Files\ANSYS Inc\v252'`；使用仓库 `.venv\Scripts\python.exe`；真实求解必须经 `run_workbench_mechanical_batch` / 既有 `SolverLease`，不得绕过许可或并发占锁。
-- 每次探针使用全新 ASCII `run_id` 与独立临时 `run_root`（建议 `G:\AI_results\ANSYS-SKILL\probes\...`），不写入正式 study/runs 目录；不要修改原始 STEP/RST。
-- 证据落 `G:\AI\04_tests\<probe批次目录>\`：探针脚本、`results.json`、`results_after_update.json`、`pipeline_result.json`、`run_manifest.json`、回读日志摘要；全流程 run 的整体输出留在工作区外 `G:\AI_results\...`，04_tests 只留轻量证据。
+- 环境：`AWP_ROOT252='G:\Program Files\ANSYS Inc\v252'`；使用仓库 `ANSYS_cae_wish\Scripts\python.exe`；真实求解必须经 `run_workbench_mechanical_batch` / 既有 `SolverLease`，不得绕过许可或并发占锁。
+- 每次探针使用全新 ASCII `run_id` 与独立临时 `run_root`（建议 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/probes/...`），不写入正式 study/runs 目录；不要修改原始 STEP/RST。
+- 证据落 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/<probe批次目录>\`：探针脚本、`results.json`、`results_after_update.json`、`pipeline_result.json`、`run_manifest.json`、回读日志摘要；全流程 run 的整体输出留在工作区外 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/...`，04_tests 只留轻量证据。
 - 每项记录：日期、git commit / 工作树状态、模型与 case、执行命令、退出码、原始回读字段（字符串/单位原样）、结论（确认/否定/仍不确定）与后续动作。
 
 ## 1. M-10：`workbench_batch.py` 目录创建与 `SolverLease` 顺序
@@ -41,7 +41,7 @@
 
 - 修复前：持锁（独立临时 `CAE_AUTO_LOCK_FILE`）→ standalone 调用 `SolverBusyError` 后 `round_dir` 仍残留 `input/`、`journal.wbjn`、`mech_setup.py`、`unit_sync.py`；同 `round_dir` 重试 `FileExistsError`；`input_prepared=True` 缺目录 `FileNotFoundError` 且不创建目录。
 - 修复：`workbench_batch.py` 记录 `run_dir_created` / `workbench_started`，显式 `lease.acquire()` + `try/except/finally (lease.release())`，未启动 Workbench 前失败且为本次新建时调用 `discard_partial_run_dir(run_dir)` 清理 scaffold；不改 `input_prepared=True` 与正常顺序。
-- 修复后：同一探针 `round_dir_exists_after_failure=false`、`input_prepared_dir_created=false`；新增 `tests/unit/test_workbench_batch_lease_cleanup.py`（5 条）；修复后 v252 真机 harmonic 复测（`hr_wp9_02` 与最终 with 结构代码 `hr_wp9_03`）`succeeded` 且指标与修复前一致。证据：`G:/AI/04_tests/v252_wp10_probes_20261226/m10_probe.json` 与 `SUMMARY.md`、`G:/AI/04_tests/v252_wp9_harmonic_20261226/run_result_final.json`。
+- 修复后：同一探针 `round_dir_exists_after_failure=false`、`input_prepared_dir_created=false`；新增 `tests/unit/test_workbench_batch_lease_cleanup.py`（5 条）；修复后 v252 真机 harmonic 复测（`hr_wp9_02` 与最终 with 结构代码 `hr_wp9_03`）`succeeded` 且指标与修复前一致。证据：`G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/v252_wp10_probes_20261226/m10_probe.json` 与 `SUMMARY.md`、`G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/v252_wp9_harmonic_20261226/run_result_final.json`。
 - 剩余：真实求解任务占用租约时的端到端行为可在 v252 窗口复核；不影响本次已落地的清理语义。
 
 ## 2. M-16：`body.Volume` 回读 / EDA 材料变量单位语义
@@ -99,6 +99,6 @@
 
 | 日期 | 项 | git 状态 | 模型/case | 命令 | 退出码 | 关键回读证据 | 结论 |
 |---|---|---|---|---|---|---|---|
-| 待填 | M-10 |  |  |  |  |  |  |
+| 2026-12-26 | M-10 | v1.3.8 工作树（基于 `eb4d9fb` + 阶段 1/2/3 本地改动；后以 `fddaf61` 发布） | 离线：standalone `input_prepared=False` + 独立临时 `CAE_AUTO_LOCK_FILE` 持锁探针；真机复测：`harmonic_probe_20261226` 的 `hr_wp9_02`（修复后）与 `hr_wp9_03`（最终代码） | 离线：`run_workbench_mechanical_batch(..., input_prepared=False, round_dir=<新目录>)` 且 `timeout_s` 短于持锁时间；真机：`run-case --run-id hr_wp9_02` / `hr_wp9_03` | 离线：修复前抛 `SolverBusyError`；真机：两次均 `succeeded` | 修复前 `round_dir` 残留 `input/`、`journal.wbjn`、`mech_setup.py`、`unit_sync.py`，同目录重试 `FileExistsError`；修复后 `round_dir_exists_after_failure=false`、`input_prepared_dir_created=false`；真机指标与修复前 `hr_wp9_01` 一致 | 确认残留问题并已修复（`workbench_batch.py` 清理无证据 scaffold，新增 `tests/unit/test_workbench_batch_lease_cleanup.py` 5 条）；证据 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/v252_wp10_probes_20261226/m10_probe.json`、`SUMMARY.md`、`G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/v252_wp9_harmonic_20261226/run_result_after_m10_fix.json`、`run_result_final.json` |
 | 待填 | M-16 |  |  |  |  |  |  |
 | 待填 | PSD Direction |  |  |  |  |  |  |

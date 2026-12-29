@@ -4,7 +4,7 @@ Flow for a fresh tag (all real ANSYS launches go through
 ``cae_auto.ansys.run_workbench_mechanical_batch`` -> shared ``SolverLease``):
 
   inventory <tag>   real Workbench/Mechanical read-only geometry inventory into
-                    G:\\ansys_work\\cae_auto\\cases\\h_multimaterial_<tag>_inv;
+                    G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto//cases//h_multimaterial_<tag>_inv;
                     copies raw inventory.json to the fixture as
                     observed_inventory.json and saves the transport JSON.
   solve <tag> --inventory-dir DIR
@@ -54,7 +54,7 @@ GEOMETRY = CASE_DIR / "input" / "two_bar_multimaterial.step"
 FIXTURE_INVENTORY = CASE_DIR / "observed_inventory.json"
 REPORTS = ROOT / "reports"
 REPORT_PREFIX = "G2_case_multimaterial"
-RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases")
+RUN_ROOT = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases")
 
 ELEMENT_SIZE_MM = 2.5
 RESULT_PREFIX = "case_two_bar_multimaterial"

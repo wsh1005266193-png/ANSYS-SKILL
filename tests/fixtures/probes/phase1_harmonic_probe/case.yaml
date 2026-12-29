@@ -1,0 +1,46 @@
+schema_version: "1.0"
+case_id: phase1_harmonic_probe
+title: "Controlled cantilever: Modal -> Harmonic Response MSUP, +Y harmonic force at tip"
+model:
+  file: input/Cantilever.stp
+  units: mm
+materials:
+  - target: "body:beam"
+    grade: "AL-LIKE-E70"
+    properties:
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+supports:
+  - type: fixed
+    target: "face:F_fixed"
+harmonic_response:
+  method: msup
+  excitation:
+    type: force
+    target: "face:F_load"
+    amplitude: 100.0
+    phase_deg: 0.0
+  frequency_range:
+    start_Hz: 20.0
+    end_Hz: 2000.0
+    points: 20
+  damping_ratio: 0.02
+selection_rules:
+  "body:beam":
+    mode: body_name
+    names: ["Base|Cantilever"]
+  "face:F_fixed":
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: X
+    side: min
+    tolerance_raw: 1.0e-6
+    min_area_raw: 100.0
+  "face:F_load":
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: X
+    side: max
+    tolerance_raw: 1.0e-6
+    min_area_raw: 100.0

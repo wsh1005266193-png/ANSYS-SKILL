@@ -89,7 +89,7 @@
 
 ```powershell
 # 在 ANSYS-SKILL 仓库根目录执行
-$env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"; $py = "$PWD\.venv\Scripts\python.exe"
+$env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"; $py = "$PWD\ANSYS_cae_wish\Scripts\python.exe"
 
 # A 不优化
 & $py -X utf8 -m cae_auto.cli start-case <model.step> --decision skip --study-id <id>
@@ -113,7 +113,7 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"; $py = "$PWD\.venv\Scripts\pytho
 | `--decision skip\|optimize` | 单模型模式必填（没有 `--assembly` 时），**必须来自用户**；装配模式不允许使用 |
 | `--mode structural\|thermal-steady\|thermal-transient\|icepak` | 可选；仅在 `--decision optimize` 时生效，不传时默认 `structural` |
 | `--config <YAML>` | 可选；SIM-GEOM-OPT YAML 配置（选项 C）；文件必须存在 |
-| `--study-root <DIR>` | 可选；study 根目录，默认 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\studies` |
+| `--study-root <DIR>` | 可选；study 根目录，默认 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/studies` |
 | `--timeout-s <int>` | 可选；优化器子进程超时，默认 300 秒，必须为正整数 |
 
 ### 3.2 study 目录结构
@@ -276,7 +276,7 @@ mesh:
 - `SIM_GEOM_OPT_HOME`：覆盖子技能根路径；默认定位本仓库 `subskills/sim-geom-opt`；
 - `SIM_GEOM_OPT_PYTHON`：优化器 Python 解释器；否则使用其 `.venv\Scripts\python.exe`。
 
-优化器在独立子进程中运行，**不会向 ANSYS-SKILL 的 `.venv` 安装 OCP/VTK**。标准输出为单个 JSON，包含模式、优化前后实体/面/边数量、体积、被移除特征摘要和警告。
+优化器在独立子进程中运行，**不会向 ANSYS-SKILL 的 `ANSYS_cae_wish` 安装 OCP/VTK**。标准输出为单个 JSON，包含模式、优化前后实体/面/边数量、体积、被移除特征摘要和警告。
 
 ## 7. 已知边界与未验证项
 

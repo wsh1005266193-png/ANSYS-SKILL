@@ -11,7 +11,7 @@ inventory <tag>
 solve <tag> [--mesh MM]
     Resolve case.yaml against the observed inventory, render the shared
     Mechanical static setup script, run a REAL Workbench/Mechanical solve in a
-    fresh ASCII run directory under G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\benchmarks\
+    fresh ASCII run directory under G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/
     rectangular_cantilever\<tag>, and compare against the analytic estimates.
 
 Every real ANSYS launch goes through
@@ -42,7 +42,7 @@ from cae_auto.planning import build_static_setup_from_case  # noqa: E402
 CASE_DIR = Path(__file__).resolve().parent
 REPORTS_DIR = ROOT / "reports"
 RUN_ROOT = Path(
-    r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\benchmarks\rectangular_cantilever"
+    r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/rectangular_cantilever"
 )
 GEOMETRY = CASE_DIR / "input" / "beam_100x12x12.step"
 REPORT_PREFIX = "G2_analytic_cantilever"

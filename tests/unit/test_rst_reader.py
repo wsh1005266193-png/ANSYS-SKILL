@@ -870,7 +870,7 @@ def test_locate_top_peak_nodes_honors_component_order_and_raw_value(
 # Real RST regression tests (skipped automatically off this machine)
 # ---------------------------------------------------------------------------
 
-_BENCHMARKS = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\benchmarks")
+_BENCHMARKS = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks")
 _R04_RUN = _BENCHMARKS / "cantilever_static" / "r04"
 _R05_RUN = _BENCHMARKS / "cantilever_static" / "r05"
 _M1P0_RUN = _BENCHMARKS / "rectangular_cantilever" / "m1p0_r01"

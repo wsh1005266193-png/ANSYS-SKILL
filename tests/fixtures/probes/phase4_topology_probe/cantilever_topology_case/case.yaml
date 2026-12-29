@@ -1,0 +1,62 @@
+schema_version: "1.0"
+case_id: cantilever_topology_case
+title: "Controlled cantilever: gravity + forces + pressure -> density topology optimization (40% volume)"
+model:
+  file: input/Cantilever.stp
+  units: mm
+materials:
+  - target: "body:beam"
+    grade: "STEEL-LIKE-200GPA"
+    properties:
+      youngs_modulus_Pa: 200000000000.0
+      poisson_ratio: 0.3
+      density_kg_m3: 7850.0
+supports:
+  - type: fixed
+    target: "face:F_fixed"
+gravity:
+  direction: [0.0, -1.0, 0.0]
+  acceleration_m_s2: 9.80665
+loads:
+  - type: force
+    target: "face:F_tip"
+    vector_N: [0.0, 40.0, 0.0]
+  - type: force
+    target: "face:F_tip"
+    vector_N: [0.0, 60.0, 0.0]
+  - type: pressure
+    target: "face:F_pressure"
+    value_Pa: 20000.0
+topology_optimization:
+  optimization_type: topology_density
+  design_region: "body:beam"
+  exclude_regions: ["face:F_fixed", "face:F_pressure"]
+  objective: minimize_compliance
+  volume_fraction_percent: 40.0
+  member_size_min_mm: 3.0
+  member_size_max_mm: 12.0
+  smoothing: true
+  export_stl: true
+  max_iterations: 15
+selection_rules:
+  "body:beam":
+    mode: body_ids
+    ids: [1]
+  "face:F_fixed":
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: X
+    side: min
+    tolerance_raw: 1.0e-6
+  "face:F_tip":
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: X
+    side: max
+    tolerance_raw: 1.0e-6
+  "face:F_pressure":
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: Z
+    side: max
+    tolerance_raw: 1.0e-6

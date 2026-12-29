@@ -13,7 +13,7 @@
 
 ## 真实运行摘要（最终后端，全部 `inventory_model_binding.verified=true`、`manifest_verified=true`）
 
-| 运行（外部 `G:\ansys_work\cae_auto\mesh\`） | 模式/档位 | 节点 / 单元 | ElementQuality min/avg | Skew max | AR max | Jac max | 状态 |
+| 运行（外部 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/mesh/`） | 模式/档位 | 节点 / 单元 | ElementQuality min/avg | Skew max | AR max | Jac max | 状态 |
 |---|---|---|---|---|---|---|---|
 | `mesh_structural_beam_refined\fastS`（三档，单会话） | coarse（global 5.6 mm；body 3.5 / face 2.8） | 2110 / 348 | 0.9596 / 0.9596 | 1.31e-10 | 1.333 | 1.000 | succeeded |
 | 同上 | medium（4.0；2.5 / 2.0） | 6313 / 1200 | 0.9734 / 0.9734 | 1.31e-10 | 1.250 | 1.000 | succeeded |
@@ -38,4 +38,4 @@
 - 仅生成网格与质量证据，不求解、不做数值收敛对照；三档数值收敛需另行求解比较。
 - 自动识别应力集中区/接触对/螺栓孔未实现；局部加密由 `refinements` 显式给出。
 - Meshing 方法控制（Sweep/MultiZone 等）与 MeshOptimization/TargetQuality 未纳入默认（后者按用户要求暂缓）。
-- 用户真实产品验收：DZ097 为参考样件（使用已暂缓的实验开关运行，用户已接受外观），不代表默认后端输出；其它真实产品尚未验收。原始证据均在 `G:\ansys_work\cae_auto\mesh\...`。
+- 用户真实产品验收：DZ097 为参考样件（使用已暂缓的实验开关运行，用户已接受外观），不代表默认后端输出；其它真实产品尚未验收。原始证据均在 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/mesh/...`。

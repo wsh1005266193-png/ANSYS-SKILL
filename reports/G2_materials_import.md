@@ -6,7 +6,7 @@
 
 ## 1. 已知问题与根因证据
 
-- 历史探针 `G:\ansys_work\cae_auto\probes\material_probe8_r01`（非本 lane 运行）：`mat.Duplicate()` 后材料列表中两个名字都变为 `Structural Steel 2`；对副本 `dup.GetEngineeringDataMaterial()` 写入 `E=70 GPa, ν=0.33, ρ=2700` 后，原 `Structural Steel` 的 `GetAsDictionary()` 读回同样变为 `70 GPa / 0.33 / 2700`；赋值后 `mat.AssignedBodies=2`、`dup.AssignedBodies=0`。
+- 历史探针 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/material_probe8_r01`（非本 lane 运行）：`mat.Duplicate()` 后材料列表中两个名字都变为 `Structural Steel 2`；对副本 `dup.GetEngineeringDataMaterial()` 写入 `E=70 GPa, ν=0.33, ρ=2700` 后，原 `Structural Steel` 的 `GetAsDictionary()` 读回同样变为 `70 GPa / 0.33 / 2700`；赋值后 `mat.AssignedBodies=2`、`dup.AssignedBodies=0`。
 - `material_probe7_r02`：把副本改名 `CAE_TEST_AL` 后原对象与副本同名，`model.Materials` 列表两个都是 `CAE_TEST_AL`，`job` 无法区分独立对象。
 - 结论：本整合构建中 `Material.Duplicate()` 返回的包装对象与原材料共享同一份 Engineering Data 数据（至少在本 API 调用序列下），因此**不要用 Duplicate/Rename 作为多材料机制**。
 
@@ -81,7 +81,7 @@ materials after assign: [('Structural Steel', 200000000000.0, 0.3, 7850.0, '0'),
 failed checks: []
 ```
 
-- 运行目录：`G:\ansys_work\cae_auto\probes\materials_import_r01`；`mech_status.txt=OK`，`DONE` 存在，无 `FAILED`。
+- 运行目录：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/materials_import_r01`；`mech_status.txt=OK`，`DONE` 存在，无 `FAILED`。
 - `materials_state.json` 导入/赋值检查 22/22 通过；`G2_materials_import_live_r01.json` 分析检查 26/26 通过。
 
 ### 3.3 材料独立性与赋值证据（`GetAsDictionary()` / 对象读回）
@@ -125,10 +125,10 @@ failed checks: []
 
 ### 5.1 夹具与解析预期
 
-- 用 gmsh OCC 生成 `G:\ansys_work\cae_auto\probes\materials_import_fixture\two_bar.step`（脚本 `reports/G2_materials_import_two_bar_step.py`）：沿 X 串联的两段 10×10 mm 方杆：
+- 用 gmsh OCC 生成 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/materials_import_fixture/two_bar.step`（脚本 `reports/G2_materials_import_two_bar_step.py`）：沿 X 串联的两段 10×10 mm 方杆：
   - body0：x∈[0,40] mm（体积 4000 mm³），赋 `CAE_AL_E70`（E=70 GPa，ν=0.33，ρ=2700）
   - body1：x∈[40,100] mm（体积 6000 mm³），赋 `CAE_MG_E45`（E=45 GPa，ν=0.35，ρ=1800）
-- 原始夹具盘点（`reports/G2_materials_import_two_bar_live.py inventory`，运行目录 `G:\ansys_work\cae_auto\probes\materials_import_r02_inv`，传输记录 `G2_materials_import_inventory_transport.json`）：Workbench 导入为 **2 体**，body0 面 26 位于 x=0（面积 100，质心 `[0,5,5]`），body1 面 54 位于 x=100（面积 100，质心 `[100,5,5]`）；两体在 x=40 相接（body0 面 27、body1 面 53，面积 100）。
+- 原始夹具盘点（`reports/G2_materials_import_two_bar_live.py inventory`，运行目录 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/materials_import_r02_inv`，传输记录 `G2_materials_import_inventory_transport.json`）：Workbench 导入为 **2 体**，body0 面 26 位于 x=0（面积 100，质心 `[0,5,5]`），body1 面 54 位于 x=100（面积 100，质心 `[100,5,5]`）；两体在 x=40 相接（body0 面 27、body1 面 53，面积 100）。
 - 载荷工况：面 26 固定，面 54 施加 +X 1000 N，两种材料均激活，网格 2.5 mm。
 - 1D 串联杆理论伸长（A=100 mm²，F/A=10 MPa）：
   - δ = F/A·(L₁/E₁ + L₂/E₂) = 10·(40/70000 + 60/45000) mm = `1.90476190476e-5 m`
@@ -153,7 +153,7 @@ all_AL_control=1.42857142857e-05 all_MG_control=2.22222222222e-05 reaction_total
 failed checks: []
 ```
 
-- 运行目录 `G:\ansys_work\cae_auto\probes\materials_import_r02`；传输记录 `G2_materials_import_two_bar_transport_r02.json`；分析结果 `G2_materials_import_two_bar_live_r02.json`。
+- 运行目录 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/materials_import_r02`；传输记录 `G2_materials_import_two_bar_transport_r02.json`；分析结果 `G2_materials_import_two_bar_live_r02.json`。
 - `materials_state.json` 22/22 项通过；r02 分析检查 14/14 项通过。
 
 ### 5.3 数值与重开回读

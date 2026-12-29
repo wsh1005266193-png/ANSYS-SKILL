@@ -2,8 +2,8 @@
 
 - 日期：2026-12-17（Asia/Shanghai）
 - 结论：**可行，已在真实 ANSYS 2025 R2 v252 Mechanical 中完成 1 次 Modal → Response Spectrum 求解**，离线核验 **65/65 项检查通过**。
-- 真实运行目录：`G:\ansys_work\cae_auto\probes\modal_shock_linked_r07`
-- 启动方式：`reports\G3_shock_linked_probe.py`，自建等价同租约 Workbench journal（`SolverLease` 路径 `G:\ansys_work\.cae_auto_solver.lock`，RunWB2 `-B -R`，全新 ASCII 目录，DONE/FAILED 证据契约）。**未直接无租约调用 RunWB2，未修改/绕过许可，未修改任何共享文件。**
+- 真实运行目录：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/modal_shock_linked_r07`
+- 启动方式：`reports\G3_shock_linked_probe.py`，自建等价同租约 Workbench journal（`SolverLease` 路径 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/.cae_auto_solver.lock`，RunWB2 `-B -R`，全新 ASCII 目录，DONE/FAILED 证据契约）。**未直接无租约调用 RunWB2，未修改/绕过许可，未修改任何共享文件。**
 - 物理结果：非零且有限；DirectionalDeformation 最大值 `1.295830145409127e-07 m`，EquivalentStressRS 最大值 `137421.03434144659`（当前 N-m-Pa 单位制下 Pa），详见第 4 节。
 
 ## 1. 新增文件
@@ -99,7 +99,7 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH='G:\杂活儿\CAE-AUTO\src'
 # 离线核验已有 r07 原始证据（不启动 ANSYS）
 & 'G:\GITHUB\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe' -X utf8 `
   tests\integration\run_modal_shock_probe.py --verify-only `
-  G:\ansys_work\cae_auto\probes\modal_shock_linked_r07
+  G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/modal_shock_linked_r07
 # all_checks_passed=True checks=65
 ```
 

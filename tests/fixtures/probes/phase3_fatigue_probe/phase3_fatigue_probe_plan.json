@@ -1,0 +1,150 @@
+{
+  "case_path": "G:\\测试文件\\phase3_fatigue_probe\\case.yaml",
+  "case_sha256": "2fd91b49945e517720199b2e43e1d7de135e239b1aa8776db1ed2b0414045ed8",
+  "inventory_path": "G:\\测试文件\\phase3_fatigue_probe\\observed_inventory.json",
+  "inventory_sha256": "ad24db589a93cb5f6f3521e0912e364ada87479b37952f9cdfdb49b631c0b85b",
+  "model_sha256": "fc974e00c4d1fd26d7618bcd55e40b69f06ff8ce40faae7576276630b6f5a13a",
+  "resolved": {
+    "active_body_ids": [
+      1
+    ],
+    "assumptions": [
+      "fatigue_static: 线性弹性静态解作为 Stress Life 的应力输入；FatigueStrengthFactor=1.0，ResultsInput=Stress；loading_type='fully_reversed' 映射为 FatigueLoadType.FullyReversed；平均应力修正理论固定 NoneStress",
+      "stress_component='signed_von_mises' 映射为 FatigueStressComponentType.FatigueToolSignedVonMises",
+      "scale_factor=1.0 写入 FatigueTool.ScaleFactor（不改变静态载荷/网格）",
+      "InfiniteLife=1000000000.0 cycles 显式写入",
+      "s_n_curve: 用户给定的 4 个 (stress_amplitude_Pa, cycles) 点写入当前材料 Engineering Data 'S-N Curve' 表（Alternating Stress 单位 Pa，Cycles 无量纲，Mean Stress=0 Pa）；表行数裁剪为用户点数，插值/外推由 ANSYS 内置规则完成",
+      "mesh: 全局 ElementSize=2.0 mm，UseAdaptiveSizing=False；静态求解与疲劳后处理共用同一网格和 Solution",
+      "scope: 单材料显式 E/nu/rho、单 fixed、gravity/force/pressure；无 thermal/bolt/预应力/动态上游（harmonic/transient/random_vibration 另行接入）",
+      "result_units: v252 FatigueLife/FatigueDamage/FatigueSafetyFactor 的原始 Maximum/Minimum Quantity 文本带 [Pa] 后缀；数值语义分别为 cycles、无量纲损伤、无量纲安全系数，results.json 同时给出数值字段与原始回读文本"
+    ],
+    "audits": [
+      {
+        "candidate_count": 2,
+        "detail": {
+          "requested": [
+            1
+          ]
+        },
+        "mode": "body_ids",
+        "resolved_ids": [
+          1
+        ],
+        "selector": "body:beam"
+      },
+      {
+        "candidate_count": 66,
+        "detail": {
+          "axis": "X",
+          "bodies": [
+            1
+          ],
+          "extreme_raw": -50.0,
+          "selected": [
+            {
+              "area_raw": 125.0,
+              "coordinate_raw": -50.0,
+              "face_id": 368
+            }
+          ],
+          "side": "min",
+          "tolerance_raw": 1e-06
+        },
+        "mode": "body_extreme_centroid",
+        "resolved_ids": [
+          368
+        ],
+        "selector": "face:F_fixed"
+      },
+      {
+        "candidate_count": 66,
+        "detail": {
+          "axis": "X",
+          "bodies": [
+            1
+          ],
+          "extreme_raw": 0.0,
+          "selected": [
+            {
+              "area_raw": 125.0,
+              "coordinate_raw": 0.0,
+              "face_id": 362
+            }
+          ],
+          "side": "max",
+          "tolerance_raw": 1e-06
+        },
+        "mode": "body_extreme_centroid",
+        "resolved_ids": [
+          362
+        ],
+        "selector": "face:F_tip"
+      }
+    ],
+    "setup": {
+      "fatigue": {
+        "exposure_duration_s": null,
+        "frequency_selection": null,
+        "infinite_life_cycles": 1000000000.0,
+        "loading_ratio": null,
+        "loading_type": "fully_reversed",
+        "loading_type_readback": "FullyReversed",
+        "method": "stress_life",
+        "scale_factor": 1.0,
+        "sn_curve": [
+          {
+            "cycles": 1000.0,
+            "stress_amplitude_Pa": 400000000.0
+          },
+          {
+            "cycles": 10000.0,
+            "stress_amplitude_Pa": 200000000.0
+          },
+          {
+            "cycles": 100000.0,
+            "stress_amplitude_Pa": 100000000.0
+          },
+          {
+            "cycles": 1000000.0,
+            "stress_amplitude_Pa": 50000000.0
+          }
+        ],
+        "spectral_method": null,
+        "stress_component": "signed_von_mises",
+        "stress_component_readback": "FatigueToolSignedVonMises"
+      },
+      "static": {
+        "active_body_indices": [
+          1
+        ],
+        "element_size_mm": 2.0,
+        "fixed_face_ids": [
+          368
+        ],
+        "forces": [
+          {
+            "face_ids": [
+              362
+            ],
+            "vector_N": [
+              0.0,
+              100.0,
+              0.0
+            ]
+          }
+        ],
+        "gravity": null,
+        "material": {
+          "density_kg_m3": 7850.0,
+          "label": "STEEL-LIKE-200GPA",
+          "poisson_ratio": 0.3,
+          "youngs_modulus_Pa": 200000000000.0
+        },
+        "pressures": [],
+        "result_prefix": "static_fatigue",
+        "suppress_inactive_bodies": true
+      }
+    }
+  },
+  "schema_version": "1.0"
+}

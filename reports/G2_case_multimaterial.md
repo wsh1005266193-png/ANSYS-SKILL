@@ -1,7 +1,7 @@
 # G2 契约驱动多材料静力解析器 + 真实端到端基准（Lane H）
 
 - 日期：2026-12-17（Asia/Shanghai）
-- 环境：本机第三方整合 ANSYS 2025 R2（v252）；所有真实 ANSYS 启动均经 `cae_auto.ansys.run_workbench_mechanical_batch` → `SolverLease`（`G:\ansys_work\.cae_auto_solver.lock`），未直接调用 RunWB2，未改许可。
+- 环境：本机第三方整合 ANSYS 2025 R2（v252）；所有真实 ANSYS 启动均经 `cae_auto.ansys.run_workbench_mechanical_batch` → `SolverLease`（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/.cae_auto_solver.lock`），未直接调用 RunWB2，未改许可。
 - 结论：**通过**。新增契约驱动解析器 `multimaterial_resolver.py` 把 `two_bar_multimaterial/case.yaml`（2 个显式 E/ν/ρ 材料、各目标为 `selection_rules` 映射的体选择器、单个 force、单个 fixed）经真实盘点 inventory 解析为 `MultiMaterialStaticSetup`（名称 `CAE_AL_E70`/`CAE_MG_E45`，体 0→AL、体 1→MG，固定面 26、加载面 54）；新夹具 STEP 经 gmsh OCC 重新生成、真实盘点与真实求解；最大总变形 `1.899148044168315e-05 m`，相对 1D 串联解析 `1.90476190484e-05 m` 偏 `-0.2947%`，位于全 AL / 全 MG 对照之间；材料按体独立赋值、重开回读、支反力平衡和 74/74 证据检查全部通过。数值与既有 r02 证据逐值一致（相对差 0.0）。
 - 写入范围：只新增本 lane 指定文件；未修改 `static_resolver.py`、`materials_import.py`、contract、runner、`planning/__init__.py` 或其他 lane 文件。
 
@@ -25,8 +25,8 @@
 | `reports/G2_case_multimaterial_unit_tests.log` | 新单测 59 passed 输出。 |
 
 原始证据目录（新建）：
-- 盘点：`G:\ansys_work\cae_auto\cases\h_multimaterial_h01_inv`（`inventory.json`、`journal.wbjn`、`journal_log.txt`、`mech_setup.py`、`mech_status.txt=OK`、`DONE`、`proj\` 等）。
-- 求解：`G:\ansys_work\cae_auto\cases\h_multimaterial_h01_solve`（`mech_setup.py`、`mech_readback.py`、`materials_library.xml`、`materials_state.json`、`results.json`、`results_after_update.json`、`journal.wbjn`、`journal_log.txt`、`mech_status.txt=OK`、`DONE`、`proj\` 等）。
+- 盘点：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/h_multimaterial_h01_inv`（`inventory.json`、`journal.wbjn`、`journal_log.txt`、`mech_setup.py`、`mech_status.txt=OK`、`DONE`、`proj\` 等）。
+- 求解：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/h_multimaterial_h01_solve`（`mech_setup.py`、`mech_readback.py`、`materials_library.xml`、`materials_state.json`、`results.json`、`results_after_update.json`、`journal.wbjn`、`journal_log.txt`、`mech_status.txt=OK`、`DONE`、`proj\` 等）。
 
 ## 2. 解析器行为与名称规则
 
@@ -67,7 +67,7 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH='G:\杂活儿\CAE-AUTO\src'
 
 ```text
 inventory: rc=0 done=True failed=False timed_out=False duration_s=487.516
-inventory: run_dir=G:\ansys_work\cae_auto\cases\h_multimaterial_h01_inv transport=...\reports\G2_case_multimaterial_inventory_transport_h01.json
+inventory: run_dir=G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/h_multimaterial_h01_inv transport=...\reports\G2_case_multimaterial_inventory_transport_h01.json
 inventory copied to fixture: ...\cases\_benchmarks\two_bar_multimaterial\observed_inventory.json
   body 0: name='Open CASCADE STEP translator 7.8 1.1|Solid' volume_raw=3999.9999998333333 x=[0.0000,40.0000] faces=6
   body 1: name='Open CASCADE STEP translator 7.8 1.2|Solid' volume_raw=5999.999998666666 x=[40.0000,100.0000] faces=6
@@ -102,14 +102,14 @@ audit face:bar_al_root (26,) extreme_raw=0.0 ; face:bar_mg_tip (54,) extreme_raw
 $env:PYTHONUTF8='1'; $env:PYTHONPATH='G:\杂活儿\CAE-AUTO\src'
 & 'G:\GITHUB\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe' -X utf8 `
   'G:\杂活儿\CAE-AUTO\tests\integration\run_case_multimaterial_benchmark.py' solve h01 `
-  --inventory-dir 'G:\ansys_work\cae_auto\cases\h_multimaterial_h01_inv'
+  --inventory-dir 'G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/h_multimaterial_h01_inv'
 ```
 
 实际输出（`reports/G2_case_multimaterial_run_h01.log`）：
 
 ```text
 solve: rc=0 done=True failed=False timed_out=False duration_s=540.016
-solve: run_dir=G:\ansys_work\cae_auto\cases\h_multimaterial_h01_solve
+solve: run_dir=G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/h_multimaterial_h01_solve
 [OK] target Update for geometry import completed
 [..] sending Mechanical setup script, chars=24297
 Mechanical setup status=OK
@@ -155,7 +155,7 @@ failed checks: []
 
 ### 5.2 与既有 r02 证据对照
 
-- 新 h01 与既有 `reports/G2_materials_import_two_bar_live_r02.json`（`G:\ansys_work\cae_auto\probes\materials_import_r02`）：
+- 新 h01 与既有 `reports/G2_materials_import_two_bar_live_r02.json`（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/materials_import_r02`）：
   - 最大总变形：`1.899148044168315e-05` vs `1.899148044168315e-05`（相对差 `0.0`）；
   - 最大等效应力：`13819750.916653862` vs `13819750.916653862`（相对差 `0.0`）；
   - 支反力合力：`999.9999987195195` vs `999.9999987195195`（一致）。
@@ -187,8 +187,8 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH='G:\杂活儿\CAE-AUTO\src'
 & 'G:\GITHUB\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe' -m pytest tests/unit -q
 & 'G:\GITHUB\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe' -X utf8 `
   'G:\杂活儿\CAE-AUTO\tests\integration\run_case_multimaterial_benchmark.py' verify h01 `
-  --inventory-dir 'G:\ansys_work\cae_auto\cases\h_multimaterial_h01_inv' `
-  --solve-dir 'G:\ansys_work\cae_auto\cases\h_multimaterial_h01_solve'
+  --inventory-dir 'G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/h_multimaterial_h01_inv' `
+  --solve-dir 'G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/h_multimaterial_h01_solve'
 ```
 
 - 新单测：`59 passed in 0.23s`（日志 `reports/G2_case_multimaterial_unit_tests.log`）。

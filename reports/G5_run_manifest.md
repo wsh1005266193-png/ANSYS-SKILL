@@ -123,7 +123,7 @@ from cae_auto.run_manifest import (
     write_manifest_atomic,
 )
 
-run_dir = Path(r"G:\ansys_work\cae_auto\benchmarks\housing_001_lane_m") / "r01"
+run_dir = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/housing_001_lane_m") / "r01"
 scaffold = create_run_scaffold(run_dir)  # 全新 ASCII 目录；拒绝复用旧证据
 
 # 调用方先把输入副本暂存到 scaffold.input_dir（或使用外部源文件绝对路径）

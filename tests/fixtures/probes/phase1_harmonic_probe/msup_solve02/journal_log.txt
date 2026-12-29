@@ -1,0 +1,16 @@
+----- journal start 2026-12-19 01:29:08 -----
+ROUND_DIR=G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02
+TEMPLATE=Harmonic Response
+[OK] created target system SYS
+ImportFile new systems=['Geometry']
+[OK] geometry shared into SYS
+[OK] saved before Model update
+[OK] target Update for geometry import completed
+[..] sending Mechanical setup script, chars=29832
+Mechanical setup status=OK
+[OK] setup completed in 39.4s
+[OK] model.Exit after setup
+[OK] target Update (solve/persist) completed in 0.0s
+[..] readback script sent, chars=9476
+[OK] readback sent and model exited
+----- journal DONE in 45.7s -----

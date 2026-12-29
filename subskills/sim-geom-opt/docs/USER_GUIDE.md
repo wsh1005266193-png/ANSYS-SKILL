@@ -89,7 +89,7 @@ powershell -ExecutionPolicy Bypass -File scripts\run_examples.ps1
 ```powershell
 cd <ANSYS-SKILL 根目录>
 $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
-& .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli optimize-geometry `
+& .\ANSYS_cae_wish\Scripts\python.exe -X utf8 -m cae_auto.cli optimize-geometry `
   G:\path\input.step --mode thermal-steady --config G:\path\geom.yaml `
   --output G:\path\optimized.step
 ```

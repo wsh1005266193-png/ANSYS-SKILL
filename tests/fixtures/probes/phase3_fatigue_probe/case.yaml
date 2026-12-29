@@ -1,0 +1,47 @@
+schema_version: "1.0"
+case_id: phase3_fatigue_case01
+title: "Controlled cantilever: +Y tip force 100 N -> stress-life fatigue with user S-N curve"
+model:
+  file: input/Cantilever.stp
+  units: mm
+materials:
+  - target: "body:beam"
+    grade: "STEEL-LIKE-200GPA"
+    properties:
+      youngs_modulus_Pa: 200000000000.0
+      poisson_ratio: 0.3
+      density_kg_m3: 7850.0
+supports:
+  - type: fixed
+    target: "face:F_fixed"
+loads:
+  - type: force
+    target: "face:F_tip"
+    vector_N: [0.0, 100.0, 0.0]
+fatigue:
+  method: stress_life
+  loading_type: fully_reversed
+  stress_component: signed_von_mises
+  scale_factor: 1.0
+  infinite_life_cycles: 1000000000.0
+  sn_curve:
+    - {stress_amplitude_Pa: 400000000.0, cycles: 1000.0}
+    - {stress_amplitude_Pa: 200000000.0, cycles: 10000.0}
+    - {stress_amplitude_Pa: 100000000.0, cycles: 100000.0}
+    - {stress_amplitude_Pa: 50000000.0, cycles: 1000000.0}
+selection_rules:
+  "body:beam":
+    mode: body_ids
+    ids: [1]
+  "face:F_fixed":
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: X
+    side: min
+    tolerance_raw: 1.0e-6
+  "face:F_tip":
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: X
+    side: max
+    tolerance_raw: 1.0e-6

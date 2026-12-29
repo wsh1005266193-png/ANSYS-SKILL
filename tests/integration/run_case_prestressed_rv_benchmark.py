@@ -3,7 +3,7 @@
 Runs through ``cae_auto.pipeline.run_case`` (shared solver lease + RunManifest).
 Usage:
     python tests/integration/run_case_prestressed_rv_benchmark.py [run-id]
-The run id must be fresh under G:\\ansys_work\\cae_auto\\cases\\prestressed_rv_case.
+The run id must be fresh under G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto//cases//prestressed_rv_case.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from cae_auto.pipeline import run_case  # noqa: E402
 
-G_TEST_DIR = Path(r"G:\AI\04_tests\prestressed_rv_case")
+G_TEST_DIR = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/tests/fixtures/probes/prestressed_rv_case")
 CASE_DIR = (
     G_TEST_DIR
     if (G_TEST_DIR / "case.yaml").is_file()

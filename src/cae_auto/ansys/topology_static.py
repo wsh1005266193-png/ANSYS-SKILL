@@ -15,8 +15,8 @@ Scope (v1):
     reported honestly as OK or WARNING (never fabricated).
 
 Live facts that shaped this generator are recorded in
-``G:\\测试文件\\phase4_topology_probe`` (probe run directory under
-``G:\\ansys_work\\cae_auto\\phase4_topology_probe``).
+``G:/AI/01_git/MAVIS/ANSYS-SKILL/tests/fixtures/probes/phase4_topology_probe`` (probe run directory under
+``G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto//phase4_topology_probe``).
 """
 
 from __future__ import annotations

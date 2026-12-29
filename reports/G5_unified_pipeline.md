@@ -8,7 +8,7 @@ $py='G:\GITHUB\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe'
 
 # 先生成真实几何盘点（若 case 目录无 observed_inventory.json）
 & $py -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id <fresh>
-   [--output path] [--run-root G:\ansys_work\cae_auto\cases]
+   [--output path] [--run-root G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases]
 
 # 再运行单一受支持分析族并写 manifest/结果摘要
 & $py -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id <fresh>
@@ -29,7 +29,7 @@ $py='G:\GITHUB\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe'
 
 ## 当前路由范围
 
-| `analysis` 路由 | 使用模块 | 成功冒烟目录（`G:\ansys_work\cae_auto\pipeline_smoke\...`） | 实际返回 |
+| `analysis` 路由 | 使用模块 | 成功冒烟目录（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/pipeline_smoke/...`） | 实际返回 |
 |---|---|---|---|
 | `static_loads` | `planning/static_loads_resolver.py` + `mechanical_static_loads.py` | `cantilever_loads_case\u02` | 支反力模 `100.175129 N`，变形 `9.252064e-5 m`，应力 `95.6712 MPa`；`manifest_verified=true` |
 | `static_multimaterial` | `planning/multimaterial_resolver.py` + `materials_import.py` | `two_bar_multimaterial\u01` | 变形 `1.899148e-5 m`，锚定 1000 N 支反力平衡，两材料分别持久化；`manifest_verified=true` |

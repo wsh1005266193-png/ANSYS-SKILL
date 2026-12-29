@@ -30,10 +30,10 @@
 ## 2. 快速开始
 
 ```powershell
-$r = 'G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL'
+$r = 'G:/AI/01_git/MAVIS\ANSYS-SKILL'
 $env:PYTHONUTF8 = '1'
 $env:PYTHONPATH = "$r\src"
-$py = "$r\.venv\Scripts\python.exe"
+$py = "$r\ANSYS_cae_wish\Scripts\python.exe"
 
 # 单档（默认 medium）
 & $py -X utf8 -m cae_auto.cli mesh-structural "$r\cases\mesh\structural_beam_refined\mesh_spec.yaml" --run-id m01 --level medium
@@ -44,9 +44,9 @@ $py = "$r\.venv\Scripts\python.exe"
 & $py -X utf8 -m cae_auto.cli mesh-thermal "$r\cases\mesh\thermal_solid_beam\mesh_spec.yaml" --run-id study01 --all-levels
 ```
 
-- 运行目录：`G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\mesh\<case_id>\<run_id>`（单档与三档都是**一个**全新目录；`--all-levels` 按规范顺序执行并按需规范化输入 levels）。
+- 运行目录：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/mesh/<case_id>\<run_id>`（单档与三档都是**一个**全新目录；`--all-levels` 按规范顺序执行并按需规范化输入 levels）。
 - 退出码：`0` = 全部生成、控制项回读与质量门槛通过；`1` = 已执行但质量门槛失败/运行失败；`2` = 输入被拒绝（非法 spec、`medium: fluid`、缺 inventory、旧盘点无指纹、指纹不匹配、目录已存在等）。stdout 为 JSON。
-- 所有真实运行走现有 SolverLease（`G:\AI\01_projects\simulation-automation\ansys_work\.cae_auto_solver.lock`）串行，失败不伪造结果。
+- 所有真实运行走现有 SolverLease（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/.cae_auto_solver.lock`）串行，失败不伪造结果。
 
 ### 三档单会话执行逻辑与提速
 
@@ -149,19 +149,19 @@ reports/mesh_structural.md, reports/mesh_thermal_solid.md
 
 ### 7.1 离线回归
 
-- 环境：Windows；ANSYS 2025 R2 v252（第三方整合安装）；仓库 `.venv` Python 3.12。
+- 环境：Windows；ANSYS 2025 R2 v252（第三方整合安装）；仓库 `ANSYS_cae_wish` Python 3.12。
 - 离线单测：`tests/unit` 全量 **2417 passed, 2 warnings**（**v0.5.0 当时基线**；当前全量基线见 `CHANGELOG.md`）（原 718 + 网格新增 1699，其中单会话多档研究测试 32 个；IronPython 2.7.4 `ipy.exe` 编译新增研究脚本通过）。
 - 生产端指纹实测：`inventory` 对 `thermal_case` 真实盘点（`meshinv01`）写出文件含 `model_sha256=a2397cbe...c975`，与模型一致。
 
 复跑命令：
 ```powershell
-$r='G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL'; $env:PYTHONUTF8='1'; $env:PYTHONPATH="$r\src"
-& "$r\.venv\Scripts\python.exe" -m pytest -q "$r\tests\unit" -p no:cacheprovider
+$r='G:/AI/01_git/MAVIS\ANSYS-SKILL'; $env:PYTHONUTF8='1'; $env:PYTHONPATH="$r\src"
+& "$r\ANSYS_cae_wish\Scripts\python.exe" -m pytest -q "$r\tests\unit" -p no:cacheprovider
 ```
 
 ### 7.2 结构模块（`mesh-structural`，最终后端）
 
-| 运行（`G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\mesh\`） | 模式/档位 | 全局 / 局部尺寸 mm | 节点 / 单元 | EQ min / avg | AR max | Skew max | Jac max | 状态 |
+| 运行（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/mesh/`） | 模式/档位 | 全局 / 局部尺寸 mm | 节点 / 单元 | EQ min / avg | AR max | Skew max | Jac max | 状态 |
 |---|---|---|---:|---|---:|---:|---:|---|
 | `mesh_structural_beam_refined\fastS`（单会话三档） | coarse | 5.6；body 3.5 / face 2.8 | 2110 / 348 | 0.9596 / 0.9596 | 1.333 | 1.31e-10 | 1.000 | succeeded |
 | 同上 | medium | 4.0；2.5 / 2.0 | 6313 / 1200 | 0.9734 / 0.9734 | 1.250 | 1.31e-10 | 1.000 | succeeded |
@@ -187,13 +187,13 @@ $r='G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL'; $env:PYTHONUTF8='1'; $en
 ### 7.4 真实参考件 DZ097（仅作外观参考，用户已接受）
 
 - 模型：`SIM-GEOM-OPT\examples\output\dz097\dz097_structural_default.step`（冻结副本 `cases/mesh/dz097_structural/input/`，SHA-256 `1b2d99be…5d8285`）；真实 inventory `dzinv01` 已绑定；1 body、192 面、180×116×20 mm、约 59.7 cm³ 薄壁腔体。
-- 交付的参考网格（`G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\mesh\mesh_dz097_structural\cand01`；截图/工程/报告已复制到 `G:\AI\04_tests\evidence\mesh-division-results\`）：1.5 mm 二次单元、曲率 30°、growth 1.2；**该次原型运行同时开启了 `MeshOptimization=True + TargetQuality=0.30`（现已按用户要求暂缓、非默认）**；406,024 节点 / 239,555 单元；EQ min/avg 0.3001/0.7922、AR max 7.805、Skew max 0.9357、Jac max 8.948；ANSYS 原生 Error 限值 0 超限、Warning 371 AR + 11 Skew（约 0.16%）。用户看截图后接受其外观，作为参考；默认后端（不含 MeshOptimization）在同一件上的结果为 405,910 节点/239,478 单元、EQ min 0.138、avg 0.792、AR max 21.4、Skew max 0.976、Jac max 18.35——默认后端指标不同，本参考件交付不影响基准验证结论。
-- 交付说明见 `G:\AI\04_tests\evidence\mesh-division-results\README_查看说明.md`（该目录保持参考件原始产出）。
+- 交付的参考网格（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/mesh/mesh_dz097_structural/cand01`；截图/工程/报告已复制到 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/mesh-division-results/`）：1.5 mm 二次单元、曲率 30°、growth 1.2；**该次原型运行同时开启了 `MeshOptimization=True + TargetQuality=0.30`（现已按用户要求暂缓、非默认）**；406,024 节点 / 239,555 单元；EQ min/avg 0.3001/0.7922、AR max 7.805、Skew max 0.9357、Jac max 8.948；ANSYS 原生 Error 限值 0 超限、Warning 371 AR + 11 Skew（约 0.16%）。用户看截图后接受其外观，作为参考；默认后端（不含 MeshOptimization）在同一件上的结果为 405,910 节点/239,478 单元、EQ min 0.138、avg 0.792、AR max 21.4、Skew max 0.976、Jac max 18.35——默认后端指标不同，本参考件交付不影响基准验证结论。
+- 交付说明见 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/mesh-division-results/README_查看说明.md`（该目录保持参考件原始产出）。
 
 ### 7.5 可复现证据
 
-- 所有原始证据（Workbench 工程、脚本、日志、JSON、预览图、Manifest）在外部 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\mesh\...`，路径见上；不入库。
-- 单档摘要报告 `reports/mesh_structural.md`、`reports/mesh_thermal_solid.md`；真实参考件交付目录 `G:\AI\04_tests\evidence\mesh-division-results\`。
+- 所有原始证据（Workbench 工程、脚本、日志、JSON、预览图、Manifest）在外部 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/mesh/...`，路径见上；不入库。
+- 单档摘要报告 `reports/mesh_structural.md`、`reports/mesh_thermal_solid.md`；真实参考件交付目录 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/mesh-division-results/`。
 
 ## 8. 已知边界与未实现（显式拒绝/不宣称）
 
@@ -258,7 +258,7 @@ $r='G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL'; $env:PYTHONUTF8='1'; $en
   [--element-size-mm 2.0] [--timeout-s 1800] [--setup-timeout-s 600]
 ```
 
-- **前提**：case 的 `mesh.decision` 必须为 `convergence`（否则拒绝，退出码 2）；inventory 定位优先级：`--inventory PATH` 优先；缺省先查 case 同目录 `observed_inventory.json`；若 case 位于 `<study>/03_case` 且 `<study>/study.json` 存在，则自动使用 `<study>/02_inventory/observed_inventory.json`；仍不存在则退出码 2。`--run-root` 默认同 `run-case`（`G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases`）。
+- **前提**：case 的 `mesh.decision` 必须为 `convergence`（否则拒绝，退出码 2）；inventory 定位优先级：`--inventory PATH` 优先；缺省先查 case 同目录 `observed_inventory.json`；若 case 位于 `<study>/03_case` 且 `<study>/study.json` 存在，则自动使用 `<study>/02_inventory/observed_inventory.json`；仍不存在则退出码 2。`--run-root` 默认同 `run-case`（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases`）。
 - **档位尺寸**：`--sizes` 逗号分隔、coarse→fine，**必须 2..5 档且严格递减**（重复/递增/单档/超 5 档都被拒绝，退出码 2）；不给时按 `--levels`（2..5 的整数，默认 3）、`--factor`（`1.0 < factor <= 5.0`，默认 1.4）与 `--element-size-mm`（默认 2.0）推导：`size_i = element_size_mm × factor^((levels-1)/2 - i)`（i 从 0 起），例如默认 3 档/1.4/2.0 → 约 2.8 / 2.0 / 1.43 mm。`--tolerance` 默认 0.05（有限正数）。`run_id` 匹配 `[A-Za-z0-9][A-Za-z0-9_.-]{0,47}` 且拼接 `_L<i>` 后缀后不超过 48 字符；结果的 `levels_requested` 记录实际档数。
 - **行为**：对每档尺寸在 `<run-root>/<case_id>/<run-id>/level_cases/level_<i>.yaml` 写出 level case——复制原 case，把 `mesh` 改为 `{decision: explicit, global_size_mm: <该档>}`，并继承原 convergence `mesh` 的 `growth_rate/capture_curvature/curvature_normal_angle_deg/element_order/refinements`（`refinements` 的 `size_mm` 按 `size_i / element_size_mm` 缩放；不继承 `quality_gates`），相对 `model.file` 改写为绝对路径；逐档调用 `pipeline.run_case`（`run_id` 加 `_L<i>` 后缀，运行产物在 `<run-root>/<case_id>/<run-id>_L<i>/`）。所有成功档共有的**有限数值指标**（`metrics` 中 int/float 且有限、非 bool；排除 `mesh_` 前缀的网格统计/质量指标，如 `mesh_nodes`、`mesh_elements`、`mesh_*_quality`——它们随网格加密必然变化，不是解的稳定性判据）用于比较：相邻档相对变化 `|b-a| / max(|a|,|b|,1e-300)`；**最细相邻两档**（最后两个成功档）的最大相对变化 ≤ tolerance 才判 `converged=true`，否则 `false`；成功档不足两档或缺少可比指标时 `converged=null`（无法判定），且若此时 `status` 仍为 `succeeded` 则改为 `failed` 并写明确 `error`（CLI 退出码 1）。任一档失败（`status != succeeded` 或运行异常）即停止后续档，整体 `status=failed` 并记录 `error`。
 - **GCI 后处理（v1.1.0，P0-7）**：结果 JSON 始终新增 `decision_mode`（`legacy` 默认 / `gci`）、`legacy_converged`、`gci`（`config`/`levels_used`/`by_metric`/`summary`）、`gci_converged`、`gci_grade`、`observed_order_p`、`gci_fine_pct`、`gci_mid_pct`、`asymptotic_ratio`、`monotonic`、`extrapolated_value`、`level_mesh_settings`。GCI 采用 Celik(2008)：优先用 `mesh_elements` 计算 `r_eff=(N_fine/N_mid)^(1/3)`，否则回退名义 `r`；先按 `rho=eps32/eps21` 分类（单调收敛/发散、振荡收敛/发散、退化），均匀 `r` 用闭式、非均匀/振荡用不动点迭代求 `p`；`Fs=1.25`（三档及以上）/`3.0`（两档），两档假定 `p_theory` 且最高 `warn`；近零用 `scale` 归一化并 warn，跨零强制 warn；`mesh_` 前缀指标只用于取单元数；stress 系默认诊断角色，主指标按 displacement/deformation/frequency/temperature/reaction/strain_energy/heat_flow 规则识别（无主指标则 `grade=unknown`）。`decision_mode=gci` 时 `converged=(grade=="pass")`（`grade=unknown` → `converged=null` 走既有 failed 逻辑）；默认 `legacy` 仍按旧判据，旧字段与旧测试语义不变。`--criterion gci` 启用；`--p-theory` 可显式指定理论阶。
@@ -272,4 +272,4 @@ $r='G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL'; $env:PYTHONUTF8='1'; $en
 ## 11. 版本与维护
 
 - 开工基线为子仓库 v0.3.0（几何前处理优化能力），本能力升 minor 到 **v0.5.0**；CHANGELOG 记录 Added/Fixed/Known limitations。**v0.9.1**：网格后端未改，新增 `case.mesh`（门 2）接入 `run-case`、`ansys/mesh_script.py` 统一 15 个求解模板网格段、`mesh-convergence` 收敛研究；`mesh-structural` / `mesh-thermal` 定位为预览/评估（不消费 `case.yaml`）。**v1.2.0**：批次 2——P1-1 方法控制（method/methods + 回读）、P1-2/G7 自动建议/规则选面（auto_refine/face_selectors，默认只出建议）、P1-3/G2 balanced 门禁 + L4 质量单调性、P1-4/G6 优化/自适应 opt-in 开关、P1-5 重试决策纯函数、P1-6 两路质量采集对齐。**v1.1.0**：批次 1——P0-1…P0-8（refinements 预检与 face_ids>0、case.mesh 控制回读、`_apply_mesh_extras` fail-closed、`quality_profile`、默认配置补键、convergence level case 继承/缩放、GCI/Richardson 纯函数与结果字段、尺寸 v2 纯函数与 `size_strategy: auto_v2`）、G1 质量云图、G4 `case_mesh_block.yaml` 导出、C2 清理；默认行为保持（新增能力 opt-in / 只增字段）。
-- 修改先在子仓库 `G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL` 完成并验证；父仓库 `G:\AI\01_projects\agent-tooling\MAVIS` 的子模块指针/README/总表按流程同步（接入后全量回归）。
+- 修改先在子仓库 `G:/AI/01_git/MAVIS\ANSYS-SKILL` 完成并验证；父仓库 `G:/AI/01_git/MAVIS` 的子模块指针/README/总表按流程同步（接入后全量回归）。

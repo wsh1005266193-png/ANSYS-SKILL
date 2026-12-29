@@ -3,7 +3,7 @@
 Live launch route: ``cae_auto.ansys.modal_shock.run_modal_shock_linked``, an
 equivalent same-lease Workbench journal wrapper that creates linked Modal and
 Response Spectrum systems via ``CreateSystemFromTemplateAndSystem`` and owns
-``SolverLease`` at G:\\ansys_work\\.cae_auto_solver.lock.
+``SolverLease`` at G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/.cae_auto_solver.lock.
 
 Offline re-verification: ``--verify-only <run_dir>`` reads existing raw
 evidence without launching ANSYS.
@@ -32,7 +32,7 @@ from cae_auto.ansys.modal_shock import (  # noqa: E402
     run_modal_shock_linked,
 )
 
-RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\probes")
+RUN_ROOT = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes")
 GEOMETRY = ROOT / "cases" / "_benchmarks" / "cantilever_static" / "input" / "Cantilever.stp"
 INVENTORY = ROOT / "cases" / "_benchmarks" / "cantilever_static" / "observed_inventory.json"
 TRANSPORT_REPORT = ROOT / "reports" / "G3_shock_transport.json"

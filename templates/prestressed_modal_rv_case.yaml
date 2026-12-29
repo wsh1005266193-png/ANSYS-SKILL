@@ -1,11 +1,11 @@
 # v0.6.0 多任务块链模板：Static Structural → 预应力 Modal → 基础随机振动
 #
-# 运行（在 ANSYS-SKILL 仓库根目录，使用仓库 .venv）：
+# 运行（在 ANSYS-SKILL 仓库根目录，使用仓库 ANSYS_cae_wish）：
 #   $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
-#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
-#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
+#   & .\ANSYS_cae_wish\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
+#   & .\ANSYS_cae_wish\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
 #   # 用 inventory 得到的真实 face ID 填 selection_rules 后：
-#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
+#   & .\ANSYS_cae_wish\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
 #
 # 本模板只描述 v0.6.0 已接通的那一条链。组合件（腔体+盖板等）当前仍要求：
 #   - 单材料 + 单活动体（或导入模型里已由 CAD/默认接触处理好的单一有效体）；

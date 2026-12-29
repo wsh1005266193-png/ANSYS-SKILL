@@ -1,0 +1,1008 @@
+
+ Ansys Mechanical Enterprise                       
+
+
+ *------------------------------------------------------------------*
+ |                                                                  |
+ |   W E L C O M E   T O   T H E   A N S Y S (R)  P R O G R A M     |
+ |                                                                  |
+ *------------------------------------------------------------------*
+
+
+
+
+ ***************************************************************
+ *         ANSYS MAPDL 2025 R2          LEGAL NOTICES          *
+ ***************************************************************
+ *                                                             *
+ * Copyright 1971-2025 Ansys, Inc.  All rights reserved.       *
+ * Unauthorized use, distribution or duplication is            *
+ * prohibited.                                                 *
+ *                                                             *
+ * Ansys is a registered trademark of Ansys, Inc. or its       *
+ * subsidiaries in the United States or other countries.       *
+ * See the Ansys, Inc. online documentation or the Ansys, Inc. *
+ * documentation CD or online help for the complete Legal      *
+ * Notice.                                                     *
+ *                                                             *
+ ***************************************************************
+ *                                                             *
+ * THIS ANSYS SOFTWARE PRODUCT AND PROGRAM DOCUMENTATION       *
+ * INCLUDE TRADE SECRETS AND CONFIDENTIAL AND PROPRIETARY      *
+ * PRODUCTS OF ANSYS, INC., ITS SUBSIDIARIES, OR LICENSORS.    *
+ * The software products and documentation are furnished by    *
+ * Ansys, Inc. or its subsidiaries under a software license    *
+ * agreement that contains provisions concerning               *
+ * non-disclosure, copying, length and nature of use,          *
+ * compliance with exporting laws, warranties, disclaimers,    *
+ * limitations of liability, and remedies, and other           *
+ * provisions.  The software products and documentation may be *
+ * used, disclosed, transferred, or copied only in accordance  *
+ * with the terms and conditions of that software license      *
+ * agreement.                                                  *
+ *                                                             *
+ * Ansys, Inc. is a UL registered                              *
+ * ISO 9001:2015 company.                                      *
+ *                                                             *
+ ***************************************************************
+ *                                                             *
+ * This product is subject to U.S. laws governing export and   *
+ * re-export.                                                  *
+ *                                                             *
+ * For U.S. Government users, except as specifically granted   *
+ * by the Ansys, Inc. software license agreement, the use,     *
+ * duplication, or disclosure by the United States Government  *
+ * is subject to restrictions stated in the Ansys, Inc.        *
+ * software license agreement and FAR 12.212 (for non-DOD      *
+ * licenses).                                                  *
+ *                                                             *
+ ***************************************************************
+
+ 2025 R2 
+     
+ Point Releases and Patches installed:   
+     
+ Ansys, Inc. License Manager 2025 R2 
+ Discovery (reduced install) 2025 R2 
+ Core WB Files 2025 R2   
+ Sound - SAS 2025 R2 
+ Additive 2025 R2
+ AVxcelerate Sensors 2025 R2 
+ optiSLang 2025 R2   
+ optiSLang AI 2025 R2
+ optiSLang App Generation 2025 R2
+ ModelCenter 2025 R2 
+ ModelCenter Remote Execution 2025 R2
+ ModelCenter MBSE 2025 R2
+ BladeModeler 2025 R2
+ CFX (includes CFD-Post) 2025 R2 
+ CFD-Post only 2025 R2   
+ Chemkin 2025 R2 
+ EnSight 2025 R2 
+ FENSAP-ICE 2025 R2  
+ Fluent (includes CFD-Post) 2025 R2  
+ Polyflow (includes CFD-Post) 2025 R2
+ Forte (includes EnSight) 2025 R2
+ ICEM CFD 2025 R2
+ Sinda 2025 R2   
+ Thermal Desktop 2025 R2 
+ TurboGrid 2025 R2   
+ Granta Selector 2025 R2 
+ Dynamic Reporting 2025 R2   
+ Remote Solve Manager Standalone Services 2025 R2
+ medini analyze 2025 R2  
+ medini analyze QKit 2025 R2 
+ Aqwa 2025 R2
+ Autodyn 2025 R2 
+ Customization Files for User Programmable Features 2025 R2  
+ LS-DYNA 2025 R2 
+ Material Calibration App 2025 R2
+ Mechanical Products 2025 R2 
+ Motion 2025 R2  
+ Sherlock 2025 R2
+ ACIS Geometry Interface 2025 R2 
+ AutoCAD Geometry Interface 2025 R2  
+ Catia, Version 4 Geometry Interface 2025 R2 
+ Catia, Version 5 Geometry Interface 2025 R2 
+ Catia, Version 6 Geometry Interface 2025 R2 
+ Creo Elements/Direct Modeling Geometry Interface 2025 R2
+ Creo Parametric Geometry Interface 2025 R2  
+ Inventor Geometry Interface 2025 R2 
+ JTOpen Geometry Interface 2025 R2   
+ NX Geometry Interface 2025 R2   
+ Parasolid Geometry Interface  2025 R2   
+ Solid Edge Geometry Interface 2025 R2   
+ SOLIDWORKS Geometry Interface 2025 R2   
+
+
+          *****  MAPDL COMMAND LINE ARGUMENTS  *****
+  BATCH MODE REQUESTED (-b)    = NOLIST
+  INPUT FILE COPY MODE (-c)    = COPY
+  DISTRIBUTED MEMORY PARALLEL REQUESTED
+       4 PARALLEL PROCESSES REQUESTED WITH SINGLE THREAD PER PROCESS
+    TOTAL OF     4 CORES REQUESTED
+  INPUT FILE NAME              = G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\_ProjectScratch\ScrBCF6\dummy.dat
+  OUTPUT FILE NAME             = G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\_ProjectScratch\ScrBCF6\solve.out
+  START-UP FILE MODE           = NOREAD
+  STOP FILE MODE               = NOREAD
+
+ RELEASE= 2025 R2              BUILD= 25.2      UP20250519   VERSION=WINDOWS x64 
+ CURRENT JOBNAME=file0  01:29:40  DEC 19, 2026 CP=      0.094
+
+
+ PARAMETER _DS_PROGRESS =     999.0000000    
+
+ /INPUT FILE= ds.dat  LINE=       0
+
+
+
+ *** NOTE ***                            CP =       0.234   TIME= 01:29:41
+ The /CONFIG,NOELDB command is not valid in a distributed memory         
+ parallel solution.  Command is ignored.                                 
+
+ *GET  _WALLSTRT  FROM  ACTI  ITEM=TIME WALL  VALUE=  1.49472222    
+ *********** Resuming The ANSYS db File from Modal Solution ***********
+
+ RESUME ANSYS DATA FROM FILE NAME=file.db                                                                                                                                                                                                                                                             
+
+ *** MAPDL GLOBAL STATUS *** 
+
+ TITLE = proj--Modal                                                           
+ ANALYSIS TYPE =  MODAL                
+         1 ELEM TYPES DEFINED    MAX ELEM TYPE NUMBER =             1
+       645 ELEMENTS DEFINED      MAX ELEMENT NUMBER =             645
+      4933 NODES DEFINED         MAX NODE NUMBER =               4933
+         1 MATERIALS DEFINED     MAX MATERIAL NUMBER =              1
+         0 REAL CONSTS DEFINED   MAX REAL CONST NUMBER =            0
+         0 SECTIONS DEFINED      MAX SECTION NUMBER =               0
+         0 COORD SYS DEFINED     MAX COORD SYS NUMBER =             0
+ 
+ ACTIVE COORDINATE SYSTEM             =          0  (CARTESIAN)
+ NUMBER OF DEFINED NODAL CONSTRAINTS  =        339
+ NUMBER OF DEFINED NODAL LOADS        =          0
+ NUMBER OF DEFINED COMPONENTS         =          3
+ NUMBER OF DEFINED ELEM SURFACE LOADS =          0
+ NUMBER OF DEFINED ELEM BODY LOADS    =          0
+ NUMBER OF DEFINED NODE BODY FORCES   =          0
+ CURRENT LOAD CASE =      0 OF      0
+ LOAD SET   =       1
+ SUBSTEP    =       6
+ TIME/FREQ  =    0.0000    
+
+ INITIAL JOBNAME = file
+ CURRENT JOBNAME = file
+
+ SET PARAMETER DIMENSIONS ON  _WB_PROJECTSCRATCH_DIR_HARMONIC
+  TYPE=STRI  DIMENSIONS=      248        1        1
+
+ PARAMETER _WB_PROJECTSCRATCH_DIR_HARMONIC(1) = G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\_ProjectScratch\ScrBCF6\
+
+ SET PARAMETER DIMENSIONS ON  _WB_SOLVERFILES_DIR_HARMONIC
+  TYPE=STRI  DIMENSIONS=      248        1        1
+
+ PARAMETER _WB_SOLVERFILES_DIR_HARMONIC(1) = G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\proj_files\dp0\SYS\MECH\
+
+ SET PARAMETER DIMENSIONS ON  _WB_USERFILES_DIR_HARMONIC
+  TYPE=STRI  DIMENSIONS=      248        1        1
+
+ PARAMETER _WB_USERFILES_DIR_HARMONIC(1) = G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\proj_files\user_files\
+
+ TITLE= 
+ proj--Harmonic Response                                                       
+
+  ACT Extensions:
+      LSDYNA, 2025.2
+      5f463412-bd3e-484b-87e7-cbc0a665e474, wbex
+ /COM,     ANSYSMotion, 2025.2
+      20180725-3f81-49eb-9f31-41364844c769, wbex
+  
+
+ *** MAPDL - ENGINEERING ANALYSIS SYSTEM  RELEASE 2025 R2          25.2     ***
+ Ansys Mechanical Enterprise                       
+ 20120530  VERSION=WINDOWS x64   01:29:41  DEC 19, 2026 CP=      0.281
+
+ proj--Harmonic Response                                                       
+
+
+
+          ***** MAPDL ANALYSIS DEFINITION (PREP7) *****
+ *********** Defining Loadings ***********
+ *********** Define Force Using Surface Effect Elements ***********
+
+
+ ***** ROUTINE COMPLETED *****  CP =         0.281
+
+
+ *********** Performing Modal Re-start ***********
+
+ PRINTOUT RESUMED BY /GOP
+
+ *****  MAPDL SOLUTION ROUTINE  *****
+
+
+ PERFORM A MODAL ANALYSIS
+  THIS WILL BE A MODE REUSE FOR MODAL ANALYSIS
+
+
+ MODE ANALYSIS MULTIPLE LOAD STEP IS ON
+
+ THERMAL STRAINS ARE NOT INCLUDED IN THE LOAD VECTOR.
+
+
+ EXPAND ALL EXTRACTED MODES
+  CALCULATE ELEMENT RESULTS AND NODAL DOF SOLUTION
+  USE SUPERPOSITION OF THE MODES IN ANY DOWNSTREAM MODE SUPERPOSITION EXPANSION PASS
+
+ ERASE THE CURRENT DATABASE OUTPUT CONTROL TABLE.
+
+
+ WRITE ALL  ITEMS TO THE DATABASE WITH A FREQUENCY OF NONE
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE NSOL ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE EANG ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE VENG ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE STRS ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE EPEL ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE RSOL ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE CONT ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+ DELETE ALL SPECIFIED NODAL LOADS FROM NODE         1 TO      4933 BY       1
+
+ NUMBER OF NODAL LOADS DELETED=       0
+
+ ACEL=    0.0000      0.0000      0.0000    
+ *********** Setting and Solving Each Load Step ***********
+
+ SELECT       FOR ITEM=TYPE COMPONENT=    
+  IN RANGE         2 TO          2 STEP          1
+
+         30  ELEMENTS (OF        675  DEFINED) SELECTED BY  ESEL  COMMAND.
+
+ SELECT      ALL NODES HAVING ANY ELEMENT IN ELEMENT SET.
+
+        113 NODES (OF       4933  DEFINED) SELECTED FROM
+       30 SELECTED ELEMENTS BY NSLE COMMAND.
+
+ SPECIFIED SURFACE LOAD PRES FOR ALL SELECTED ELEMENTS  LKEY =  2   KVAL = 1
+     VALUES =     1.0000         1.0000         1.0000         1.0000    
+
+ ALL SELECT   FOR ITEM=NODE COMPONENT=    
+  IN RANGE         1 TO       4933 STEP          1
+
+       4933  NODES (OF       4933  DEFINED) SELECTED BY NSEL  COMMAND.
+
+ ALL SELECT   FOR ITEM=ELEM COMPONENT=    
+  IN RANGE         1 TO        675 STEP          1
+
+        675  ELEMENTS (OF        675  DEFINED) SELECTED BY  ESEL  COMMAND.
+
+ *****  MAPDL SOLVE    COMMAND  *****
+
+ *** WARNING ***                         CP =       0.297   TIME= 01:29:41
+ Element shape checking is currently inactive.  Issue SHPP,ON or         
+ SHPP,WARN to reactivate, if desired.                                    
+
+ *** NOTE ***                            CP =       0.312   TIME= 01:29:41
+ The model data was checked and warning messages were found.             
+  Please review output or errors file (                                  
+ G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\_Project 
+ tScratch\ScrBCF6\file0.err ) for these warning messages.                
+
+ *** SELECTION OF ELEMENT TECHNOLOGIES FOR APPLICABLE ELEMENTS ***
+      --- GIVE SUGGESTIONS AND RESET THE KEY OPTIONS ---
+
+ ELEMENT TYPE         1 IS SOLID186. KEYOPT(2) IS ALREADY SET AS SUGGESTED AND NO
+ RESETTING IS NEEDED.
+
+
+
+ *** MAPDL - ENGINEERING ANALYSIS SYSTEM  RELEASE 2025 R2          25.2     ***
+ Ansys Mechanical Enterprise                       
+ 20120530  VERSION=WINDOWS x64   01:29:41  DEC 19, 2026 CP=      0.312
+
+ proj--Harmonic Response                                                       
+
+
+
+                       S O L U T I O N   O P T I O N S
+
+   PROBLEM DIMENSIONALITY. . . . . . . . . . . . .3-D                  
+   DEGREES OF FREEDOM. . . . . . UX   UY   UZ  
+   ANALYSIS TYPE . . . . . . . . . . . . . . . . .MODAL                
+      RESTART. . . . . . . . . . . . . . . . . . .YES
+
+ *** WARNING ***                         CP =       0.312   TIME= 01:29:41
+ Material number 2 (used by element 646) should normally have at least   
+ one MP or one TB type command associated with it.  Output of energy by  
+ material may not be available.                                          
+
+ *** NOTE ***                            CP =       0.312   TIME= 01:29:41
+ The step data was checked and warning messages were found.              
+  Please review output or errors file (                                  
+ G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\_Project 
+ tScratch\ScrBCF6\file0.err ) for these warning messages.                
+
+ *** NOTE ***                            CP =       0.312   TIME= 01:29:41
+ The conditions for direct assembly have been met.  No .emat or .erot    
+ files will be produced.                                                 
+
+                      L O A D   S T E P   O P T I O N S
+
+   LOAD STEP NUMBER. . . . . . . . . . . . . . . .     1
+   THERMAL STRAINS INCLUDED IN THE LOAD VECTOR . .    NO
+   PRINT OUTPUT CONTROLS . . . . . . . . . . . . .NO PRINTOUT
+   DATABASE OUTPUT CONTROLS
+      ITEM     FREQUENCY   COMPONENT
+       ALL       NONE               
+      NSOL        ALL               
+      EANG        ALL               
+      VENG        ALL               
+      STRS        ALL               
+      EPEL        ALL               
+      RSOL        ALL               
+      CONT        ALL               
+
+
+
+                         ***********  PRECISE MASS SUMMARY  ***********
+
+   TOTAL RIGID BODY MASS MATRIX ABOUT ORIGIN
+               Translational mass               |   Coupled translational/rotational mass
+        0.11408E-01    0.0000        0.0000     |     0.0000       0.80865E-04   0.57038E-04
+         0.0000       0.11408E-01    0.0000     |   -0.80865E-04    0.0000      -0.26742E-03
+         0.0000        0.0000       0.11408E-01 |   -0.57038E-04   0.26742E-03    0.0000    
+     ------------------------------------------ | ------------------------------------------
+                                                |         Rotational mass (inertia)
+                                                |    0.11115E-05  -0.13371E-05   0.19417E-05
+                                                |   -0.13371E-05   0.97915E-05   0.40433E-06
+                                                |    0.19417E-05   0.40433E-06   0.94404E-05
+
+   TOTAL MASS = 0.11408E-01
+     The mass principal axes coincide with the global Cartesian axes
+
+   CENTER OF MASS (X,Y,Z)=  -0.23442E-01  -0.50000E-02   0.70888E-02
+
+   TOTAL INERTIA ABOUT CENTER OF MASS
+        0.25311E-06   0.12705E-20   0.46001E-07
+        0.12705E-20   0.29493E-05  -0.21176E-21
+        0.46001E-07  -0.21176E-21   0.28864E-05
+
+   PRINCIPAL INERTIAS =   0.25231E-06   0.29493E-05   0.28872E-05
+   ORIENTATION VECTORS OF THE INERTIA PRINCIPAL AXES IN GLOBAL CARTESIAN
+     ( 1.000,-0.000,-0.017) ( 0.000, 1.000,-0.000) ( 0.017, 0.000, 1.000) 
+
+
+  *** MASS SUMMARY BY ELEMENT TYPE ***
+
+  TYPE      MASS
+     1  0.114075E-01
+
+ Range of element maximum matrix coefficients in global coordinates
+ Maximum = 1.026009558E+09 at element 547.                               
+ Minimum = 145151094 at element 410.                                     
+
+   *** ELEMENT MATRIX FORMULATION TIMES
+     TYPE    NUMBER   ENAME      TOTAL CP  AVE CP
+
+        1       645  SOLID186      0.094   0.000145
+        2        30  SURF154       0.000   0.000000
+ Time at end of element matrix formulation CP = 0.390625.                
+
+
+ *** MAPDL BINARY FILE STATISTICS
+  BUFFER SIZE USED= 16384
+        3.688 MB WRITTEN ON ASSEMBLED MATRIX FILE: file0.full
+        0.250 MB WRITTEN ON MODAL MATRIX FILE: file0.mode
+        0.438 MB WRITTEN ON RESULTS FILE: file0.rst
+ **********************
+ *************** Write FE CONNECTORS *********
+
+ WRITE OUT CONSTRAINT EQUATIONS TO FILE= file.ce                                                                                                                                                                                                                                                             
+
+ *****  MAPDL FINI     COMMAND  *****
+
+ *** WARNING ***                         CP =       0.438   TIME= 01:29:41
+ Material number 2 (used by element 646) should normally have at least   
+ one MP or one TB type command associated with it.  Output of energy by  
+ material may not be available.                                          
+
+ *** NOTE ***                            CP =       0.438   TIME= 01:29:41
+ The step data was checked and warning messages were found.              
+  Please review output or errors file (                                  
+ G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\_Project 
+ tScratch\ScrBCF6\file0.err ) for these warning messages.                
+
+ *** MAPDL - ENGINEERING ANALYSIS SYSTEM  RELEASE 2025 R2          25.2     ***
+ Ansys Mechanical Enterprise                       
+ 20120530  VERSION=WINDOWS x64   01:29:41  DEC 19, 2026 CP=      0.500
+
+ proj--Harmonic Response                                                       
+
+
+
+
+   *** ELEMENT RESULT CALCULATION TIMES
+     TYPE    NUMBER   ENAME      TOTAL CP  AVE CP
+
+        1       645  SOLID186      0.031   0.000048
+        2        30  SURF154       0.000   0.000000
+
+   *** NODAL LOAD CALCULATION TIMES
+     TYPE    NUMBER   ENAME      TOTAL CP  AVE CP
+
+        1       645  SOLID186      0.000   0.000000
+        2        30  SURF154       0.000   0.000000
+
+ *** MAPDL - ENGINEERING ANALYSIS SYSTEM  RELEASE 2025 R2          25.2     ***
+ Ansys Mechanical Enterprise                       
+ 20120530  VERSION=WINDOWS x64   01:29:41  DEC 19, 2026 CP=      0.625
+
+ proj--Harmonic Response                                                       
+
+
+
+
+
+          ***** PARTICIPATION FACTOR CALCULATION *****  X  DIRECTION
+                                                                                  CUMULATIVE     RATIO EFF.MASS
+  MODE   FREQUENCY       PERIOD      PARTIC.FACTOR     RATIO    EFFECTIVE MASS   MASS FRACTION   TO TOTAL MASS
+     1     727.599       0.13744E-02   0.14422E-01    0.603935    0.207993E-03    0.231387        0.182330E-01
+     2     1769.29       0.56520E-03    0.0000        0.000000     0.00000        0.231387         0.00000    
+     3     4162.94       0.24022E-03   0.23880E-01    1.000000    0.570254E-03    0.865779        0.499894E-01
+     4     4550.41       0.21976E-03    0.0000        0.000000     0.00000        0.865779         0.00000    
+     5     8386.45       0.11924E-03  -0.15104E-02    0.063249    0.228124E-05    0.868317        0.199977E-03
+     6     8779.87       0.11390E-03   0.10880E-01    0.455603    0.118370E-03     1.00000        0.103765E-01
+ -----------------------------------------------------------------------------------------------------------------
+   sum                                                            0.898899E-03                    0.787989E-01
+ -----------------------------------------------------------------------------------------------------------------
+
+
+
+          ***** PARTICIPATION FACTOR CALCULATION *****  Y  DIRECTION
+                                                                                  CUMULATIVE     RATIO EFF.MASS
+  MODE   FREQUENCY       PERIOD      PARTIC.FACTOR     RATIO    EFFECTIVE MASS   MASS FRACTION   TO TOTAL MASS
+     1     727.599       0.13744E-02    0.0000        0.000000     0.00000         0.00000         0.00000    
+     2     1769.29       0.56520E-03   0.83054E-01    1.000000    0.689802E-02    0.987431        0.604692    
+     3     4162.94       0.24022E-03    0.0000        0.000000     0.00000        0.987431         0.00000    
+     4     4550.41       0.21976E-03   0.93705E-02    0.112824    0.878068E-04     1.00000        0.769728E-02
+     5     8386.45       0.11924E-03    0.0000        0.000000     0.00000         1.00000         0.00000    
+     6     8779.87       0.11390E-03    0.0000        0.000000     0.00000         1.00000         0.00000    
+ -----------------------------------------------------------------------------------------------------------------
+   sum                                                            0.698583E-02                    0.612389    
+ -----------------------------------------------------------------------------------------------------------------
+
+
+
+          ***** PARTICIPATION FACTOR CALCULATION *****  Z  DIRECTION
+                                                                                  CUMULATIVE     RATIO EFF.MASS
+  MODE   FREQUENCY       PERIOD      PARTIC.FACTOR     RATIO    EFFECTIVE MASS   MASS FRACTION   TO TOTAL MASS
+     1     727.599       0.13744E-02   0.80838E-01    1.000000    0.653481E-02    0.772613        0.572852    
+     2     1769.29       0.56520E-03    0.0000        0.000000     0.00000        0.772613         0.00000    
+     3     4162.94       0.24022E-03  -0.41595E-01    0.514547    0.173014E-02    0.977169        0.151667    
+     4     4550.41       0.21976E-03    0.0000        0.000000     0.00000        0.977169         0.00000    
+     5     8386.45       0.11924E-03  -0.13505E-01    0.167068    0.182397E-03    0.998734        0.159892E-01
+     6     8779.87       0.11390E-03  -0.32723E-02    0.040480    0.107079E-04     1.00000        0.938671E-03
+ -----------------------------------------------------------------------------------------------------------------
+   sum                                                            0.845806E-02                    0.741447    
+ -----------------------------------------------------------------------------------------------------------------
+
+
+
+          ***** PARTICIPATION FACTOR CALCULATION *****ROTX DIRECTION
+                                                                                  CUMULATIVE     RATIO EFF.MASS
+  MODE   FREQUENCY       PERIOD      PARTIC.FACTOR     RATIO    EFFECTIVE MASS   MASS FRACTION   TO TOTAL MASS
+     1     727.599       0.13744E-02  -0.40419E-03    0.826716    0.163370E-06    0.240621        0.146977    
+     2     1769.29       0.56520E-03  -0.48891E-03    1.000000    0.239034E-06    0.592683        0.215049    
+     3     4162.94       0.24022E-03   0.20798E-03    0.425384    0.432536E-07    0.656390        0.389134E-01
+     4     4550.41       0.21976E-03  -0.47798E-03    0.977648    0.228468E-06    0.992890        0.205543    
+     5     8386.45       0.11924E-03   0.67527E-04    0.138117    0.455992E-08    0.999606        0.410237E-02
+     6     8779.87       0.11390E-03   0.16361E-04    0.033465    0.267697E-09     1.00000        0.240836E-03
+ -----------------------------------------------------------------------------------------------------------------
+   sum                                                            0.678954E-06                    0.610826    
+ -----------------------------------------------------------------------------------------------------------------
+
+
+
+          ***** PARTICIPATION FACTOR CALCULATION *****ROTY DIRECTION
+                                                                                  CUMULATIVE     RATIO EFF.MASS
+  MODE   FREQUENCY       PERIOD      PARTIC.FACTOR     RATIO    EFFECTIVE MASS   MASS FRACTION   TO TOTAL MASS
+     1     727.599       0.13744E-02   0.92938E-03    0.741229    0.863745E-06    0.317825        0.882139E-01
+     2     1769.29       0.56520E-03    0.0000        0.000000     0.00000        0.317825         0.00000    
+     3     4162.94       0.24022E-03  -0.12538E-02    1.000000    0.157210E-05    0.896296        0.160558    
+     4     4550.41       0.21976E-03    0.0000        0.000000     0.00000        0.896296         0.00000    
+     5     8386.45       0.11924E-03  -0.53071E-03    0.423269    0.281653E-06    0.999934        0.287651E-01
+     6     8779.87       0.11390E-03  -0.13436E-04    0.010716    0.180520E-09     1.00000        0.184364E-04
+ -----------------------------------------------------------------------------------------------------------------
+   sum                                                            0.271768E-05                    0.277555    
+ -----------------------------------------------------------------------------------------------------------------
+
+
+
+          ***** PARTICIPATION FACTOR CALCULATION *****ROTZ DIRECTION
+                                                                                  CUMULATIVE     RATIO EFF.MASS
+  MODE   FREQUENCY       PERIOD      PARTIC.FACTOR     RATIO    EFFECTIVE MASS   MASS FRACTION   TO TOTAL MASS
+     1     727.599       0.13744E-02   0.72110E-04    0.076769    0.519983E-08    0.571042E-02    0.550804E-03
+     2     1769.29       0.56520E-03  -0.93931E-03    1.000000    0.882299E-06    0.974646        0.934595E-01
+     3     4162.94       0.24022E-03   0.11940E-03    0.127115    0.142564E-07    0.990302        0.151014E-02
+     4     4550.41       0.21976E-03   0.76251E-04    0.081178    0.581422E-08    0.996688        0.615884E-03
+     5     8386.45       0.11924E-03  -0.75519E-05    0.008040    0.570310E-10    0.996750        0.604114E-05
+     6     8779.87       0.11390E-03   0.54399E-04    0.057914    0.295925E-08     1.00000        0.313465E-03
+ -----------------------------------------------------------------------------------------------------------------
+   sum                                                            0.910586E-06                    0.964558E-01
+ -----------------------------------------------------------------------------------------------------------------
+
+
+
+
+
+ *** NOTE ***                            CP =       0.625   TIME= 01:29:41
+ The modes requested are mass normalized (Nrmkey on MODOPT).  However,   
+ the modal masses and kinetic energies below are calculated with unit    
+ normalized modes.                                                       
+
+        ***** MODAL MASSES, KINETIC ENERGIES, AND TRANSLATIONAL EFFECTIVE MASSES SUMMARY *****
+
+                                                                         EFFECTIVE MASS
+  MODE  FREQUENCY   MODAL MASS     KENE      |      X-DIR      RATIO%   Y-DIR      RATIO%   Z-DIR      RATIO% 
+     1   727.6      0.3474E-02  0.3631E+05   |    0.2080E-03    1.82   0.000        0.00  0.6535E-02   57.29
+     2   1769.      0.2613E-02  0.1614E+06   |     0.000        0.00  0.6898E-02   60.47   0.000        0.00
+     3   4163.      0.3140E-02  0.1074E+07   |    0.5703E-03    5.00   0.000        0.00  0.1730E-02   15.17
+     4   4550.      0.2118E-02  0.8656E+06   |     0.000        0.00  0.8781E-04    0.77   0.000        0.00
+     5   8386.      0.4820E-03  0.6692E+06   |    0.2281E-05    0.02   0.000        0.00  0.1824E-03    1.60
+     6   8780.      0.8178E-04  0.1244E+06   |    0.1184E-03    1.04   0.000        0.00  0.1071E-04    0.09
+ --------------------------------------------------------------------------------------------------------------
+   sum                                       |    0.8989E-03    7.88  0.6986E-02   61.24  0.8458E-02   74.14
+ --------------------------------------------------------------------------------------------------------------
+
+
+ *** MAPDL BINARY FILE STATISTICS
+  BUFFER SIZE USED= 16384
+        3.688 MB WRITTEN ON ASSEMBLED MATRIX FILE: file0.full
+        0.250 MB WRITTEN ON MODAL MATRIX FILE: file0.mode
+        1.250 MB WRITTEN ON RESULTS FILE: file0.rst
+
+ FINISH SOLUTION PROCESSING
+
+ RESULTS WRITTEN TO FILE: file.mode
+    TOTAL SIZE =        2.438 MB
+
+ RESULTS WRITTEN TO FILE: file0.mode
+    TOTAL SIZE =        0.688 MB
+
+
+ ***** ROUTINE COMPLETED *****  CP =         0.672
+
+
+ *********** Performing MSUP Harmonic Solve ***********
+
+ *****  MAPDL SOLUTION ROUTINE  *****
+
+
+ PERFORM A HARMONIC ANALYSIS
+  THIS WILL BE A NEW ANALYSIS
+
+ *** NOTE ***                            CP =       0.672   TIME= 01:29:41
+ Some analysis options have been reset to their defaults.  Please verify 
+ current settings or respecify as required.                              
+
+
+ PERFORM A MODE SUPERPOSITION HARMONIC RESPONSE ANALYSIS
+  USE ALL MODES FROM THE MODAL ANALYSIS TO CALCULATE THE RESPONSE
+  WRITE MODAL COORDINATES TO THE FILE JOBNAME.MCF
+
+ THERMAL STRAINS ARE NOT INCLUDED IN THE LOAD VECTOR.
+
+ PRINT COMPLEX DISPLACEMENTS AS AMPLITUDE AND PHASE ANGLE (IN DEGREES)
+  USE UNIFORM SPACING OF FREQUENCY SOLUTIONS
+  DO NOT PRINT MODE CONTRIBUTIONS AT EACH FREQUENCY
+
+ STEP BOUNDARY CONDITION KEY= 1
+
+ HARMONIC FREQUENCY RANGE - END=  2000.0      BEGIN=  20.000    
+
+ USE    19 SUBSTEP(S) THIS LOAD STEP FOR ALL  DEGREES OF FREEDOM
+
+ DELETE ALL SPECIFIED NODAL LOADS FROM NODE         1 TO      4933 BY       1
+
+ NUMBER OF NODAL LOADS DELETED=       0
+
+ DELETE SURFACE LOAD PRES ON SURFACE DEFINED BY ALL SELECTED NODES
+
+ NUMBER OF PRES SURFACE LOADS DELETED=       0
+
+ DELETE SPECIFIED SURFACE LOAD PRES FOR ALL SELECTED ELEMENTS- ALL LKEY
+
+ NUMBER OF PRES SURFACE LOADS DELETED=      30
+
+ ACEL=    0.0000      0.0000      0.0000    
+
+ THE SCALE FACTOR OF THE .MODE FILE LOAD VECTOR IN THE POSITION OF      1 IS   0.0000    
+ *********** Scaling Each Load Step for MSUP Solve ***********
+
+ THE SCALE FACTOR OF THE .MODE FILE LOAD VECTOR IN THE POSITION OF      1 IS SET ACCORDING TO TABLE PARAMETER _LOADVARI45Y                                                                                                                                                                                                                                                    
+
+ *** WARNING ***                         CP =       0.688   TIME= 01:29:41
+ To avoid duplication when using the LVSCALE command, delete all loads   
+ unless already deleted.                                                 
+
+ *GET  ANSINTER_  FROM  ACTI  ITEM=INT        VALUE=  0.00000000    
+
+ *IF  ANSINTER_  ( =   0.00000     )  NE  
+      0  ( =   0.00000     )  THEN    
+
+ *ENDIF
+
+ *****  MAPDL SOLVE    COMMAND  *****
+
+ *** WARNING ***                         CP =       0.703   TIME= 01:29:41
+ Element shape checking is currently inactive.  Issue SHPP,ON or         
+ SHPP,WARN to reactivate, if desired.                                    
+
+ *** NOTE ***                            CP =       0.719   TIME= 01:29:41
+ The model data was checked and warning messages were found.             
+  Please review output or errors file (                                  
+ G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\_Project 
+ tScratch\ScrBCF6\file0.err ) for these warning messages.                
+
+ *** SELECTION OF ELEMENT TECHNOLOGIES FOR APPLICABLE ELEMENTS ***
+      --- GIVE SUGGESTIONS AND RESET THE KEY OPTIONS ---
+
+ ELEMENT TYPE         1 IS SOLID186. KEYOPT(2) IS ALREADY SET AS SUGGESTED AND NO
+ RESETTING IS NEEDED.
+
+
+
+ *** MAPDL - ENGINEERING ANALYSIS SYSTEM  RELEASE 2025 R2          25.2     ***
+ Ansys Mechanical Enterprise                       
+ 20120530  VERSION=WINDOWS x64   01:29:41  DEC 19, 2026 CP=      0.719
+
+ proj--Harmonic Response                                                       
+
+
+
+                       S O L U T I O N   O P T I O N S
+
+   PROBLEM DIMENSIONALITY. . . . . . . . . . . . .3-D                  
+   DEGREES OF FREEDOM. . . . . . UX   UY   UZ  
+   ANALYSIS TYPE . . . . . . . . . . . . . . . . .HARMONIC             
+      SOLUTION METHOD. . . . . . . . . . . . . . .MODE SUPERPOSITION
+   OFFSET TEMPERATURE FROM ABSOLUTE ZERO . . . . .  273.15    
+   THERMAL EXPANSION . . . . . . . . . . . . . . .OFF
+   NUMBER OF MODES USED FOR MODE SUPERPOSITION . .ALL
+   WRITE MODAL COORDINATES TO JOBNAME.MCF. . . . .YES
+   COMPLEX DISPLACEMENT PRINT OPTION . . . . . . .AMPLITUDE AND PHASE ANGLE
+   GLOBALLY ASSEMBLED MATRIX . . . . . . . . . . .SYMMETRIC  
+
+ *** WARNING ***                         CP =       0.719   TIME= 01:29:41
+ Material number 2 (used by element 646) should normally have at least   
+ one MP or one TB type command associated with it.  Output of energy by  
+ material may not be available.                                          
+
+ *** NOTE ***                            CP =       0.719   TIME= 01:29:41
+ The step data was checked and warning messages were found.              
+  Please review output or errors file (                                  
+ G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\_Project 
+ tScratch\ScrBCF6\file0.err ) for these warning messages.                
+
+ *** NOTE ***                            CP =       0.719   TIME= 01:29:41
+ The conditions for direct assembly have been met.  No .emat or .erot    
+ files will be produced.                                                 
+
+                      L O A D   S T E P   O P T I O N S
+
+   LOAD STEP NUMBER. . . . . . . . . . . . . . . .     1
+   FREQUENCY RANGE . . . . . . . . . . . . . . . .  20.000     TO   2000.0    
+   NUMBER OF SUBSTEPS. . . . . . . . . . . . . . .    19
+   STEP CHANGE BOUNDARY CONDITIONS . . . . . . . .   YES
+   SCALE FACTOR OF LOAD VECTOR      1 . . . . . . . ._LOADVARI45Y                                                                                                                                                                                                                                                    
+   REDUCED DISPLACEMENT PRINTOUT FREQUENCY . . . .     0
+   REDUCED DISPLACEMENT FILE WRITE FREQUENCY . . .     1
+
+ Time at start of mode superposition harmonic analysis CP= 0.765625.     
+
+
+ FREQUENCIES USED FOR HARMONIC RESPONSE
+
+     1   727.599    
+     2   1769.29    
+     3   4162.94    
+     4   4550.41    
+     5   8386.45    
+     6   8779.87    
+ Time at start of frequencies CP= 0.765625.                              
+
+
+ *** MAPDL BINARY FILE STATISTICS
+  BUFFER SIZE USED= 16384
+        0.062 MB WRITTEN ON REDUCED COMPLEX DISPLACEMENT FILE: file0.rfrq
+
+ FINISH SOLUTION PROCESSING
+
+
+ ***** ROUTINE COMPLETED *****  CP =         0.828
+
+
+
+ *GET  _WALLASOL  FROM  ACTI  ITEM=TIME WALL  VALUE=  1.49472222    
+
+ PRINTOUT RESUMED BY /GOP
+
+ *****  MAPDL SOLUTION ROUTINE  *****
+
+
+ PERFORM AN EXPANSION PASS
+
+
+ USE 0 (REAL) AND 90 (IMAGINARY) DEGREES FOR PHASE ANGLES FOR EXPANSION PASS
+
+ ERASE THE CURRENT DATABASE OUTPUT CONTROL TABLE.
+
+
+ WRITE ALL  ITEMS TO THE DATABASE WITH A FREQUENCY OF NONE
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE NSOL ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE EANG ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE VENG ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE STRS ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE EPEL ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE RSOL ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+ WRITE CONT ITEMS TO THE DATABASE WITH A FREQUENCY OF ALL 
+   FOR ALL APPLICABLE ENTITIES
+
+
+ EXPAND ALL SOLUTIONS
+  CALCULATE ELEMENT RESULTS AS WELL AS THE NODAL DOF SOLUTION
+
+ *GET  ANSINTER_  FROM  ACTI  ITEM=INT        VALUE=  0.00000000    
+
+ *IF  ANSINTER_  ( =   0.00000     )  NE  
+      0  ( =   0.00000     )  THEN    
+
+ *ENDIF
+
+ *****  MAPDL SOLVE    COMMAND  *****
+
+ *** SELECTION OF ELEMENT TECHNOLOGIES FOR APPLICABLE ELEMENTS ***
+      --- GIVE SUGGESTIONS AND RESET THE KEY OPTIONS ---
+
+ ELEMENT TYPE         1 IS SOLID186. KEYOPT(2) IS ALREADY SET AS SUGGESTED AND NO
+ RESETTING IS NEEDED.
+
+
+
+ *** MAPDL - ENGINEERING ANALYSIS SYSTEM  RELEASE 2025 R2          25.2     ***
+ Ansys Mechanical Enterprise                       
+ 20120530  VERSION=WINDOWS x64   01:29:41  DEC 19, 2026 CP=      0.859
+
+ proj--Harmonic Response                                                       
+
+
+
+                       S O L U T I O N   O P T I O N S
+
+   PROBLEM DIMENSIONALITY. . . . . . . . . . . . .3-D                  
+   DEGREES OF FREEDOM. . . . . . UX   UY   UZ  
+   ANALYSIS TYPE . . . . . . . . . . . . . . . . .HARMONIC             
+      SOLUTION METHOD. . . . . . . . . . . . . . .MODE SUPERPOSITION
+      EXPANSION PASS . . . . . . . . . . . . . . .ON
+   OFFSET TEMPERATURE FROM ABSOLUTE ZERO . . . . .  273.15    
+   THERMAL EXPANSION . . . . . . . . . . . . . . .OFF
+
+ *** NOTE ***                            CP =       0.859   TIME= 01:29:41
+ The conditions for direct assembly have been met.  No .emat or .erot    
+ files will be produced.                                                 
+
+                      L O A D   S T E P   O P T I O N S
+
+   LOAD STEP NUMBER. . . . . . . . . . . . . . . .     1
+   NUMBER OF SOLUTIONS TO BE EXPANDED. . . . . . .   ALL
+   ELEMENT RESULTS CALCULATION . . . . . . . . . .    ON
+   EXPAND BOTH REAL AND IMAGINARY SOLUTIONS. . . .   YES
+   PRINT OUTPUT CONTROLS . . . . . . . . . . . . .NO PRINTOUT
+   DATABASE OUTPUT CONTROLS
+      ITEM     FREQUENCY   COMPONENT
+       ALL       NONE               
+      NSOL        ALL               
+      EANG        ALL               
+      VENG        ALL               
+      STRS        ALL               
+      EPEL        ALL               
+      RSOL        ALL               
+      CONT        ALL               
+
+
+ *** WARNING ***                         CP =       0.922   TIME= 01:29:41
+ Element nodal forces were not requested (OUTRES,NLOAD) during the modal 
+ solution.  Any subsequent reaction force output (e.g.  PRRSOL) will     
+ therefore be of type STATIC only.                                       
+
+
+ *** MAPDL BINARY FILE STATISTICS
+  BUFFER SIZE USED= 16384
+        3.438 MB WRITTEN ON RESULTS FILE: file0.rst
+
+ FINISH SOLUTION PROCESSING
+
+
+ ***** ROUTINE COMPLETED *****  CP =         1.109
+
+
+
+ *** MAPDL - ENGINEERING ANALYSIS SYSTEM  RELEASE 2025 R2          25.2     ***
+ Ansys Mechanical Enterprise                       
+ 20120530  VERSION=WINDOWS x64   01:29:42  DEC 19, 2026 CP=      1.109
+
+ proj--Harmonic Response                                                       
+
+
+
+          ***** MAPDL RESULTS INTERPRETATION (POST1) *****
+
+ *** NOTE ***                            CP =       1.109   TIME= 01:29:42
+ Reading results into the database (SET command) will update the current 
+ displacement and force boundary conditions in the database with the     
+ values from the results file for that load set.  Note that any          
+ subsequent solutions will use these values unless action is taken to    
+ either SAVE the current values or not overwrite them (/EXIT,NOSAVE).    
+
+ Set Encoding of XML File to:ISO-8859-1
+
+ Set Output of XML File to:
+     PARM,     ,     ,     ,     ,     ,     ,     ,     ,     ,     ,     ,
+         ,     ,     ,     ,     ,     ,     ,
+
+ DATABASE WRITTEN ON FILE  parm.xml                                                                                                                                                                                                                                                            
+
+ EXIT THE MAPDL POST1 DATABASE PROCESSOR
+
+
+ ***** ROUTINE COMPLETED *****  CP =         1.109
+
+
+
+ PRINTOUT RESUMED BY /GOP
+
+ *GET  _WALLDONE  FROM  ACTI  ITEM=TIME WALL  VALUE=  1.49500000    
+
+ PARAMETER _PREPTIME =     0.000000000    
+
+ PARAMETER _SOLVTIME =     5.000000000    
+
+ PARAMETER _POSTTIME =     1.000000000    
+
+ PARAMETER _TOTALTIM =     6.000000000    
+
+ *GET  _DLBRATIO  FROM  ACTI  ITEM=SOLU DLBR  VALUE=  1.01242236    
+
+ *GET  _COMBTIME  FROM  ACTI  ITEM=SOLU COMB  VALUE= 0.948446000E-01
+
+ *GET  _SSMODE   FROM  ACTI  ITEM=SOLU SSMM  VALUE=  0.00000000    
+
+ *GET  _NDOFS    FROM  ACTI  ITEM=SOLU NDOF  VALUE=  0.00000000    
+
+ /FCLEAN COMMAND REMOVING ALL LOCAL FILES
+ --- Total number of nodes = 4933
+ --- Total number of elements = 675
+ --- Element load balance ratio = 1.01242236
+ --- Time to combine distributed files = 9.48446E-02
+ --- Sparse memory mode = 0
+ --- Number of DOF = 0
+
+ EXIT MAPDL WITHOUT SAVING DATABASE
+
+
+ NUMBER OF WARNING MESSAGES ENCOUNTERED=          7
+ NUMBER OF ERROR   MESSAGES ENCOUNTERED=          0
+
++--------------------- M A P D L   S T A T I S T I C S ------------------------+
+
+Release: 2025 R2            Build: 25.2       Update: UP20250519   Platform: WINDOWS x64 
+Date Run: 12/19/2026   Time: 01:29     Process ID: 40516
+Operating System: Windows 11  (Build: 26300)
+
+Processor Model: 12th Gen Intel(R) Core(TM) i5-12600KF
+
+Compiler: Intel(R) Fortran Compiler Classic Version 2021.9  (Build: 20230302)
+          Intel(R) C/C++ Compiler Classic Version 2021.9  (Build: 20230302)
+          Intel(R) oneAPI Math Kernel Library Version 2024.2.3-Product Build 20250403
+
+Number of machines requested            :    1
+Total number of cores available         :   16
+Number of physical cores available      :   10
+Number of processes requested           :    4
+Number of threads per process requested :    1
+Total number of cores requested         :    4 (Distributed Memory Parallel)               
+MPI Type: INTELMPI
+MPI Version: Intel(R) MPI Library 2021.14 for Windows* OS
+
+
+GPU Acceleration: Not Requested
+
+Job Name: file0
+Input File: dummy.dat
+
+  Core                Machine Name   Working Directory
+ -----------------------------------------------------
+     0                       mavis   G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\_ProjectScratch\ScrBCF6
+     1                       mavis   G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\_ProjectScratch\ScrBCF6
+     2                       mavis   G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\_ProjectScratch\ScrBCF6
+     3                       mavis   G:\ansys_work\cae_auto\phase1_harmonic_probe\msup_solve02\proj\_ProjectScratch\ScrBCF6
+ 
+Latency time from master to core     1 =    2.565 microseconds
+Latency time from master to core     2 =    3.257 microseconds
+Latency time from master to core     3 =    3.742 microseconds
+ 
+Communication speed from master to core     1 = 10504.06 MB/sec
+Communication speed from master to core     2 = 11491.28 MB/sec
+Communication speed from master to core     3 =  8972.13 MB/sec
+
+Total CPU time for main thread                    :        1.3 seconds
+Total CPU time summed for all threads             :        1.2 seconds
+
+Elapsed time spent obtaining a license            :        0.4 seconds
+Elapsed time spent pre-processing model (/PREP7)  :        0.0 seconds
+Elapsed time spent solution - preprocessing       :        0.1 seconds
+Elapsed time spent computing solution             :        0.3 seconds
+Elapsed time spent solution - postprocessing      :        0.1 seconds
+Elapsed time spent post-processing model (/POST1) :        0.0 seconds
+ 
+
+Sum of disk space used on all processes           :       40.7 MB
+
+Sum of memory used on all processes               :      193.0 MB
+Sum of memory allocated on all processes          :     2880.0 MB
+Physical memory available                         :         16 GB
+Total amount of I/O written to disk               :        0.1 GB
+Total amount of I/O read from disk                :        0.2 GB
+
++------------------ E N D   M A P D L   S T A T I S T I C S -------------------+
+
+
+ *-----------------------------------------------------------------------------*
+ |                                                                             |
+ |                               RUN COMPLETED                                 |
+ |                                                                             |
+ |-----------------------------------------------------------------------------|
+ |                                                                             |
+ |  Ansys MAPDL 2025 R2         Build 25.2         UP20250519    WINDOWS x64   |
+ |                                                                             |
+ |-----------------------------------------------------------------------------|
+ |                                                                             |
+ |  Database Requested(-db)     1024 MB     Scratch Memory Requested   1024 MB |
+ |  Max Database Used(Master)      2 MB     Max Scratch Used(Master)     47 MB |
+ |  Max Database Used(Workers)     1 MB     Max Scratch Used(Workers)    47 MB |
+ |  Sum Database Used(All)         5 MB     Sum Scratch Used(All)       188 MB |
+ |                                                                             |
+ |-----------------------------------------------------------------------------|
+ |                                                                             |
+ |        CP Time      (sec) =          1.188       Time  =  01:29:42          |
+ |        Elapsed Time (sec) =          3.000       Date  =  12/19/2026        |
+ |                                                                             |
+ *-----------------------------------------------------------------------------*

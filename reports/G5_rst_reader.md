@@ -10,7 +10,7 @@
   - `reports/G5_rst_reader.md`
   - `reports/G5_rst_reader_crosscheck.json`
   - `reports/G5_rst_reader_unit_tests.txt`
-- 原始证据目录（不在工作区，未复制大文件）：`G:\ansys_work\cae_auto\probes\q_rst_reader_r01`
+- 原始证据目录（不在工作区，未复制大文件）：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/q_rst_reader_r01`
 
 ## 1. 结论与实测环境
 
@@ -44,7 +44,7 @@
 ```python
 from cae_auto.post import summarize_rst, extract_equivalent_stress_extrema
 
-rst_path = r"G:\ansys_work\cae_auto\benchmarks\cantilever_static\r04\proj\proj_files\dp0\SYS\MECH\file.rst"
+rst_path = r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/cantilever_static/r04/proj/proj_files/dp0/SYS/MECH/file.rst"
 s = summarize_rst(rst_path, stress_field="nodal")
 s["nodal_displacement"]["max_magnitude"]          # 8.967043812650903e-05 (m for this run)
 s["equivalent_stress"]["max_equivalent_stress"]  # 89603626.88184057 (Pa for this run, nodal-averaged)
@@ -137,18 +137,18 @@ $py='G:\GITHUB\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe'
 # 692 passed, 2 warnings in 1.98s
 
 # 真实 RST 离线交叉核对（不启动求解器）
-& $py 'G:\ansys_work\cae_auto\probes\q_rst_reader_r01\verify_module.py'
+& $py 'G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/q_rst_reader_r01/verify_module.py'
 # exit 0；摘要见 reports/G5_rst_reader_crosscheck.json 与 probe 目录 verify_module.log
 ```
 
 - `tests/unit/test_rst_reader.py` 覆盖：von Mises 单轴/静水压/纯剪/一般三轴/空数组/NaN/非法形状；位移幅值只取平移自由度、NaN 传播、纯温度 DOF 拒绝；节点/单元场极值、并列确定性、全 NaN、坏形状、单元块多于节点数；fake `Result` 校验 `read_mesh`/`parse_vtk` 加载标志、元数据、`set_index` 类型/越界、缺 NSL/ENS、异常包装、JSON 可序列化；只读文件在导入 reader 之前被拒绝（注入哨兵确认未调用 `_import_result_class`）；3 个真实文件回归（r04 全字段、r05 材料与位移、m1p0 细网格 16.9 MB）。
-- 原始证据：`G:\ansys_work\cae_auto\probes\q_rst_reader_r01\` 下 `verify_module.log`、`crosscheck_results.json`（含所有原始数值与计时）、`pytest_rst_reader.log`、`pytest_unit_all.log`、`readonly_direct_probe.log`、`close_probe.log` 及独立探针脚本。
+- 原始证据：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/q_rst_reader_r01/` 下 `verify_module.log`、`crosscheck_results.json`（含所有原始数值与计时）、`pytest_rst_reader.log`、`pytest_unit_all.log`、`readonly_direct_probe.log`、`close_probe.log` 及独立探针脚本。
 
 ## 9. 限制与集成说明
 
 - **单位不换算**：调用方需保证 RST 的一致单位制；本基准为 m/Pa，不要把数值直接当其它单位。
 - **节点场只覆盖 SOLID186 角节点**：中节点 NaN 被跳过；对需要全节点平滑场的场景应使用 `element` 场或明确声明仅角节点。层状壳/高阶单元单元块行数可能大于节点数，`node_id` 可能为 `null`，用 `element_id + stress_node_index` 定位。
 - **Mechanical `Minimum` 不可直接由 RST 复现**（4/5 差异）；`Maximum` 与节点平均场一致到浮点末位。若交付报告必须给“Mechanical Equivalent Stress Minimum”，应从 Mechanical 回读值引用并标注其评估位置未知，或仅报告 RST 角节点最小值并注明差异；绝不能用 RST 最小值冒充 Mechanical 最小值。
-- **只读归档件**：由于第三方库要求写权限，先复制到可写路径（如 `G:\ansys_work\cae_auto\probes\...`）再读；helper 不写原 RST，但会拒绝只读属性文件。
+- **只读归档件**：由于第三方库要求写权限，先复制到可写路径（如 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/...`）再读；helper 不写原 RST，但会拒绝只读属性文件。
 - **未验证范围**：未验证其它 ANSYS 版本/压缩 RST（reader 对压缩 RST 有 `/FCOMP,RST,0` 提示）、未验证分布式 RST、未实现通用热/疲劳/接触/支反力/1σ 统计提取；模态/随机振动仅原始数组读取。`ansys-dpf-core` 未安装，作为备选方案未实装；当前无需 DPF。
 - **无求解器声明**：本 lane 全程未启动 ANSYS/Workbench/MAPDL、未申请 `SolverLease`、未产出任何新求解数值；报告中的数值全部来自既有真实运行 RST 与既有 `results.json`/`results_after_update.json` 的离线读取和比对。

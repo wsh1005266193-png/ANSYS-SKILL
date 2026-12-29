@@ -1,0 +1,158 @@
+{
+  "case": "G:\\测试文件\\phase2_thermal_probe\\chain_case\\case.yaml",
+  "model": "G:\\测试文件\\phase2_thermal_probe\\chain_case\\input\\beam_100x12x12.step",
+  "model_sha256": "a2397cbe11a979b5fb97fa03faf570b0cb2505353670c2d8ce4618a46be7c975",
+  "model_sha256_matches_inventory": true,
+  "material_mode": "explicit_unified_override",
+  "thermal_source_kind": "body",
+  "resolved": {
+    "active_body_ids": [
+      0
+    ],
+    "audits": [
+      {
+        "selector": "body:beam",
+        "mode": "body_ids",
+        "resolved_ids": [
+          0
+        ],
+        "candidate_count": 1,
+        "detail": {
+          "requested": [
+            0
+          ]
+        }
+      },
+      {
+        "selector": "face:F_sink",
+        "mode": "body_extreme_centroid",
+        "resolved_ids": [
+          24
+        ],
+        "candidate_count": 6,
+        "detail": {
+          "bodies": [
+            0
+          ],
+          "axis": "X",
+          "side": "min",
+          "extreme_raw": 0.0,
+          "tolerance_raw": 1e-06,
+          "selected": [
+            {
+              "face_id": 24,
+              "coordinate_raw": 0.0,
+              "area_raw": 144.0
+            }
+          ]
+        }
+      },
+      {
+        "selector": "face:F_tip",
+        "mode": "body_extreme_centroid",
+        "resolved_ids": [
+          25
+        ],
+        "candidate_count": 6,
+        "detail": {
+          "bodies": [
+            0
+          ],
+          "axis": "X",
+          "side": "max",
+          "extreme_raw": 100.0,
+          "tolerance_raw": 1e-06,
+          "selected": [
+            {
+              "face_id": 25,
+              "coordinate_raw": 100.0,
+              "area_raw": 144.0
+            }
+          ]
+        }
+      }
+    ],
+    "assumptions": [
+      "材料：统一单材料卡在原唯一共享 Engineering Data 材料上原地覆盖 E/ν/ρ/k/cp：E=70000000000 Pa, ν=0.33, ρ=2700 kg/m³, k=121 W/(m·K), cp=900 J/(kg·K)；grade='AL-LIKE-CHAIN-K121' 仅作标签。热膨胀系数 α 不在契约属性中，保持导入模型默认值并在回读中记录；热结构与热分析共用同一材料卡。",
+      "体热源：均匀体发热 q''' = P/V = 10 W / 1.43999999998e-05 m³ = 694444.444456 W/m³；V 由 inventory.volume_raw=14399.99999976（模型单位 mm）换算为 m³。",
+      "温度边界：supports 解析出的面 ID [24] 设为定温 25 °C。",
+      "未显式指定边界的其余活动体面 ID [25, 26, 27, 28, 29] 全部显式设为 PerfectlyInsulated（绝热）；无辐射、无接触热阻、稳态、各向同性常数热导率。",
+      "固定面 ID [24] 同时作为热定温面（25 °C）与结构 Fixed Support；热应变参考温度/环境温度同为 25 °C。",
+      "机械载荷：gravity=acceleration=9.80665 m/s² direction=[0.0, -1.0, 0.0]；forces=[faces=[25] vector_N=[0.0, -20.0, 0.0]]；pressures=[none]。",
+      "求解顺序：Steady-State Thermal 先求解，再经 Workbench Imported Body Temperature（Results→Setup 数据传递）把热解温度场传给 Static Structural，静力单向读取；静力不反馈热场。",
+      "范围：线性小变形静力 + 稳态热、单材料、单活动体、单热源；无辐射、接触热阻、螺栓、塑性、动态、疲劳、温度相关材料。"
+    ],
+    "thermal_source_kind": "body",
+    "material_mode": "explicit_unified_override",
+    "setup": {
+      "active_body_indices": [
+        0
+      ],
+      "fixed_face_ids": [
+        24
+      ],
+      "element_size_mm": 2.0,
+      "temperature_C": 25.0,
+      "heat_flow_face_ids": [],
+      "heat_flow_W": null,
+      "body_heat_power_W": 10.0,
+      "body_volume_m3": 1.4399999999760001e-05,
+      "convection_face_ids": [],
+      "ambient_C": null,
+      "film_coefficient_W_m2K": null,
+      "insulated_face_ids": [
+        25,
+        26,
+        27,
+        28,
+        29
+      ],
+      "reference_temperature_C": 25.0,
+      "gravity": {
+        "acceleration_m_s2": 9.80665,
+        "direction": [
+          0.0,
+          -1.0,
+          0.0
+        ]
+      },
+      "forces": [
+        {
+          "face_ids": [
+            25
+          ],
+          "vector_N": [
+            0.0,
+            -20.0,
+            0.0
+          ]
+        }
+      ],
+      "pressures": [],
+      "material": {
+        "label": "AL-LIKE-CHAIN-K121",
+        "youngs_modulus_Pa": 70000000000.0,
+        "poisson_ratio": 0.33,
+        "density_kg_m3": 2700.0,
+        "thermal_conductivity_W_mK": 121.0,
+        "specific_heat_J_kgK": 900.0
+      },
+      "suppress_inactive_bodies": true,
+      "result_prefix": "thermal_static_chain"
+    }
+  },
+  "setup_script_chars": 35784,
+  "readback_script_chars": 18653,
+  "analytic_reference": {
+    "length_m": 0.1,
+    "area_m2": 0.000144,
+    "inertia_m4": 1.728e-09,
+    "tip_temperature_analytic_C": 53.69605142380242,
+    "bending_tip_force_only_m": 5.511463844797179e-05,
+    "transverse_shear_tip_force_m": 6.333333333333333e-07,
+    "distributed_gravity_N_per_m": -3.81282552,
+    "distributed_gravity_tip_analytic_m": 3.9401718750000005e-07,
+    "root_bending_stress_analytic_Pa": 7010639.331944445,
+    "expected_reaction_Y_N": 20.381282552000002
+  }
+}

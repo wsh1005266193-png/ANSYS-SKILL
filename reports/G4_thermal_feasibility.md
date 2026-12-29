@@ -24,7 +24,7 @@
 - 未改动任何共享文件；未改动 `src/cae_auto/ansys/__init__.py`（集成时由 lead 导出新类）。
 
 夹具几何由 `reports/G4_thermal_generate_fixture.py` 生成到
-`G:\ansys_work\cae_auto\probes\thermal_inputs_r01\beam_100x12x12.step`：
+`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/thermal_inputs_r01/beam_100x12x12.step`：
 X 向长 100 mm、Y/Z 各 12 mm；截面积 `A = 1.44e-4 m²`、`L = 0.1 m`、体积 `1.44e-5 m³`。
 
 ## 2. 真实 API 事实（v252 实测，非仅 stubs）
@@ -95,14 +95,14 @@ X 向长 100 mm、Y/Z 各 12 mm；截面积 `A = 1.44e-4 m²`、`L = 0.1 m`、�
 
 所有运行命令均使用：
 `$env:PYTHONUTF8='1'; $env:PYTHONPATH='G:\杂活儿\CAE-AUTO\src'; & 'G:\GITHUB\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe' <脚本> <参数>`
-（真实 ANSYS 启动全部经 `run_workbench_mechanical_batch` 与 `G:\ansys_work\.cae_auto_solver.lock` 租约）。
+（真实 ANSYS 启动全部经 `run_workbench_mechanical_batch` 与 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/.cae_auto_solver.lock` 租约）。
 
 ### 3.1 生成夹具与离线单测
 
 ```powershell
 # 生成夹具
-...\python.exe G:\杂活儿\CAE-AUTO\reports\G4_thermal_generate_fixture.py G:\ansys_work\cae_auto\probes\thermal_inputs_r01
-# 输出：G:\ansys_work\cae_auto\probes\thermal_inputs_r01\beam_100x12x12.step 15429
+...\python.exe G:\杂活儿\CAE-AUTO\reports\G4_thermal_generate_fixture.py G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/thermal_inputs_r01
+# 输出：G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/thermal_inputs_r01/beam_100x12x12.step 15429
 
 # 单元测试
 ...\python.exe -m pytest G:\杂活儿\CAE-AUTO\tests\unit\test_mechanical_thermal.py -q
@@ -111,7 +111,7 @@ X 向长 100 mm、Y/Z 各 12 mm；截面积 `A = 1.44e-4 m²`、`L = 0.1 m`、�
 
 ### 3.2 三个真实闭环（每例网格：1800 单元、9233 节点，全局尺寸 2 mm）
 
-| 运行目录（`G:\ansys_work\cae_auto\probes\`） | 工况 | 实测 T_min (°C) | 实测 T_max (°C) | 实测端面 probe avg (°C) | 一维解析热端 (°C) | 相对误差(max) | 绝对误差(K) |
+| 运行目录（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/`） | 工况 | 实测 T_min (°C) | 实测 T_max (°C) | 实测端面 probe avg (°C) | 一维解析热端 (°C) | 相对误差(max) | 绝对误差(K) |
 |---|---|---|---|---|---|---|---|
 | `thermal_smoke_face01` | 端面 24 定温 25 °C；端面 25 热流 10 W；侧面 26–29 PerfectlyInsulated | 25.000000000 | 139.784210205 | 139.784210205 | 139.784205693（ΔT=114.784205693 K） | 3.228e-08 | 4.51e-06 |
 | `thermal_smoke_body01` | 端面 24 定温 25 °C；体 0 内部发热 10 W → 694444.444444 W/m³；其余面 25–29 PerfectlyInsulated | 25.000000000 | 82.392105103 | 82.392105103 | 82.392102847（ΔT=57.392102847 K） | 2.738e-08 | 2.26e-06 |
@@ -147,7 +147,7 @@ X 向长 100 mm、Y/Z 各 12 mm；截面积 `A = 1.44e-4 m²`、`L = 0.1 m`、�
 - `reports\G4_thermal_body_result.json`、`reports\G4_thermal_body_transport.json`
 - `reports\G4_thermal_convection_result.json`、`reports\G4_thermal_convection_transport.json`
 - `reports\G4_thermal_probe_transport.json`（对应 `thermal_probe03`）
-- 原始证据在各自 `G:\ansys_work\cae_auto\probes\thermal_smoke_*\` 与 `thermal_probe0*\` 运行目录
+- 原始证据在各自 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/thermal_smoke_*/` 与 `thermal_probe0*\` 运行目录
   （`journal.wbjn`、`journal_log.txt`、`mech_setup.py`、`mech_readback.py`、`results.json`、
   `results_after_update.json`、原生 `proj\proj.wbpj`）。
 
@@ -173,7 +173,7 @@ config = MechanicalThermalSetup(
     probe_face_ids=(25,), element_size_mm=2.0, result_prefix="thermal_body",
 )
 result = run_workbench_mechanical_batch(
-    r"G:\ansys_work\cae_auto\probes\<fresh_ascii_tag>",
+    r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/<fresh_ascii_tag>",
     template="Steady-State Thermal",
     geometry_file=r"...\beam_100x12x12.step",
     mech_setup_script=render_mechanical_thermal_setup(config),

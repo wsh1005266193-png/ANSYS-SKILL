@@ -2,7 +2,7 @@
 """Real-machine release gate (E5). Requires local ANSYS/RunWB2; never fakes a pass.
 
 Usage:
-  python scripts/release_check.py --workspace G:\\AI\\04_tests\\release_<date>
+  python scripts/release_check.py --workspace G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence//release_<date>
   python scripts/release_check.py --list
 """
 
@@ -432,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.workspace:
         workspace = Path(args.workspace)
     elif os.name == "nt":
-        workspace = Path(r"G:\AI\04_tests") / f"release_{datetime.now(timezone.utc):%Y%m%d}"
+        workspace = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence") / f"release_{datetime.now(timezone.utc):%Y%m%d}"
     else:
         workspace = Path.cwd() / f"release_{datetime.now(timezone.utc):%Y%m%d}"
     payload = run_release_flows(

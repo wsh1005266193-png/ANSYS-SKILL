@@ -2,7 +2,7 @@
 
 - 日期：2026-12-17（Asia/Shanghai）
 - 工作区：`G:\杂活儿\CAE-AUTO`
-- 运行目录根：`G:\ansys_work\cae_auto\benchmarks\rectangular_cantilever\`（`inv01`、`m2p0_r01`、`m1p5_r01`、`m1p0_r01`、`probe_m1p0_r01`）
+- 运行目录根：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/rectangular_cantilever/`（`inv01`、`m2p0_r01`、`m1p5_r01`、`m1p0_r01`、`probe_m1p0_r01`）
 - 路线：Gmsh OCC STEP → `case.yaml` + 真实 Mechanical `inventory.json` → `build_static_setup_from_case` / `render_mechanical_static_setup` → `run_workbench_mechanical_batch`（共享 `SolverLease`）真实 Workbench/Mechanical 求解 → 重开工程回读
 - 结论：**通过（受控解析基准；实际采用求解器缩减积分，仅在该设置下验证）**。三档网格（2.0 / 1.5 / 1.0 mm）全部真实求解成功，最大总变形与 Euler–Bernoulli 偏差 `+0.647% / +0.672% / +0.694%`，与 Timoshenko（κ=5/6）偏差 `-0.471% / -0.446% / -0.424%`；1.0 mm 附加 Z 向位移探针给出端面 Z 向位移极值中点（`(max+min)/2`，**不是面积加权平均**）`9.21156 µm`（相对 EB `+0.281%`，相对 Timoshenko `-0.833%`）；支反力与 10 N 外载平衡至 `1.3e-8` 相对误差以内，回读状态 `Done` 且数值与保存前一致到 `<1e-9`。求解器实际采用 `SOLID186` 缩减积分（`KEYOPT(2)=0`，由求解器强制重置），不是全积分；详细更正见下。
 - 未修改任何 `src/`、既有 case 或共享文件；未发现共享代码缺陷。所有真实 ANSYS 启动均经 `run_workbench_mechanical_batch`，未绕过或修改许可。
@@ -85,7 +85,7 @@ Timoshenko 端部角点总位移估算:
 
 ## 3. 真实 ANSYS 求解
 
-每次均调用 `run_workbench_mechanical_batch`，运行目录为全新 ASCII 目录：输入 STEP 复制到 `<run>\input\`，生成 `journal.wbjn`（IronPython 2.7）、`mech_setup.py`（`render_mechanical_static_setup` 直接输出）、`mech_readback.py`，持有 `G:\ansys_work\.cae_auto_solver.lock` 期间启动 `RunWB2.exe -B -R journal.wbjn`。三次标准求解**未修改生成脚本**；探针运行（第 5 节）是单独一次运行，仅在内存中向生成脚本插入一个 Z 向位移结果对象后照常写出 `mech_setup.py`，原脚本文件不被改动。
+每次均调用 `run_workbench_mechanical_batch`，运行目录为全新 ASCII 目录：输入 STEP 复制到 `<run>\input\`，生成 `journal.wbjn`（IronPython 2.7）、`mech_setup.py`（`render_mechanical_static_setup` 直接输出）、`mech_readback.py`，持有 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/.cae_auto_solver.lock` 期间启动 `RunWB2.exe -B -R journal.wbjn`。三次标准求解**未修改生成脚本**；探针运行（第 5 节）是单独一次运行，仅在内存中向生成脚本插入一个 Z 向位移结果对象后照常写出 `mech_setup.py`，原脚本文件不被改动。
 
 求解器侧事实（从每个运行目录的 `proj\proj_files\dp0\SYS\MECH\solve.out`、`ds.dat` 解析，写入各结果 JSON 的 `solver` 字段）：
 

@@ -44,7 +44,7 @@ def main() -> int:
         encoding="utf-8",
     )
     setup_script = render_mechanical_static_setup(resolved.setup)
-    run_dir = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases\cantilever_static") / tag
+    run_dir = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/cantilever_static") / tag
     result = run_workbench_mechanical_batch(
         run_dir,
         template="Static Structural",
@@ -73,7 +73,7 @@ def main() -> int:
     res = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
     after = json.loads((run_dir / "results_after_update.json").read_text(encoding="utf-8"))
     reference = json.loads(
-        Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\benchmarks\cantilever_static\r05\results.json").read_text(
+        Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/cantilever_static/r05/results.json").read_text(
             encoding="utf-8"
         )
     )

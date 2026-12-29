@@ -2,14 +2,14 @@
 
 Fresh run (shared Workbench batch + SolverLease, no direct RunWB2):
 
-    .venv\\Scripts\\python.exe tests\\integration\\run_fatigue_probe.py --run-id case01
+    ANSYS_cae_wish\\Scripts\\python.exe tests\\integration\\run_fatigue_probe.py --run-id case01
 
 Offline re-verification of an existing run directory (no ANSYS launch):
 
-    .venv\\Scripts\\python.exe tests\\integration\\run_fatigue_probe.py --verify-only <run_dir>
+    ANSYS_cae_wish\\Scripts\\python.exe tests\\integration\\run_fatigue_probe.py --verify-only <run_dir>
 
-The controlled case lives under ``G:\\测试文件\\phase3_fatigue_probe`` and run
-artifacts under ``G:\\ansys_work\\cae_auto\\phase3_fatigue_probe``.
+The controlled case lives under ``G:/AI/01_git/MAVIS/ANSYS-SKILL/tests/fixtures/probes/phase3_fatigue_probe`` and run
+artifacts under ``G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto//phase3_fatigue_probe``.
 """
 
 from __future__ import annotations
@@ -39,8 +39,8 @@ from cae_auto.planning.fatigue_resolver import (  # noqa: E402
     build_fatigue_static_setup_from_case,
 )
 
-CASE_DIR = Path(r"G:\AI\04_tests\phase3_fatigue_probe")
-RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\phase3_fatigue_probe")
+CASE_DIR = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/tests/fixtures/probes/phase3_fatigue_probe")
+RUN_ROOT = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/phase3_fatigue_probe")
 DEFAULT_CASE = CASE_DIR / "case.yaml"
 DEFAULT_INVENTORY = CASE_DIR / "observed_inventory.json"
 DEFAULT_OUTPUT = CASE_DIR / "phase3_fatigue_probe_verification.json"

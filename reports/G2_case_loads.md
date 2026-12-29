@@ -19,7 +19,7 @@
 | `reports/G2_case_loads_run.log` | 真实运行完整 stdout/stderr。 |
 | `reports/G2_case_loads_unit_lane_g.log`、`G2_case_loads_unit_baseline_plus_lane_g.log`、`G2_case_loads_unit_full.log`、`G2_case_loads_unit.log` | 离线测试日志（见第 3 节）。 |
 
-原始运行证据目录（全新、未复用）：`G:\ansys_work\cae_auto\cases\lane_g_case_loads_g01`，保留 `journal.wbjn`、`mech_setup.py`、`mech_readback.py`、`journal_log.txt`、`results.json`、`results_after_update.json`、`mech_status.txt`、`DONE` 与原生工程 `proj\proj.wbpj`。
+原始运行证据目录（全新、未复用）：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/lane_g_case_loads_g01`，保留 `journal.wbjn`、`mech_setup.py`、`mech_readback.py`、`journal_log.txt`、`results.json`、`results_after_update.json`、`mech_status.txt`、`DONE` 与原生工程 `proj\proj.wbpj`。
 
 ## 2. 解析器合同
 
@@ -87,7 +87,7 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH='G:\杂活儿\CAE-AUTO\src'
 & 'G:\GITHUB\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe' -X utf8 tests\integration\run_case_loads_benchmark.py g01 2>&1 | Tee-Object -FilePath reports\G2_case_loads_run.log
 ```
 
-- 运行目录：`G:\ansys_work\cae_auto\cases\lane_g_case_loads_g01`（全新）。
+- 运行目录：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/lane_g_case_loads_g01`（全新）。
 - `rc=0 timed_out=False done=True failed=False duration_s=162.984`；journal：setup 60.6 s、总 `DONE in 71.3s`；`mech_status.txt=OK`；`results.json` 与 `results_after_update.json` 均生成；原生 `proj\proj.wbpj` 已保存。退出后未遗留本 lane 进程。
 
 ### 4.3 预期值（启动求解前由合同 + inventory 计算）

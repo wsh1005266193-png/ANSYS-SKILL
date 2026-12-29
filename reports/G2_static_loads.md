@@ -15,7 +15,7 @@
 | `reports/G2_static_loads_run.py` | 真实求解验证驱动，场景 `gravity_steel` / `gravity_al` / `multi_force` / `pressure` / `combined`；写 `reports/G2_static_loads_<tag>_transport.json` 与 `reports/G2_static_loads_<tag>_summary.json`。 |
 | `reports/G2_static_loads_g01..g05_{transport,summary}.json` | 5 次真实求解的传输记录、配置、原始结果与检查结果。 |
 
-真实运行目录（均新建、互不复用）：`G:\ansys_work\cae_auto\probes\static_loads_p01`（探针）、`static_loads_g01`、`static_loads_g02`、`static_loads_g03`、`static_loads_g04`、`static_loads_g05`。每个目录保留 `journal.wbjn`、`mech_setup.py`、`mech_readback.py`、`journal_log.txt`、`results.json`、`results_after_update.json`、`mech_status.txt`、`DONE` 与原生工程 `proj\proj.wbpj`。
+真实运行目录（均新建、互不复用）：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/static_loads_p01`（探针）、`static_loads_g01`、`static_loads_g02`、`static_loads_g03`、`static_loads_g04`、`static_loads_g05`。每个目录保留 `journal.wbjn`、`mech_setup.py`、`mech_readback.py`、`journal_log.txt`、`results.json`、`results_after_update.json`、`mech_status.txt`、`DONE` 与原生工程 `proj\proj.wbpj`。
 
 ## 2. 真实 ACT 探针（p01，setup-only）
 
@@ -26,7 +26,7 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH='G:\杂活儿\CAE-AUTO\src'
 & 'G:\GITHUB\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe' -X utf8 reports\G2_static_loads_probe.py p01
 ```
 
-结果：`rc=0 timed_out=False done=True failed=False duration_s=67.797`，`Mechanical setup status=OK`，`journal DONE`。活动单位：`Length=m, Force=N, Stress=Pa, Mass=kg, Acceleration=m sec^-1 sec^-1`。原始 JSON：`G:\ansys_work\cae_auto\probes\static_loads_p01\static_loads_probe.json`。
+结果：`rc=0 timed_out=False done=True failed=False duration_s=67.797`，`Mechanical setup status=OK`，`journal DONE`。活动单位：`Length=m, Force=N, Stress=Pa, Mass=kg, Acceleration=m sec^-1 sec^-1`。原始 JSON：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/static_loads_p01/static_loads_probe.json`。
 
 探针确认的 v252 事实：
 

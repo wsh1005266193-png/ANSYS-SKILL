@@ -1,7 +1,7 @@
 # G2 螺钉/螺栓连接建模可行性（LANE K）：Mechanical v252 API 与梁等效原型
 
 - 日期：2026-12-17（Asia/Shanghai）
-- 环境：本机第三方整合 ANSYS 2025 R2 v252；全部真实 Workbench/Mechanical 启动均经 `cae_auto.ansys.run_workbench_mechanical_batch`（共享 `SolverLease` `G:\ansys_work\.cae_auto_solver.lock`），从未直接启动 `RunWB2.exe`。
+- 环境：本机第三方整合 ANSYS 2025 R2 v252；全部真实 Workbench/Mechanical 启动均经 `cae_auto.ansys.run_workbench_mechanical_batch`（共享 `SolverLease` `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/.cae_auto_solver.lock`），从未直接启动 `RunWB2.exe`。
 - 结论：**可行，且已完成真实求解验证**。v252 的公开 ACT API 用 `Model.Connections.AddBeam()`（不是 `AddBeamConnection`）创建 `Beam` 连接；把参考/移动端分别指到两个面对面的几何面（默认 Rigid 刚性连接），或用 RemotePoint（可设 Deformable/Rigid）挂在面上再连到 Beam，均可脚本化、可求解、可在 Workbench `Update` 后持久化并回读。两根带 20 mm 间隙的 10×10×40 mm 钢杆，经半径 3 mm 的圆截面钢梁传递 1000 N 轴力：直接刚性连接最大总变形 `7.491407e-6 m`（与串联解析估计 `7.536777e-6 m` 差 `-0.602%`），支反力 X=`-999.99999983 N`；RemotePoint Deformable 方案最大总变形 `7.523987e-6 m`（差 `-0.170%`），支反力 X=`-1000.00000428 N`；两方案 `Update` 后 `Solution Status=Done` 且 Beam 连接仍在树中。原生 `Analysis.AddBoltPretension()` 绑定到 Beam 的路径（`InternalObject.GeometryDefineBy=19`、`BeamConnectionSelection=beam.ObjectId`）也完成了真实求解与持久化：两端固定、梁预紧 1000 N 时两端支反力分别为 `-1000.00000329 N` 与 `+1000.00000020 N`，`Update` 后 `Bolt Pretension` 子对象仍在且 `Preload=[1000 [N]]`。
 - 边界：这是**线性梁等效/紧固件等效**，不是螺纹接触、螺栓杆实体、被连接件接触面压紧、摩擦/滑移或非线性预紧分析；螺钉位置→孔/面的解析尚未实现；原型从显式面 ID 出发。`SpotWeld`、`Joint`、`Spring` 只做了 API 映射，未做完整求解验证（其中 Spring 的 RemotePoint 赋值失败）。
 
@@ -23,18 +23,18 @@
 
 真实运行目录（全部新建、互不复用；保留 `journal.wbjn`、`mech_setup.py`、`mech_readback.py`、`journal_log.txt`、`results*.json`、`DONE` 与原生 `proj\proj.wbpj`）：
 
-- `G:\ansys_work\cae_auto\probes\bolts_inputs_r01`（夹具 STEP）
-- `G:\ansys_work\cae_auto\probes\bolts_research_api`（反射/反汇编辅助输出：`reflect.txt`、`reflect_enums.txt`、`xml_docs_selected.txt`、辅助 `.ps1`/`.log`）
-- `G:\ansys_work\cae_auto\probes\bolts_probe01_r02`（探针成功）
-- `G:\ansys_work\cae_auto\probes\bolts_probe02_r01`（独立 direct 求解）
-- `G:\ansys_work\cae_auto\probes\bolts_verify_r01`（原型 direct 求解）
-- `G:\ansys_work\cae_auto\probes\bolts_verify_r02`（原型 remote_deformable 求解）
-- `G:\ansys_work\cae_auto\probes\bolts_probe04_r01`（原生 Beam 预紧求解）
+- `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/bolts_inputs_r01`（夹具 STEP）
+- `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/bolts_research_api`（反射/反汇编辅助输出：`reflect.txt`、`reflect_enums.txt`、`xml_docs_selected.txt`、辅助 `.ps1`/`.log`）
+- `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/bolts_probe01_r02`（探针成功）
+- `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/bolts_probe02_r01`（独立 direct 求解）
+- `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/bolts_verify_r01`（原型 direct 求解）
+- `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/bolts_verify_r02`（原型 remote_deformable 求解）
+- `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/bolts_probe04_r01`（原生 Beam 预紧求解）
 - `bolts_probe01_r01` 为中止的预启动目录（探针模板早期把 .NET 对象写进 JSON 的 bug，在等锁阶段即中止，未启动 Workbench）；仅作失败记录保留，未计入任何结果。
 
 ## 2. 安装版 v252 API 静态事实（XML 文档 + 程序集反射）
 
-来源：`G:\Program Files\ANSYS Inc\v252\aisol\Bin\winx64\Ansys.ACT.WB1.xml`（14,217 成员，其中 644 个 Connections 相关成员、13 个连接类型）及对 `Ansys.ACT.WB1.dll` / `Ansys.Mechanical.DataModel.dll` 的 `ReflectionOnlyLoadFrom` 反射；原始输出见 `G:\ansys_work\cae_auto\probes\bolts_research_api\`。
+来源：`G:\Program Files\ANSYS Inc\v252\aisol\Bin\winx64\Ansys.ACT.WB1.xml`（14,217 成员，其中 644 个 Connections 相关成员、13 个连接类型）及对 `Ansys.ACT.WB1.dll` / `Ansys.Mechanical.DataModel.dll` 的 `ReflectionOnlyLoadFrom` 反射；原始输出见 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/bolts_research_api/`。
 
 ### 2.1 Connections 公开方法（节选，反射结果）
 
@@ -63,7 +63,7 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH='G:\杂活儿\CAE-AUTO\src'
 & 'G:\GITHUB\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe' -X utf8 reports\G2_bolts_api_probe01.py r02
 ```
 
-结果：`rc=0 timed_out=False done=True failed=False duration_s=64.672`，Mechanical setup `OK`（48.3 s），journal `DONE`。原始状态：`G:\ansys_work\cae_auto\probes\bolts_probe01_r02\bolts_probe_state.json`。
+结果：`rc=0 timed_out=False done=True failed=False duration_s=64.672`，Mechanical setup `OK`（48.3 s），journal `DONE`。原始状态：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/bolts_probe01_r02/bolts_probe_state.json`。
 
 夹具盘点：2 个实体，各 6 面；单元制 `Length=m, Force=N, Stress=Pa`；两杆材料均为 `Structural Steel`，质量 `0.0314 kg`。识别出的面对：杆 A x=40 面 ID `27`（面积 100、质心 `[40,5,5]`），杆 B x=60 面 ID `53`（面积 100、质心 `[60,5,5]`）；杆 A x=0 面 ID `26`，杆 B x=100 面 ID `54`。初始 `Connections.Children=[]`（有间隙，没有自动接触）。
 

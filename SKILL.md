@@ -1,6 +1,7 @@
 ---
 name: ansys-automation
 description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含统一 run_case CLI（静力多载荷/多材料、稳态热含 k/cp、随机振动 PSD、SRS 响应谱、单向热-结构耦合、简化梁螺栓连接（静态，自动找孔/默认304不锈钢可改）；v0.7.0 新增 harmonic_response 谐响应、transient_structural 瞬态结构、static_fatigue 疲劳、static_topology_optimization 拓扑优化、thermal_static_chain 稳态热→静力链）、v0.7.0 声明式多任务块链 workflow（9 条已验证链：static→modal、static→modal→random_vibration、modal→random_vibration、modal→SRS、modal→harmonic、modal→transient、steady_thermal→static、static→fatigue、static→topology）、独立网格划分命令 mesh-structural 与 mesh-thermal（仅 Mechanical 固体导热；--all-levels 单会话三档；不做 Fluent 流体网格）、真实 Workbench/Mechanical 适配、RunManifest 证据、输入契约与离线 plan 预检，以及阶段 B 的环境/许可探测和冒烟基线。用于请求涉及 ANSYS/Mechanical/Workbench 自动化、网格划分、仿真基准、输入校验或输入模板的任务；热-结构下游动力学链（热应力链保留 planned）、疲劳的 harmonic/transient/RV 上游、拓扑非 static 准则与 Design Validation 下游链、螺栓预紧/多材料动态链螺栓与 Fluent 流体网格未接入（单材料静力简化梁螺栓见 docs/BOLT_CONNECTIONS.md）；v0.13.0 预应力随机振动链多材料+多体+梁螺栓（`static_structural → modal → random_vibration` 链支持 ≥2 材料逐 body 赋材、多活动体、简化梁螺栓与材质库 grade-only；RV 等效应力改用 v252 `AddEquivalentStressPSD()` API）；v0.12.0 多材料静态+螺栓（static_multimaterial 支持 gravity / 任意多个 force / 多个 pressure / 简化梁螺栓（按 body:<role> 参考/移动零件），多材料逐 body 赋材 MatML 导入 + 螺栓材料导入/接触抑制/梁连接；新增 bolt-candidates CLI 从盘点同轴圆柱孔对生成候选螺栓建议）；v0.11.0 材质牌号库（config/material_library.yaml：materials[].properties 省略时按 grade/别名从库解析物性，显式 properties 优先且保持未应用字段拒绝语义；内置 46 个常用金属牌号（5052-H34、6061-T651 与知识库扩充的 44 个牌号，含别名），覆盖 static_loads/多材料/随机振动/谐响应/瞬态/SRS/稳态热/热-结构链/workflow grade-only 解析）；v0.10.0 门 1 装配模式（assembly.yaml + gate1_decisions.yaml：对每个单实体子零件分别提问四选一 A 不优化 / B 优化·保守 / C 优化·精细 / D 自定义，逐件独立优化后 compound 装配、不布尔融合，盘点后用体积+面数+顶点数指纹把 body 绑定回 role，骨架 case 预填 body:<role> selection_rules；单模型 start-case 兼容保留）；两个决策门（门 1 模型级、门 2 case 级 mesh.decision=ask|default|explicit|convergence，ask 时 plan 退出码 3 且 run-case 拒绝，explicit 网格设置与 quality_gates 由 run-case 执行，收敛研究经 mesh-convergence，study-status 查过期、run-case --study 登记运行；v0.9.0 的 geometry_optimization 块与 prepare-case 已移除；见 docs/GEOMETRY_OPTIMIZATION.md 与 docs/MESHING.md）。几何前处理见子技能 sim-geom-opt（subskills/sim-geom-opt/SKILL.md）；Fluent 可视化见子技能 ansys-fluent-visualization。
+disable-model-invocation: true
 ---
 
 # ANSYS Automation（2026-12-22 更新）
@@ -26,7 +27,7 @@ description: Windows 本机 ANSYS 2025 R2（v252）自动仿真技能。包含�
 | `random_vibration` | 单材料、单活动体、单 fixed、正 X/Y/Z 基础 PSD；默认模板 1% 阻尼、6 阶；`damping_ratio` 非空会拒绝 |
 | `response_spectrum_srs` | `shock.kind=srs`，正 X/Y/Z、单活动体；默认材料或显式单材料 E/ν/ρ override（k/cp、强度字段不接受）；CQC/SRSS、默认 2% 阻尼；不接时程/冲击 PSD/预应力 |
 | `thermal_structural_one_way` | `coupling: thermal_structural_one_way`；单面总热流 → 结构热膨胀；单活动体、固定端同时定温、其余绝热；无机械载荷/重力/对流，默认材料；`allow_model_default_material=True` 必需或显式参数传递 |
-| `static_prestressed_modal_random_vibration`（v0.6.0 引入，v0.6.1 验证，v0.13.0 扩多材料/多体/螺栓，`workflow` 链） | `workflow: static_structural → modal → random_vibration`：Static Structural（重力/多 force/pressure + 固定）→ 预应力 Modal（`PreStressEnvironmentModalIC`）→ 基础 PSD 随机振动（`ModalEnvironmentPSDIC`）；**v0.13.0 支持 ≥2 材料（MatML 逐 body 赋材，grade-only 查材质库）、多活动体、简化梁 `bolts`（与静态模板同款接触抑制/AddBeam）**；单材料旧路径保持；固定约束只加在 Static 并作为 PSD BoundaryCondition；模板默认 1% 阻尼、6 阶、PSD 4×→1× 线性度标定；网格显式生效并回读确认。真机基准：`prestressed_rv_case/chain05`（v0.6.1 单材料）+ `G:\AI\04_tests\dz098_prestressed_rv_20261222\runs\dz098_prestressed_rv\r02`（v0.13.0 双材料+20 螺栓，三分析 Solved、readback OK） |
+| `static_prestressed_modal_random_vibration`（v0.6.0 引入，v0.6.1 验证，v0.13.0 扩多材料/多体/螺栓，`workflow` 链） | `workflow: static_structural → modal → random_vibration`：Static Structural（重力/多 force/pressure + 固定）→ 预应力 Modal（`PreStressEnvironmentModalIC`）→ 基础 PSD 随机振动（`ModalEnvironmentPSDIC`）；**v0.13.0 支持 ≥2 材料（MatML 逐 body 赋材，grade-only 查材质库）、多活动体、简化梁 `bolts`（与静态模板同款接触抑制/AddBeam）**；单材料旧路径保持；固定约束只加在 Static 并作为 PSD BoundaryCondition；模板默认 1% 阻尼、6 阶、PSD 4×→1× 线性度标定；网格显式生效并回读确认。真机基准：`prestressed_rv_case/chain05`（v0.6.1 单材料）+ `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/dz098_prestressed_rv_20261222/runs/dz098_prestressed_rv/r02`（v0.13.0 双材料+20 螺栓，三分析 Solved、readback OK） |
 | `plan`（离线） | 不启动求解，列出分析族、所需选择器、缺失规则、缺模型/盘点与阻塞；输出 `mesh_gate`（`declared/decision/pending/options/note/settings`），`mesh.decision=ask` 待决时 `mesh_gate.pending=true` 并以退出码 3 结束 |
 | `optimize-geometry`（可选，v0.4.0 引入；v0.9.1 起由门 1 的 `start-case` 调用） | 经本仓库子技能 `subskills/sim-geom-opt` 对 STEP 做结构/稳态热/瞬态热/Icepak 几何前处理；删小圆角/倒角/碎面/小孔/凸台，不划网格、不求解；在子技能独立 venv 子进程运行，不改现有求解路径。v0.9.1 起由 `start-case --decision optimize` 在用户选择"优化"后调用（直接调优化器，无自动保护区）；`optimize-geometry` 单独命令保留，仍可手动使用 |
 | `start-case`（v0.10.0，门 1） | 单模型模式：`start-case <model.step> --decision skip\|optimize --study-id <id> [--mode ...] [--config YAML]`（v0.9.1 行为不变）。**装配模式（v0.10.0）**：`start-case --assembly assembly.yaml --decisions gate1_decisions.yaml --study-id <id>`——逐件提问四选一（skip/conservative/fine/custom）、逐件独立优化 `parts/<id>/optimized.step`、按清单顺序 compound 装配为 `final.step`（不融合）、盘点后用体积+面数+顶点数指纹映射 `body_roles`，骨架 `case.yaml` 预填 `body:<role>` selection_rules。两种模式都建 `<study-root>/<study-id>/`（`01_geometry`、`02_inventory/observed_inventory.json`、`03_case/case.yaml`、`study.json`）。详见下文"步骤 0"与 `docs/GEOMETRY_OPTIMIZATION.md` |
@@ -79,10 +80,10 @@ v0.9.1 把几何前处理决策门前移到**模型级**（门 1），由 `start
   C. 优化·精细   —— 我来指定规则 / 阈值 / 保护区（给你一份 SIM-GEOM-OPT YAML）
 ```
 
-**执行用户的选择**（默认 study 根 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\studies`）：
+**执行用户的选择**（默认 study 根 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/studies`）：
 
 ```powershell
-$env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"; $py = "$PWD\.venv\Scripts\python.exe"
+$env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"; $py = "$PWD\ANSYS_cae_wish\Scripts\python.exe"
 
 # A 不优化
 & $py -X utf8 -m cae_auto.cli start-case <model.step> --decision skip --study-id <study-id>
@@ -252,17 +253,18 @@ mesh:
 
 ## 统一入口（优先使用）
 
-以下命令在 ANSYS-SKILL 仓库根目录执行。干净克隆若没有根 `.venv`，先创建并安装依赖（本机已有可跳过）：
+以下命令在 ANSYS-SKILL 仓库根目录执行。干净克隆若没有根 `ANSYS_cae_wish`，或用户要求“重建环境 / 重建 ANSYS_cae_wish / 重装依赖”时，**必须**运行安全重建脚本（禁止直接在仓库根执行 `py -3.12 -m venv ANSYS_cae_wish`：本机仓库根继承 Low Mandatory Level ACL，会破坏 .NET/`clr` 加载）：
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+py -3.12 -X utf8 scripts\rebuild_env.py
 ```
+
+脚本在仓库外同卷父目录创建临时 venv、用 `--no-cache-dir` 安装 `requirements.txt`、校验锁定版本/关键导入（含 `clr`）/`pip check` 后原子替换现有 `ANSYS_cae_wish`，失败会保留旧环境。已有环境更新依赖可直接执行 `.\ANSYS_cae_wish\Scripts\python.exe -m pip install --no-cache-dir -r requirements.txt`。
 
 ```powershell
 $env:PYTHONUTF8='1'
 $env:PYTHONPATH="$PWD\src"
-$py = "$PWD\.venv\Scripts\python.exe"
+$py = "$PWD\ANSYS_cae_wish\Scripts\python.exe"
 
 # 标准流程（v0.10.0）：步骤 0 门 1 start-case -> 步骤 1 在最终几何盘点清单上手动选面补全 case.yaml
 #   并决定门 2 mesh.decision -> plan -> run-case [--study] -> study-status
@@ -285,7 +287,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 & $py -X utf8 -m cae_auto.cli plan <study>\03_case\case.yaml
 
 # 4. 执行一个当前支持的分析族；每次使用全新 ASCII run-id；--study 把运行落到 <study>\runs\<case_id>\<run_id>
-#    并在 study.json 的 runs 登记（去掉 --study 则用 --run-root，默认 G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases）
+#    并在 study.json 的 runs 登记（去掉 --study 则用 --run-root，默认 G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases）
 & $py -X utf8 -m cae_auto.cli run-case <study>\03_case\case.yaml --run-id r01 --study <study> `
   --timeout-s 1800 --setup-timeout-s 600
 # steady_thermal / 耦合若只用模型默认材料，显式加：
@@ -299,7 +301,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 
 # 可选：单独几何盘点（老流程或自定义模型；start-case 已对最终模型自动盘点一次）
 & $py -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01 `
-  --run-root G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases [--output observed_inventory.json]
+  --run-root G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases [--output observed_inventory.json]
 ```
 
 ### UI 与对话协同约定（独立仿真 UI · 4 步闭环）
@@ -323,7 +325,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 - `pipeline_resolution.json`：选择/材料/物理假设审计、transport、回读；
 - 原始 `journal.wbjn`、`journal_log.txt`、`mech_setup.py`、`mech_readback.py`、`results.json`、`results_after_update.json`、`DONE/FAILED` 与完整 Workbench 项目。
 
-所有真实求解必须经 `cae_auto.ansys.run_workbench_mechanical_batch` / 同 Semaphore 租约包装器（`G:\AI\01_projects\simulation-automation\ansys_work\.cae_auto_solver.lock`），不得绕过许可或并发抢许可。失败禁止伪造结果。
+所有真实求解必须经 `cae_auto.ansys.run_workbench_mechanical_batch` / 同 Semaphore 租约包装器（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/.cae_auto_solver.lock`），不得绕过许可或并发抢许可。失败禁止伪造结果。
 
 ### 成功判定与输入绑定（v0.6.1）
 
@@ -368,7 +370,7 @@ workflow:
 
 - 以上是 v0.6.0 基线链 `static_structural → modal → random_vibration` 的语义（v0.6.1 真机基准 `chain05`）：顶层 `loads`/`gravity` 是 Static 段载荷；`random_vibration` 是 RV 段输入；`supports` 的 fixed 约束只施加在 Static，经预应力链传给 Modal，PSD 的 `BoundaryCondition` 引用 Static 的 FixedSupport（v252 实测；Modal/RV 上另加 FixedSupport 会停留在 UnderDefined）。
 - 基线链范围：单链且每步只依赖紧邻前一步；单材料（显式 E/ν/ρ）、单活动体、单 fixed；仅 force/pressure/gravity；不接 bolts/thermal/shock/requested_metrics。**v0.13.0 起**这条链扩展为支持多材料（MatML 逐 body）、多活动体、简化梁 `bolts` 与材质库 grade-only（单材料旧路径保持）；其它链仍单材料且不含螺栓。该范围只描述这条基线链；v0.7.0 已扩展的 9 条链见下一节与 `docs/WORKFLOW_CHAINS.md`，未编排的链/顶层字段仍会被 `plan`/`run-case` 显式拒绝。
-- 真机夹具：`cases/_benchmarks/prestressed_rv_case/case.yaml`（用户测试副本与证据在 `G:\AI\04_tests\`）；v0.6.1 正式证据在 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases\prestressed_rv_case\chain05`；报告 `reports/G6_prestressed_modal_random.md`。
+- 真机夹具：`cases/_benchmarks/prestressed_rv_case/case.yaml`（用户测试副本与证据在 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/`）；v0.6.1 正式证据在 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/prestressed_rv_case/chain05`；报告 `reports/G6_prestressed_modal_random.md`。
 - 设计、物理语义、假设与扩展点：`docs/WORKFLOW_CHAINS.md`；模板 `templates/prestressed_modal_rv_case.yaml` 与 `templates/` 下其余 v0.7.0 链模板。
 
 ## v0.7.0 新增单组与组合链（均已真机验证）
@@ -389,7 +391,7 @@ workflow:
 - `static_structural → fatigue` → `static_fatigue`
 - `static_structural → topology_optimization` → `static_topology_optimization`
 
-仍不支持/未接入（`plan` 显式拒绝）：`static→modal→SRS`、预应力 harmonic/transient、热-结构下游动力学链、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、transient direct、harmonic full、多材料动态、接触/非线性等。所有真机证据与限制见 `CHANGELOG.md` `[0.7.0]` 与 `G:\AI\04_tests\phase*`。
+仍不支持/未接入（`plan` 显式拒绝）：`static→modal→SRS`、预应力 harmonic/transient、热-结构下游动力学链、疲劳的 harmonic/transient/RV 上游、拓扑的 modal/harmonic/thermal 准则与 Design Validation 下游链、transient direct、harmonic full、多材料动态、接触/非线性等。所有真机证据与限制见 `CHANGELOG.md` `[0.7.0]` 与 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/phase*`。
 
 ## 独立网格能力（mesh-structural / mesh-thermal，v0.5.0；v0.9.1 起定位为网格预览/评估）
 
@@ -405,7 +407,7 @@ workflow:
 & $py -X utf8 -m cae_auto.cli mesh-thermal <mesh_spec.yaml> --run-id study01 --all-levels
 ```
 
-- 运行目录：`G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\mesh\<case_id>\<run_id>\`；退出码 0=全过、1=质量/运行失败、2=输入拒绝。`--all-levels` 在**单次 Workbench/Mechanical 冷启动**内按 coarse→medium→fine 逐档删除旧 sizing、`ClearGeneratedData()`、重设控制项并 GenerateMesh（冷启动只付一次；不再为每档各起一次 Workbench）。
+- 运行目录：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/mesh/<case_id>\<run_id>\`；退出码 0=全过、1=质量/运行失败、2=输入拒绝。`--all-levels` 在**单次 Workbench/Mechanical 冷启动**内按 coarse→medium→fine 逐档删除旧 sizing、`ClearGeneratedData()`、重设控制项并 GenerateMesh（冷启动只付一次；不再为每档各起一次 Workbench）。
 - 单档产物：`mesh_outcome.json`、`mesh_quality.json`、`mesh_report.md`、`mesh_preview.png`、按需 `mesh_preview_quality_<Metric>.png`（`quality_plots` 默认 primary=仅 ElementQuality）、`case_mesh_block.yaml`（v1.1.0，medium 档可直接粘贴 case.yaml 的 mesh 块）、`run_manifest.json`（SHA-256 复验）、`mesh_mechanical_result.json`、原生 Workbench `proj\proj.wbpj`、`mech_setup.py`/`journal.wbjn`。
 - 三档产物（同一 run 目录）：`mesh_study_outcome.json`、`mesh_study_quality.json`、`mesh_study_report.md`、`mesh_study_mechanical.json`、每档 `mesh_preview_<level>.png`、按需 `mesh_preview_<level>_quality_<Metric>.png`、`case_mesh_block.yaml`（medium 档）、`run_manifest.json`、`proj\proj.wbpj`（保留最后一档网格）。
 - **只划网不求解**：`finalize_update=False`，仅调用 `mesh.GenerateMesh()`；三档只证明网格按档细化且质量达标，数值收敛研究走 `case.mesh.decision: convergence` + `mesh-convergence`（对比各档求解指标），本命令不宣称数值收敛。Manifest 阶段状态与结果一致（quality_failed/failed 不写 succeeded）。
@@ -414,7 +416,7 @@ workflow:
 - v1.2.0 新增：`method`（`program_controlled` 默认 | `automatic/sweep/hex_dominant/multi_zone/tetra_patch_conforming/tetra_patch_independent`）与 `methods`（按 body）；`gate_mode: strict|balanced`（balanced=原生 error=0 + 原生 warning≤1% + 工程阈值超限≤1%）；`use_adaptive_sizing`/`mesh_optimization`/`target_quality` 显式 opt-in（默认关）；`auto_refine`（默认 false 只出建议）与 `face_selectors` 规则选面（显式 refinements 优先）；多档研究输出 L4 `quality_progression`（5% 容差，balanced 下回退判 quality_failed）。runner 自动重试循环尚未接入（`common/retry.py` 纯函数已就绪）。
 - 输入：`global_size_mm: auto` 或显式 mm；`auto` 或给出 `refinements` 时必须给 `inventory`（含 `model_sha256`；缺失或不匹配当前模型默认拒绝，旧盘点需显式 `allow_unverified_inventory: true` 才接受并标记未验证）；`raw_length_unit` 默认 `mm`；`refinements`: `target: body` + `body_indices`（0-based）或 `target: face` + `face_ids`（正整数），重叠/越界/未知 ID 启动前拒绝；v1.1.0 新增可选 `quality_plots: primary|all|none` 与 `size_strategy: legacy|auto_v2`（默认 legacy；auto_v2 启用 per-body 尺寸 v2，旧 spec 行为不变，审计始终记录 `sizing_v2_suggestion`）。宿主模板固定 `Static Structural` / `Steady-State Thermal`（网格规则适用于同类其他分析，但未在各分析系统自动生成/求解）。这两条命令不消费 `case.yaml`；`run-case` 的精细网格设置在 `case.mesh`（explicit）里给，契约见 `docs/MESHING.md`。
 - **你的分析不包含 Fluent 流体网格**：稳态/瞬态热、结构/模态/PSD、导热垫/硅脂/灌封胶都在 Mechanical 固体域里。`medium: fluid` 显式报错；探测记录见 `docs/mesh_fluid_notes.md`。
-- 使用指南/证据/边界：`docs/MESHING.md`；报告 `reports/mesh_structural.md`、`reports/mesh_thermal_solid.md`；模板 `templates/mesh_structural_template.yaml`、`templates/mesh_thermal_solid_template.yaml`；真实参考件交付 `G:\AI\04_tests\evidence\mesh-division-results\`。
+- 使用指南/证据/边界：`docs/MESHING.md`；报告 `reports/mesh_structural.md`、`reports/mesh_thermal_solid.md`；模板 `templates/mesh_structural_template.yaml`、`templates/mesh_thermal_solid_template.yaml`；真实参考件交付 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/mesh-division-results/`。
 
 ## 输入与文档
 
@@ -429,7 +431,7 @@ workflow:
 - 总体方案/变更记录：`docs/ANSYS_AUTO_SIMULATION_PLAN.md`
 - 统一流水线验证与限制：`reports/G5_unified_pipeline.md`
 - 解析基准（注意：实际 SOLID186 KEYOPT(2)=0 缩减积分，报告已更正）：`reports/G2_analytic_cantilever.md`
-- 其他基准/可行性/复核汇总在 `reports/*.md`；原始运行证据在外部 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto`（不入库）。
+- 其他基准/可行性/复核汇总在 `reports/*.md`；原始运行证据在外部 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto`（不入库）。
 
 ## 代码结构
 
@@ -459,11 +461,11 @@ workflow:
 ## 旧阶段 B 基线入口（保留）
 
 ```powershell
-.\.venv\Scripts\python.exe .\scripts\core\probe_env.py
-.\.venv\Scripts\python.exe .\scripts\core\smoke_mech.py
-.\.venv\Scripts\python.exe .\scripts\mapdl\smoke_mapdl.py
-.\.venv\Scripts\python.exe .\scripts\core\geo_check.py --help
-.\.venv\Scripts\python.exe .\scripts\core\units.py
+.\ANSYS_cae_wish\Scripts\python.exe .\scripts\core\probe_env.py
+.\ANSYS_cae_wish\Scripts\python.exe .\scripts\core\smoke_mech.py
+.\ANSYS_cae_wish\Scripts\python.exe .\scripts\mapdl\smoke_mapdl.py
+.\ANSYS_cae_wish\Scripts\python.exe .\scripts\core\geo_check.py --help
+.\ANSYS_cae_wish\Scripts\python.exe .\scripts\core\units.py
 ```
 
 - PyMechanical gRPC/ACT 曾实测可用，本机 v252 基础版需 `transport_mode="insecure"`；脚本要求返回 `MECH-SMOKE-OK` 哨兵。
@@ -487,8 +489,8 @@ workflow:
 3. 材料/热/几何/单位假设必须出现在结果 JSON 和报告中；不能把默认钢材/默认阻尼/6阶截断隐藏在正文里。v0.14.0 起所有 Mechanical 批处理（`workbench_batch` 及 SRS/热-结构 linked journal）在发送 setup 前将 `ExtAPI.DataModel.Project.UnitSystem` 同步为 `StandardNMM`（mm, kg, N, s, mV, mA），回读记录在运行目录 `unit_system.txt` 并写入 `pipeline_resolution.json["unit_system"]`；结果 JSON 指标单位感知换算为 SI（m/Pa/N）。
 4. 数值正确性靠真实求解、基准解析对照、支反力/能量/回读和独立复核；同环境复现不能证明物理真值，缩减积分告警不得称为全积分。
 5. 能力更新后在本仓库提交并推送 `wsh1005266193-png/ANSYS-SKILL`；父仓库 `MAVIS/ANSYS-SKILL` 只作发布引用，更新其子模块提交指针即可，不在父仓库维护第二份源码。
-6. `.venv/`、`logs/`、缓存、凭据、原始许可明细不提交。
+6. `ANSYS_cae_wish/`、`logs/`、缓存、凭据、原始许可明细不提交。
 
 ## 来源与同步
 
-唯一源码维护位置：`wsh1005266193-png/ANSYS-SKILL`（private）。本机通常 checkout 到 `G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL`，它是 MAVIS 的发布引用子模块；本机 DSH 技能目录联接指向该工作树，`~/.dsh/skills/sim-geom-opt` 指向其 `subskills/sim-geom-opt`。同步时先推送本仓库，再更新父仓库 MAVIS 的引用子模块指针。
+唯一源码维护位置：`wsh1005266193-png/ANSYS-SKILL`（private）。本机通常 checkout 到 `G:/AI/01_git/MAVIS\ANSYS-SKILL`，它是 MAVIS 的发布引用子模块；本机 DSH 技能目录联接指向该工作树，`~/.dsh/skills/sim-geom-opt` 指向其 `subskills/sim-geom-opt`。同步时先推送本仓库，再更新父仓库 MAVIS 的引用子模块指针。

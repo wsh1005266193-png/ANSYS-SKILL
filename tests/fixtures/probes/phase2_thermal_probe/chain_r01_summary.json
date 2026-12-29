@@ -1,0 +1,262 @@
+{
+  "case": "G:\\测试文件\\phase2_thermal_probe\\chain_case\\case.yaml",
+  "model": "G:\\测试文件\\phase2_thermal_probe\\chain_case\\input\\beam_100x12x12.step",
+  "model_sha256": "a2397cbe11a979b5fb97fa03faf570b0cb2505353670c2d8ce4618a46be7c975",
+  "model_sha256_matches_inventory": true,
+  "material_mode": "explicit_unified_override",
+  "thermal_source_kind": "body",
+  "resolved": {
+    "active_body_ids": [
+      0
+    ],
+    "audits": [
+      {
+        "selector": "body:beam",
+        "mode": "body_ids",
+        "resolved_ids": [
+          0
+        ],
+        "candidate_count": 1,
+        "detail": {
+          "requested": [
+            0
+          ]
+        }
+      },
+      {
+        "selector": "face:F_sink",
+        "mode": "body_extreme_centroid",
+        "resolved_ids": [
+          24
+        ],
+        "candidate_count": 6,
+        "detail": {
+          "bodies": [
+            0
+          ],
+          "axis": "X",
+          "side": "min",
+          "extreme_raw": 0.0,
+          "tolerance_raw": 1e-06,
+          "selected": [
+            {
+              "face_id": 24,
+              "coordinate_raw": 0.0,
+              "area_raw": 144.0
+            }
+          ]
+        }
+      },
+      {
+        "selector": "face:F_tip",
+        "mode": "body_extreme_centroid",
+        "resolved_ids": [
+          25
+        ],
+        "candidate_count": 6,
+        "detail": {
+          "bodies": [
+            0
+          ],
+          "axis": "X",
+          "side": "max",
+          "extreme_raw": 100.0,
+          "tolerance_raw": 1e-06,
+          "selected": [
+            {
+              "face_id": 25,
+              "coordinate_raw": 100.0,
+              "area_raw": 144.0
+            }
+          ]
+        }
+      }
+    ],
+    "assumptions": [
+      "材料：统一单材料卡在原唯一共享 Engineering Data 材料上原地覆盖 E/ν/ρ/k/cp：E=70000000000 Pa, ν=0.33, ρ=2700 kg/m³, k=121 W/(m·K), cp=900 J/(kg·K)；grade='AL-LIKE-CHAIN-K121' 仅作标签。热膨胀系数 α 不在契约属性中，保持导入模型默认值并在回读中记录；热结构与热分析共用同一材料卡。",
+      "体热源：均匀体发热 q''' = P/V = 10 W / 1.43999999998e-05 m³ = 694444.444456 W/m³；V 由 inventory.volume_raw=14399.99999976（模型单位 mm）换算为 m³。",
+      "温度边界：supports 解析出的面 ID [24] 设为定温 25 °C。",
+      "未显式指定边界的其余活动体面 ID [25, 26, 27, 28, 29] 全部显式设为 PerfectlyInsulated（绝热）；无辐射、无接触热阻、稳态、各向同性常数热导率。",
+      "固定面 ID [24] 同时作为热定温面（25 °C）与结构 Fixed Support；热应变参考温度/环境温度同为 25 °C。",
+      "机械载荷：gravity=acceleration=9.80665 m/s² direction=[0.0, -1.0, 0.0]；forces=[faces=[25] vector_N=[0.0, -20.0, 0.0]]；pressures=[none]。",
+      "求解顺序：Steady-State Thermal 先求解，再经 Workbench Imported Body Temperature（Results→Setup 数据传递）把热解温度场传给 Static Structural，静力单向读取；静力不反馈热场。",
+      "范围：线性小变形静力 + 稳态热、单材料、单活动体、单热源；无辐射、接触热阻、螺栓、塑性、动态、疲劳、温度相关材料。"
+    ],
+    "thermal_source_kind": "body",
+    "material_mode": "explicit_unified_override",
+    "setup": {
+      "active_body_indices": [
+        0
+      ],
+      "fixed_face_ids": [
+        24
+      ],
+      "element_size_mm": 2.0,
+      "temperature_C": 25.0,
+      "heat_flow_face_ids": [],
+      "heat_flow_W": null,
+      "body_heat_power_W": 10.0,
+      "body_volume_m3": 1.4399999999760001e-05,
+      "convection_face_ids": [],
+      "ambient_C": null,
+      "film_coefficient_W_m2K": null,
+      "insulated_face_ids": [
+        25,
+        26,
+        27,
+        28,
+        29
+      ],
+      "reference_temperature_C": 25.0,
+      "gravity": {
+        "acceleration_m_s2": 9.80665,
+        "direction": [
+          0.0,
+          -1.0,
+          0.0
+        ]
+      },
+      "forces": [
+        {
+          "face_ids": [
+            25
+          ],
+          "vector_N": [
+            0.0,
+            -20.0,
+            0.0
+          ]
+        }
+      ],
+      "pressures": [],
+      "material": {
+        "label": "AL-LIKE-CHAIN-K121",
+        "youngs_modulus_Pa": 70000000000.0,
+        "poisson_ratio": 0.33,
+        "density_kg_m3": 2700.0,
+        "thermal_conductivity_W_mK": 121.0,
+        "specific_heat_J_kgK": 900.0
+      },
+      "suppress_inactive_bodies": true,
+      "result_prefix": "thermal_static_chain"
+    }
+  },
+  "setup_script_chars": 35784,
+  "readback_script_chars": 18653,
+  "analytic_reference": {
+    "length_m": 0.1,
+    "area_m2": 0.000144,
+    "inertia_m4": 1.728e-09,
+    "tip_temperature_analytic_C": 53.69605142380242,
+    "distributed_gravity_N_per_m": -3.81282552,
+    "tip_deflection_bending_analytic_m": 5.6165350947971796e-05,
+    "distributed_gravity_tip_analytic_m": 3.9401718750000005e-07,
+    "root_bending_stress_analytic_Pa": 7010639.331944445,
+    "expected_reaction_Y_N": 20.381282552000002
+  },
+  "batch": {
+    "returncode": 0,
+    "timed_out": false,
+    "duration_s": 177.656,
+    "done": true,
+    "failed_marker": false,
+    "journal_log_tail": "----- journal start 2026-12-19 01:14:14 -----\nROUND_DIR=G:\\ansys_work\\cae_auto\\phase2_thermal_probe\\chain_r01\nImportFile new systems=['Geometry']\n[OK] created thermal system SYS\n[OK] geometry shared into thermal system\n[OK] saved before thermal geometry update\n[OK] thermal target Update for geometry import completed in 22.5s\nCreateSystemFromTemplateAndSystem returned '/Schematic/System:SYS 1'\n[OK] created linked structural system SYS 1\nsystems now=['Geometry', 'SYS', 'SYS 1']\ncomponent thermal / Engineering Data found shared=False\ncomponent thermal / Geometry found shared=True\ncomponent thermal / Model found shared=False\ncomponent thermal / Setup found shared=False\ncomponent thermal / Solution found shared=False\ncomponent thermal / Results found shared=False\ncomponent thermal / Parameters absent: Exception(\"No Component with name or basename 'Parameters' was found in system 'SYS'.\",)\ncomponent structural / Engineering Data found shared=True\ncomponent structural / Geometry found shared=True\ncomponent structural / Model found shared=True\ncomponent structural / Setup found shared=False\ncomponent structural / Solution found shared=False\ncomponent structural / Results found shared=False\ncomponent structural / Parameters absent: Exception(\"No Component with name or basename 'Parameters' was found in system 'SYS 1'.\",)\n[..] sending Mechanical setup script, chars=35830\nMechanical setup status=OK\n[OK] setup completed in 38.6s\n[OK] model.Exit after setup\n[OK] thermal.Update (solve/persist) completed in 21.5s\n[OK] structural.Update (data transfer + solve/persist) completed in 26.1s\n[..] readback script sent, chars=18699\nreadback file present=True\n[OK] readback sent and model exited\n----- journal DONE in 96.5s -----\n",
+    "run_dir": "G:\\ansys_work\\cae_auto\\phase2_thermal_probe\\chain_r01"
+  },
+  "run_dir": "G:\\ansys_work\\cae_auto\\phase2_thermal_probe\\chain_r01",
+  "files": {
+    "results_json": true,
+    "results_after_update_json": true,
+    "done": true,
+    "failed": false,
+    "mechanical_error": false,
+    "project": true,
+    "solve_out_thermal": true,
+    "solve_out_structural": true
+  },
+  "metrics": {
+    "readback_status": "OK",
+    "error": null,
+    "failed_checks": [],
+    "thermal_analysis_state": "Solved",
+    "thermal_solution_state": "Solved",
+    "structural_analysis_state": "Solved",
+    "structural_solution_state": "Solved",
+    "structural_imported_body_temperature_state": "Solved",
+    "temperature_max": "53.696052551269531 [C]",
+    "temperature_min": "25 [C]",
+    "temperature_avg": "44.06068327573324 [C]",
+    "total_deformation_max": "6.03955037072637E-05 [m]",
+    "equivalent_stress_max": "12485932.429886524 [Pa]",
+    "reaction_total": "20.381283249590759 [N]",
+    "reaction_x": "-7.3891183092200663E-06 [N]",
+    "reaction_y": "20.381283249589348 [N]",
+    "reaction_z": "1.6923410726121801E-06 [N]",
+    "material": {
+      "cte_key": "Isotropic Secant Coefficient of Thermal Expansion",
+      "cte_per_K": 1.2e-05,
+      "cte_unit": "K^-1",
+      "density_kg_m3": 2700.0,
+      "density_unit": "kg m^-3",
+      "name": "Structural Steel",
+      "poisson_ratio": 0.33,
+      "specific_heat_J_kgK": 900.0,
+      "specific_heat_unit": "J kg^-1 K^-1",
+      "specific_heat_values": [
+        900.0
+      ],
+      "thermal_conductivity_W_mK": 121.0,
+      "thermal_conductivity_temperature_unit": "K",
+      "thermal_conductivity_temperatures": [
+        294.15
+      ],
+      "thermal_conductivity_unit": "W m^-1 K^-1",
+      "thermal_conductivity_values": [
+        121.0
+      ],
+      "youngs_modulus_Pa": 70000000000.0,
+      "youngs_modulus_unit": "Pa"
+    },
+    "mesh": {
+      "element_size_mm": 2.0,
+      "element_size_readback": "0.002 [m]",
+      "elements": "1800",
+      "nodes": "9233",
+      "use_adaptive_sizing_readback": "False"
+    },
+    "checks": {
+      "material_alpha_present": true,
+      "material_cp_matches_request": true,
+      "material_density_matches_request": true,
+      "material_e_matches_request": true,
+      "material_k_matches_request": true,
+      "material_nu_matches_request": true,
+      "mesh_adaptive_disabled": true,
+      "mesh_element_size_matches_request": true,
+      "single_material": true,
+      "structural_analysis_solved": true,
+      "structural_equivalent_stress_solved": true,
+      "structural_force_reaction_solved": true,
+      "structural_imported_body_temperature_solved": true,
+      "structural_solution_solved": true,
+      "structural_total_deformation_solved": true,
+      "thermal_analysis_solved": true,
+      "thermal_solution_solved": true,
+      "thermal_temperature_result_solved": true,
+      "two_analyses": true
+    },
+    "temperature_max_C": 53.69605255126953,
+    "temperature_min_C": 25.0,
+    "total_deformation_max_m": 6.03955037072637e-05,
+    "equivalent_stress_max_Pa": 12485932.429886524,
+    "reaction_y_N": 20.381283249589348
+  },
+  "verification": {
+    "batch_done": true,
+    "readback_ok": true,
+    "thermal_solved": true,
+    "structural_solved": true,
+    "temperature_transfer_solved": true,
+    "all_passed": true
+  }
+}

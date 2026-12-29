@@ -3,7 +3,7 @@
 - 日期：2026-12-17（Asia/Shanghai）
 - 路线：`RunWB2.exe -B -R journal.wbjn` → Workbench 导入 STEP、共享 Geometry → Mechanical gRPC/ACT 建模求解 → Workbench Update/保存 → 重新打开后回读
 - 结论：**通过（受控基准，不是生产通用求解器）**
-- 真实运行目录：`G:\ansys_work\cae_auto\benchmarks\cantilever_static\r02`
+- 真实运行目录：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/cantilever_static/r02`
 - 传输器证据：`G2_static_benchmark_transport.json`
 
 ## 1. 本轮实现
@@ -75,7 +75,7 @@ readback_reaction_y=-99.999999093193409 [N]
 
 ## 4. 通用几何盘点与参数化静力设置脚本（r04）
 
-- 新增只读几何盘点入口 `cae_auto.ansys.mechanical_inventory_script`，在真实 Workbench/Mechanical 会话中导出 `inventory.json`（实体索引/名称/顶点/体积/质量/面 ID/面积/质心/活动单位）。运行目录 `G:\ansys_work\cae_auto\benchmarks\cantilever_static\inventory01` 成功完成且无遗留进程。
+- 新增只读几何盘点入口 `cae_auto.ansys.mechanical_inventory_script`，在真实 Workbench/Mechanical 会话中导出 `inventory.json`（实体索引/名称/顶点/体积/质量/面 ID/面积/质心/活动单位）。运行目录 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/cantilever_static/inventory01` 成功完成且无遗留进程。
   - 夹具盘点结果：2 个体；体 1 `Base|Cantilever` 66 个面、体积原始值约 `4225`、质量 `0.03316625 kg`、包围盒尺寸 `50 × 10 × 12.5`（原始几何坐标，单位 mm，与活动显示单位 m 不同）；X 最小侧候选面 ID `368`，X 最大侧候选面 ID `362`，面积均为 `125`。
 - 新增参数化静力设置生成器 `cae_auto.ansys.mechanical_static`，接收显式：
   - 活动体索引与是否抑制其余体；

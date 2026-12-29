@@ -64,7 +64,7 @@ v0.9.1 把流程改成「**门 1（模型级，`start-case`）→ 边界条件�
 - **单模型**：模型到位后**必须由用户三选一**：A 不优化 / B 优化·保守（选 mode，用默认规则）/ C 优化·精细（给一份 SIM-GEOM-OPT YAML）。Agent 按 `SKILL.md` 步骤 0 的模板提问，不得代选；`start-case --decision` 必填。
 - **装配模式（v0.10.0，多零件推荐）**：输入 `assembly.yaml`（`parts: [{id, file}]`，每件单实体、已按配合坐标导出）与 `gate1_decisions.yaml`；对**每个子零件**分别问 A 不优化（`skip`）/ B 优化·保守（`conservative`）/ C 优化·精细（`fine`，SIM-GEOM-OPT YAML）/ D 自定义（`custom`：用户写删什么/留什么/保护哪里，Agent 生成 YAML 回显确认，原话记 `request`）。命令 `start-case --assembly assembly.yaml --decisions gate1_decisions.yaml --study-id <id>`：逐件独立优化 → 按清单顺序 compound 装配（不融合）→ 盘点 → 体积+面数+顶点数指纹映射 `body_roles` → 骨架 case 预填 `body:<role>` selection_rules。MVP 不做摆放变换；详见 `docs/GEOMETRY_OPTIMIZATION.md` §2.1。
 - 优化会删小圆角 / 倒角 / 碎面 / 小孔 / 凸台，不划网格、不求解，另存新 STEP，原始模型不动；无保护区时子技能自动保守不删小孔/小凸台。
-- 命令：`start-case <model.step> --decision skip|optimize --study-id <id> [--mode structural|thermal-steady|thermal-transient|icepak] [--config geom.yaml] [--study-root DIR] [--timeout-s 300]`。`optimize` 不传 `--mode` 时默认 `structural`；`--config` 的 `mode` 与 `--mode` 必须一致。默认 study 根 `G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\studies`。
+- 命令：`start-case <model.step> --decision skip|optimize --study-id <id> [--mode structural|thermal-steady|thermal-transient|icepak] [--config geom.yaml] [--study-root DIR] [--timeout-s 300]`。`optimize` 不传 `--mode` 时默认 `structural`；`--config` 的 `mode` 与 `--mode` 必须一致。默认 study 根 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/studies`。
 - study 目录 `<study-root>/<study-id>/` 含：`study.json`、`01_geometry/`（最终模型：skip 为 `source.<ext>`；optimize 为 `final.step` 并附 `optimization_result.json`）、`02_inventory/observed_inventory.json`（对最终模型真机盘点一次）、`03_case/case.yaml`（骨架：`mesh.decision: ask`、`model.file` 指最终几何、materials/loads/supports/selection_rules 注释待补全）、`runs/`。
 - 退出码：0 成功；2 拒绝（参数/模型/study 已存在/优化器拒绝）；1 运行失败。本次新建的 study 目录在任意失败时自动清理；已存在的 study 目录不会被删除，同一 study-id 可直接重试。
 - 详情：`docs/GEOMETRY_OPTIMIZATION.md`。
@@ -102,7 +102,7 @@ v0.9.1 把流程改成「**门 1（模型级，`start-case`）→ 边界条件�
 ```powershell
 # 以下命令在 ANSYS-SKILL 仓库根目录执行
 $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
-$py="$PWD\.venv\Scripts\python.exe"   # 若根 .venv 尚未创建，按根 README 的说明安装
+$py="$PWD\ANSYS_cae_wish\Scripts\python.exe"   # 若根 ANSYS_cae_wish 尚未创建，按根 README 的说明安装
 
 # 0. 门 1（v0.9.1，必须先问用户）：按 SKILL.md 步骤 0 的模板询问后三选一执行，建 study 目录
 #      A 不优化      start-case G:\<model.step> --decision skip --study-id <study-id>

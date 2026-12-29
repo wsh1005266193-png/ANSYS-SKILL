@@ -2,7 +2,7 @@
 
 All ANSYS launches go through ``run_workbench_mechanical_batch`` so they share
 the single-host solver lease.  Run directories must be fresh ASCII paths under
-``G:\\ansys_work\\cae_auto\\phase1_harmonic_probe``.
+``G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto//phase1_harmonic_probe``.
 
 Usage:
     python tests/integration/run_harmonic_probe.py --mode probe --run-id probe01
@@ -21,9 +21,9 @@ sys.path.insert(0, str(REPO / "src"))
 
 from cae_auto.ansys.workbench_batch import run_workbench_mechanical_batch  # noqa: E402
 
-FIXTURE_DIR = Path(r"G:\AI\04_tests\phase1_harmonic_probe")
+FIXTURE_DIR = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/tests/fixtures/probes/phase1_harmonic_probe")
 GEOMETRY = FIXTURE_DIR / "input" / "Cantilever.stp"
-RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\phase1_harmonic_probe")
+RUN_ROOT = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/phase1_harmonic_probe")
 
 
 API_PROBE_SCRIPT = r'''"""Setup-only live probe: Harmonic Response template and API surface."""

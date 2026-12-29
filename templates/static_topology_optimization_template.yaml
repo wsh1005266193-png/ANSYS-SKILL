@@ -1,10 +1,10 @@
 # v0.7.0 拓扑优化模板（TopologyDensity / SIMP）：Static Structural → Topology Optimization
 #
-# 运行（仓库根目录，使用 .venv；先 plan 再 inventory 取真实 ID）：
+# 运行（仓库根目录，使用 ANSYS_cae_wish；先 plan 再 inventory 取真实 ID）：
 #   $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
-#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
-#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
-#   & .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
+#   & .\ANSYS_cae_wish\Scripts\python.exe -X utf8 -m cae_auto.cli plan <case.yaml>
+#   & .\ANSYS_cae_wish\Scripts\python.exe -X utf8 -m cae_auto.cli inventory <case.yaml> --run-id inv01
+#   & .\ANSYS_cae_wish\Scripts\python.exe -X utf8 -m cae_auto.cli run-case <case.yaml> --run-id r01
 #
 # 字段契约：src/cae_auto/contract/models.py 的 TopologyOptimizationSpec；resolver：planning/topology_resolver.py。
 # 真机验证路径：workflow static_structural → topology_optimization（CHANGELOG [0.7.0] phase4_topology_chain）。

@@ -1,6 +1,7 @@
 ---
 name: sim-geom-opt
 description: 面向 ANSYS 结构/热仿真的载荷感知 CAD 几何前处理能力。按结构（受力/约束/接触）和热（稳态热/瞬态热/Icepak 热源/散热路径）四个独立模式，清理小圆角、小倒角、碎面、非关键小孔/小凸台，输出优化 STEP；不划网格、不启动求解、不出验证报告。
+disable-model-invocation: true
 ---
 
 # SIM-GEOM-OPT（几何前处理）
@@ -31,12 +32,12 @@ $py = "$PWD\.venv\Scripts\python.exe"
   --part cavity=<cavity.step> --part cover=<cover.step>
 ```
 
-或在 `ANSYS-SKILL` 根目录（v0.4.1+，注意用根 `.venv` 并先设置根 `PYTHONPATH`）：
+或在 `ANSYS-SKILL` 根目录（v0.4.1+，注意用根 `ANSYS_cae_wish` 并先设置根 `PYTHONPATH`）：
 
 ```powershell
 cd <ANSYS-SKILL 根目录>
 $env:PYTHONUTF8='1'; $env:PYTHONPATH="$PWD\src"
-& .\.venv\Scripts\python.exe -X utf8 -m cae_auto.cli optimize-geometry `
+& .\ANSYS_cae_wish\Scripts\python.exe -X utf8 -m cae_auto.cli optimize-geometry `
   subskills\sim-geom-opt\<model.step> --mode structural --config <config.yaml> --output <optimized.step>
 ```
 

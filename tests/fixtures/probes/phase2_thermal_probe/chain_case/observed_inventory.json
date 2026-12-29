@@ -1,0 +1,120 @@
+{
+  "active_units": {
+    "Force": "N",
+    "Length": "m",
+    "Stress": "Pa"
+  },
+  "bodies": [
+    {
+      "face_count": 6,
+      "faces": [
+        {
+          "area_raw": 144.0,
+          "centroid_raw": [
+            0.0,
+            6.0,
+            6.0
+          ],
+          "id": 24
+        },
+        {
+          "area_raw": 144.0,
+          "centroid_raw": [
+            100.0,
+            6.0,
+            6.0
+          ],
+          "id": 25
+        },
+        {
+          "area_raw": 1200.0,
+          "centroid_raw": [
+            49.99999999999999,
+            0.0,
+            6.0
+          ],
+          "id": 26
+        },
+        {
+          "area_raw": 1200.0,
+          "centroid_raw": [
+            49.99999999999999,
+            12.0,
+            6.0
+          ],
+          "id": 27
+        },
+        {
+          "area_raw": 1200.0,
+          "centroid_raw": [
+            49.99999999999999,
+            6.0,
+            0.0
+          ],
+          "id": 28
+        },
+        {
+          "area_raw": 1200.0,
+          "centroid_raw": [
+            49.99999999999999,
+            6.0,
+            12.0
+          ],
+          "id": 29
+        }
+      ],
+      "index": 0,
+      "mass": "0.113039999998116 [kg]",
+      "name": "Open CASCADE STEP translator 7.8 1|Solid",
+      "suppressed": false,
+      "vertex_count": 8,
+      "vertices_raw": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          12.0
+        ],
+        [
+          0.0,
+          12.0,
+          12.0
+        ],
+        [
+          0.0,
+          12.0,
+          0.0
+        ],
+        [
+          100.0,
+          0.0,
+          0.0
+        ],
+        [
+          100.0,
+          0.0,
+          12.0
+        ],
+        [
+          100.0,
+          12.0,
+          0.0
+        ],
+        [
+          100.0,
+          12.0,
+          12.0
+        ]
+      ],
+      "volume_raw": 14399.99999976
+    }
+  ],
+  "body_count": 1,
+  "model_sha256": "a2397cbe11a979b5fb97fa03faf570b0cb2505353670c2d8ce4618a46be7c975",
+  "raw_coordinate_note": "vertices/centroids/areas/volume are raw geometry-interface numbers; infer CAD unit before mapping selectors",
+  "schema_version": "1.0"
+}

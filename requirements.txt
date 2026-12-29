@@ -1,13 +1,38 @@
-# 本机 2025 R2 实测版本（Python 3.12）；未安装/不可用的可选依赖不列入
-ansys-mechanical-core==0.13.5
-ansys-mapdl-core==0.74.1
-ansys-fluent-core==0.45.0
-ansys-workbench-core==0.15.0
+# ANSYS-SKILL 根环境依赖（Windows x64 + Python 3.12；按本机 ANSYS 2025 R2 / v252 环境基线锁定）
+# 创建/重建（仓库根目录执行；脚本在仓库外同卷父目录构建、校验后原子替换，目录不入库）：
+#   py -3.12 -X utf8 scripts\rebuild_env.py
+# 禁止直接在仓库根执行 py -3.12 -m venv ANSYS_cae_wish（本机仓库根继承 Low Mandatory Level ACL，会破坏 .NET/clr 加载）。
+# 已有环境更新依赖：
+#   .\ANSYS_cae_wish\Scripts\python.exe -m pip install --no-cache-dir -r requirements.txt
+# 系统前置（非 pip 依赖）：Windows x64、Python 3.12、ANSYS 2025 R2（v252，真实求解/真机预览时需要）。
+# 子技能 subskills/sim-geom-opt 使用独立 venv，依赖见 subskills/sim-geom-opt/requirements.txt
+# （含 cadquery-ocp/vtk，勿与根环境混装）。
+
+# --- 核心运行（契约校验 / 离线 plan / 材质库 / 复盘） ---
 pydantic==2.14.4
 PyYAML==6.0.4
+
+# --- 后处理与选区预览（RST 读取 / export-viz / preview-selections） ---
+numpy==2.5.5
+Pillow==13.0.0
+ansys-mapdl-reader==0.56.0
+
+# --- PyAnsys 自动化栈（Workbench / Mechanical / MAPDL） ---
+ansys-mechanical-core==0.13.5
+ansys-mapdl-core==0.74.1
+ansys-workbench-core==0.15.0
+
+# --- Fluent 可视化 / 环境基线探测 ---
+ansys-fluent-core==0.45.0
 pandas==2.3.3
 matplotlib==3.11.2
+
+# --- 离线单测 ---
 pytest==9.2.0
 
-# Dev-only geometry fixture generator (used by cases/_benchmarks/rectangular_cantilever/generate_geometry.py)
+# --- 仅开发期：几何夹具生成（cases/_benchmarks/**/generate_geometry.py） ---
 gmsh==4.15.2
+
+# --- 本机未安装/不可用，不列入锁定 ---
+# ansys-aedt-core  # Icepak/AEDT 线；本机无 AEDT 本体与许可，见 docs/阶段B_环境实测报告.md
+# ansys-geometry-core  # scripts/core/probe_env.py 仅做存在性检查，源码未直接使用

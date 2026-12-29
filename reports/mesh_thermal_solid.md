@@ -11,7 +11,7 @@
 - 热固体默认门槛（独立于结构）：EQ min ≥0.20、EQ avg ≥0.65、Skew ≤0.90、AR ≤10、Jac ≤20。
 - 未做热求解，不宣称温度/热流数值收敛。
 
-## 真实运行摘要（`G:\ansys_work\cae_auto\mesh\mesh_thermal_solid_beam\fastT`，单会话三档）
+## 真实运行摘要（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/mesh/mesh_thermal_solid_beam/fastT`，单会话三档）
 
 规格：`cases/mesh/thermal_solid_beam/mesh_spec.yaml`（同 100×12×12 mm 梁，auto 4.0 mm 基准，face[24,25] 局部加密，linear）。
 
@@ -36,4 +36,4 @@
 - 不自动识别热源/热界面/对流边界；用户须在 `refinements` 中显式指定加密 body/face。
 - 不做壳模型/薄层自动分层；薄层（导热垫/硅脂/灌封胶）建议建为独立薄 body 并在 `refinements` 给局部尺寸，使厚度方向达到 2–3 层以上（详见 `docs/MESHING.md` §1）。
 - 数值收敛、热-结构耦合求解、瞬态时间步设置不在网格模块内。
-- 用户真实热模型尚未验收；原始证据在 `G:\ansys_work\cae_auto\mesh\mesh_thermal_solid_beam\fastT`。
+- 用户真实热模型尚未验收；原始证据在 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/mesh/mesh_thermal_solid_beam/fastT`。

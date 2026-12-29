@@ -1,0 +1,44 @@
+schema_version: "1.0"
+case_id: cantilever_transient
+title: "Phase1 transient probe: controlled cantilever, MSUP, +Y step/ramp force 100 N"
+model:
+  file: input/Cantilever.stp
+  units: mm
+materials:
+  - target: "body:beam"
+    grade: "AL-LIKE-E70"
+    properties:
+      youngs_modulus_Pa: 70000000000.0
+      poisson_ratio: 0.33
+      density_kg_m3: 2700.0
+supports:
+  - type: fixed
+    target: "face:F_fixed"
+transient_structural:
+  method: msup
+  end_time_s: 0.1
+  time_step_s: 0.01
+  damping_ratio: 0.02
+  excitation:
+    type: force
+    target: "face:F_load"
+    history:
+      - {time_s: 0.0, value: 0.0}
+      - {time_s: 0.05, value: 100.0}
+      - {time_s: 0.1, value: 100.0}
+selection_rules:
+  "body:beam":
+    mode: body_ids
+    ids: [1]
+  "face:F_fixed":
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: X
+    side: min
+    tolerance_raw: 1.0e-6
+  "face:F_load":
+    mode: body_extreme_centroid
+    bodies: [1]
+    axis: X
+    side: max
+    tolerance_raw: 1.0e-6

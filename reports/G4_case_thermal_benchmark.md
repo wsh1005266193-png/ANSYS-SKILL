@@ -2,7 +2,7 @@
 
 - 日期：2026-12-17（Asia/Shanghai）
 - 环境：本机第三方整合 ANSYS 2025 R2（v252，`AWP_ROOT252`）；Workbench/Mechanical 真实求解；未使用或绕过直接 MAPDL 许可。
-- 结论：**通过**。新增契约驱动稳态热 resolver，把 `case.yaml` 的 `thermal` / `supports` / `materials` / `selection_rules` 映射到已实测的 `MechanicalThermalSetup`，并经共享传输器 `cae_auto.ansys.run_workbench_mechanical_batch`（`SolverLease`，`G:\ansys_work\.cae_auto_solver.lock`）完成 2 个真实稳态热闭环：
+- 结论：**通过**。新增契约驱动稳态热 resolver，把 `case.yaml` 的 `thermal` / `supports` / `materials` / `selection_rules` 映射到已实测的 `MechanicalThermalSetup`，并经共享传输器 `cae_auto.ansys.run_workbench_mechanical_batch`（`SolverLease`，`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/.cae_auto_solver.lock`）完成 2 个真实稳态热闭环：
   1. **体发热 + 定温端面 + 其余面绝热**：10 W 均匀体发热 → `T_max = 82.3921051025 °C`，一维解析估算 `82.3921028476 °C`，相对误差 `2.737e-8`（绝对 `2.255e-6 K`）；28/28 项检查通过。
   2. **体发热 + 定温端面 + 四侧面对流 + 端面绝热**：同样 10 W 体发热，`h = 10 W/(m²·K)`、`T∞ = 25 °C` → `T_max = 71.6479873657 °C`，一维肋片解析估算 `71.6296859178 °C`，相对误差 `2.555e-4`（绝对 `+0.01830 K`，3D 角点效应在 1D 估算之外）；29/29 项检查通过。
 - 真实数值全部来自运行目录中的 `results.json`（设置阶段求解结果）与 `results_after_update.json`（Workbench `Update` 重新打开模型后回读）；无任何伪造或补零。
@@ -62,7 +62,7 @@ setup = resolved.setup
 |---|---|---|
 | case YAML | `cases/_benchmarks/thermal_case/case.yaml` | `cases/_benchmarks/thermal_case/case_convection.yaml` |
 | case_id | `thermal_case_body` | `thermal_case_convection` |
-| 运行 tag / 目录 | `lane_i_thermal_body_r01`（`G:\ansys_work\cae_auto\cases\thermal_case\lane_i_thermal_body_r01`） | `lane_i_thermal_conv_r01`（`G:\ansys_work\cae_auto\cases\thermal_case\lane_i_thermal_conv_r01`） |
+| 运行 tag / 目录 | `lane_i_thermal_body_r01`（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/thermal_case/lane_i_thermal_body_r01`） | `lane_i_thermal_conv_r01`（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/thermal_case/lane_i_thermal_conv_r01`） |
 | 体 / 面解析 | `body:beam → [0]`；`face:F_sink → [24]`（X 最小、面积 144 mm²，质心 0） | 同左；`face:F_sides → [26,27,28,29]` |
 | 体发热输入 | P=10 W，V=1.439999999976e-05 m³（raw 14399.99999976 mm³），q'''=694444.4444560185 W/m³ | 同左 |
 | 温度边界 | 面 24 定温 25 °C | 面 24 定温 25 °C |

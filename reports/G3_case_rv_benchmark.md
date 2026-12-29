@@ -2,7 +2,7 @@
 
 - 日期：2026-12-17（Asia/Shanghai）
 - 结论：**通过（受控范围内 73/73 检查全部通过，真实 ANSYS Mechanical 求解）**
-- 真实运行目录：`G:\ansys_work\cae_auto\cases\j_rv_case\j02`
+- 真实运行目录：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/j_rv_case/j02`
 - 环境：第三方整合 ANSYS 2025 R2（v252）。所有真实启动均经 `cae_auto.ansys.run_workbench_mechanical_batch`（内部 `SolverLease` 单机互斥锁）；未直接调用 RunWB2，未调用 MAPDL，未绕过/修改许可。求解日志无 `VERIFICATION RUN` 标记。
 - 范围声明：本轮只证明了“新的 `case.yaml` 经 resolver → renderer → 真实 Workbench/Mechanical 求解 → 读回校验”的窄范围闭环；不把同环境结果当作独立物理正确性证明。
 
@@ -195,4 +195,4 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH='G:\杂活儿\CAE-AUTO\src'
 - 集成基准：`tests/integration/run_case_rv_benchmark.py`
 - 报告/指标：`reports/G3_case_rv_benchmark.md`、`reports/G3_case_rv_resolution.json`、`reports/G3_case_rv_transport.json`、`reports/G3_case_rv_metrics.json`、`reports/G3_case_rv_run.log`
 - 审计留存：`reports/G3_case_rv_run_j01_support_readback_key_check.log`、`reports/G3_case_rv_metrics_j01_support_readback_key_check.json`、`reports/G3_case_rv_unit_tests.txt`、`reports/G3_case_rv_lane_unit_tests.txt`
-- 原始运行：`G:\ansys_work\cae_auto\cases\j_rv_case\j02`（正式通过）、`j01`（首次真实求解，验证器键名修正前，数值相同）
+- 原始运行：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/j_rv_case/j02`（正式通过）、`j01`（首次真实求解，验证器键名修正前，数值相同）

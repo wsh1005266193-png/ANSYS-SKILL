@@ -3,7 +3,7 @@
 - 日期：2026-12-17（Asia/Shanghai）
 - 环境：本机 ANSYS 2025 R2 v252（第三方整合安装），Windows；全部真实 ANSYS 启动均经
   `cae_auto.ansys.run_workbench_mechanical_batch` 与共享租约
-  `G:\ansys_work\.cae_auto_solver.lock` 串行执行；未绕过许可，未调用直接 MAPDL 求解器。
+  `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/.cae_auto_solver.lock` 串行执行；未绕过许可，未调用直接 MAPDL 求解器。
 - 结论：**通过**。
   1. 全新项目中唯一默认材料 `Structural Steel` 的 `Thermal Conductivity`（工程数据
      `Thermal Conductivity` 属性）由 60.5 改写为 120.5 / 121.0 W/(m·K)，
@@ -95,7 +95,7 @@
 
 ### 2.3 实时探针记录（写入/回读，无求解）
 
-| 运行目录（`G:\ansys_work\cae_auto\probes\`） | 路径 | 实测 |
+| 运行目录（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/`） | 路径 | 实测 |
 |---|---|---|
 | `material_thermal_probe01` | 原始 API 探针 `G4_material_thermal_probe.py`（临时脚本，非模块代码），rc=0, done=true, 54.25 s | k `60.5 → 120.5`；cp `434 → 900`；SetDoubleData 返回 None；GetAsDouble(0) 立即回读 120.5/900；刷新前后 GetAsDictionary 一致；原始记录 `reports/G4_material_thermal_probe_raw.json` |
 | `material_thermal_props_probe01` | 模块 `render_thermal_property_probe_script(120.5, 900)`，rc=0, done=true, 92.281 s（journal 42.5 s，setup 41.7 s） | 19/19 检查通过；`material_thermal_state.json` 记录 before/after、变量布局、GetAsDouble 前后值、未改动守卫；`results.json` 材料记录 `mode=modified_single_material_in_place`、`thermal_overridden=true`、k=120.5、cp=900.0 |
@@ -109,7 +109,7 @@ probe 运行（`material_thermal_props_probe01`）覆盖写入；原始 API 探�
 
 ### 3.1 公共算例设置（两次求解完全一致）
 
-- 夹具：`G:\ansys_work\cae_auto\probes\thermal_inputs_r01\beam_100x12x12.step`
+- 夹具：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/thermal_inputs_r01/beam_100x12x12.step`
   （由既有 `G4_thermal_generate_fixture.py` 生成），L=0.1 m，截面积 A=0.012×0.012=1.44e-4 m²，
   V=1.44e-5 m³。
 - 模板 `Steady-State Thermal`；活动单位 m/N/Pa/C/W；全局网格 2.0 mm（两次均为 1800 单元、9233 节点）。
@@ -181,13 +181,13 @@ $env:PYTHONUTF8='1'; $env:PYTHONPATH='G:\杂活儿\CAE-AUTO\src'
     `...\G4_material_thermal_verify.log`
 - 原始 ANSYS 证据（各自含 `journal.wbjn`、`journal_log.txt`、`mech_setup.py`、
   `mech_readback.py`、`results.json`、原生 `proj\proj.wbpj` 等）：
-  - `G:\ansys_work\cae_auto\probes\material_thermal_probe01\`（原始 API 探针：
+  - `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/material_thermal_probe01/`（原始 API 探针：
     `material_thermal_probe.json`、`probe_progress.txt`）
-  - `G:\ansys_work\cae_auto\probes\material_thermal_props_probe01\`
+  - `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/material_thermal_props_probe01/`
     （`material_thermal_state.json`、`results.json`、`mech_status.txt`）
-  - `G:\ansys_work\cae_auto\probes\material_thermal_default01\`
+  - `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/material_thermal_default01/`
     （`results.json`、`results_after_update.json`、`mech_status.txt`）
-  - `G:\ansys_work\cae_auto\probes\material_thermal_k12101\`
+  - `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/material_thermal_k12101/`
     （`material_thermal_state.json`、`results.json`、`results_after_update.json`、`mech_status.txt`）
 
 ## 6. 局限与未验证项

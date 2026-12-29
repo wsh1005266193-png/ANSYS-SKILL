@@ -28,7 +28,7 @@ def numeric(text: str) -> float:
 def main() -> int:
     tag = sys.argv[1] if len(sys.argv) > 1 else "r01"
     case = ROOT / "cases" / "_benchmarks" / "cantilever_static"
-    run_dir = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\benchmarks\cantilever_static") / tag
+    run_dir = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/cantilever_static") / tag
     result = run_workbench_mechanical_batch(
         run_dir,
         template="Static Structural",

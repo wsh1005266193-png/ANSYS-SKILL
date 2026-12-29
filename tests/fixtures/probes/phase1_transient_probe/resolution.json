@@ -1,0 +1,127 @@
+{
+  "active_body_ids": [
+    1
+  ],
+  "assumptions": [
+    "linear_elastic_small_deformation: 线弹性小变形；无接触/塑性/大变形选项，MSUP 线性叠加",
+    "method: msup；内部 Model.AddModalAnalysis() 建 Modal，最大 6 阶；InitialCondition.ModalEnvironmentTransientMSUPIC 链接；超过该阶数的模态未计入",
+    "damping: ConstantDampingRatio=0.02 施加在 Transient AnalysisSettings（v252 模板 Modal 阻尼属性只读）；模态分析阻尼来自模板",
+    "time: StepEndTime=0.1 s, TimeStep/Initial/Min/Max=0.01 s；Ansys Tabular Data 在相邻点之间线性插值；history 末点 t=0.1 s",
+    "excitation: force 作用于面 [362]；force 标量时间历程沿全局 +Y (direction=(0.0, 1.0, 0.0)) 施加到 YComponent，X/Z 为 0；负值允许反向",
+    "material: 单个既有材料原地覆盖 E=70000000000.0 Pa, nu=0.33, rho=2700.0 kg/m^3 (label=AL-LIKE-E70)",
+    "mesh: UseAdaptiveSizing=False + 显式 ElementSize，GenerateMesh 后回读核对",
+    "direct 不可用: v252 Transient Structural 模板 SolutionMethod 只读 ModeSuperposition（probe directapi01），v1 仅接受 method=msup"
+  ],
+  "audits": [
+    {
+      "candidate_count": 2,
+      "detail": {
+        "requested": [
+          1
+        ]
+      },
+      "mode": "body_ids",
+      "resolved_ids": [
+        1
+      ],
+      "selector": "body:beam"
+    },
+    {
+      "candidate_count": 66,
+      "detail": {
+        "axis": "X",
+        "bodies": [
+          1
+        ],
+        "extreme_raw": -50.0,
+        "selected": [
+          {
+            "area_raw": 125.0,
+            "coordinate_raw": -50.0,
+            "face_id": 368
+          }
+        ],
+        "side": "min",
+        "tolerance_raw": 1e-06
+      },
+      "mode": "body_extreme_centroid",
+      "resolved_ids": [
+        368
+      ],
+      "selector": "face:F_fixed"
+    },
+    {
+      "candidate_count": 66,
+      "detail": {
+        "axis": "X",
+        "bodies": [
+          1
+        ],
+        "extreme_raw": 0.0,
+        "selected": [
+          {
+            "area_raw": 125.0,
+            "coordinate_raw": 0.0,
+            "face_id": 362
+          }
+        ],
+        "side": "max",
+        "tolerance_raw": 1e-06
+      },
+      "mode": "body_extreme_centroid",
+      "resolved_ids": [
+        362
+      ],
+      "selector": "face:F_load"
+    }
+  ],
+  "case_file": "G:\\测试文件\\phase1_transient_probe\\case\\case.yaml",
+  "model_file": "G:\\测试文件\\phase1_transient_probe\\case\\input\\Cantilever.stp",
+  "model_sha256": "fc974e00c4d1fd26d7618bcd55e40b69f06ff8ce40faae7576276630b6f5a13a",
+  "setup": {
+    "active_body_indices": [
+      1
+    ],
+    "damping_ratio": 0.02,
+    "element_size_mm": 2.0,
+    "end_time_s": 0.1,
+    "excitation": {
+      "face_ids": [
+        362
+      ],
+      "history": [
+        {
+          "time_s": 0.0,
+          "value": 0.0
+        },
+        {
+          "time_s": 0.05,
+          "value": 100.0
+        },
+        {
+          "time_s": 0.1,
+          "value": 100.0
+        }
+      ],
+      "type": "force"
+    },
+    "fixed_face_ids": [
+      368
+    ],
+    "force_direction": [
+      0.0,
+      1.0,
+      0.0
+    ],
+    "material": {
+      "density_kg_m3": 2700.0,
+      "label": "AL-LIKE-E70",
+      "poisson_ratio": 0.33,
+      "youngs_modulus_Pa": 70000000000.0
+    },
+    "maximum_modes": 6,
+    "method": "msup",
+    "result_prefix": "tr_cantilever_transient",
+    "time_step_s": 0.01
+  }
+}

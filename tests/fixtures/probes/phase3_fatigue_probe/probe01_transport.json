@@ -1,0 +1,11 @@
+{
+  "returncode": 0,
+  "timed_out": false,
+  "duration_s": 100.688,
+  "round_dir": "G:\\ansys_work\\cae_auto\\phase3_fatigue_probe\\fatigue_probe01",
+  "done": true,
+  "failed_marker": false,
+  "journal_log": "----- journal start 2026-12-19 01:10:13 -----\nROUND_DIR=G:\\ansys_work\\cae_auto\\phase3_fatigue_probe\\fatigue_probe01\nTEMPLATE=Static Structural\n[OK] created target system SYS\nImportFile new systems=['Geometry']\n[OK] geometry shared into SYS\n[OK] saved before Model update\n[OK] target Update for geometry import completed\n[..] sending Mechanical setup script, chars=19595\nMechanical setup status=OK\n[OK] setup completed in 50.5s\n[OK] model.Exit after setup\n[OK] target Update (solve/persist) completed in 0.1s\n[..] readback script sent, chars=6427\n[OK] readback sent and model exited\n----- journal DONE in 61.6s -----\n",
+  "stdout_path": "G:\\ansys_work\\cae_auto\\phase3_fatigue_probe\\fatigue_probe01\\workbench_stdout.log",
+  "stderr_path": "G:\\ansys_work\\cae_auto\\phase3_fatigue_probe\\fatigue_probe01\\workbench_stderr.log"
+}

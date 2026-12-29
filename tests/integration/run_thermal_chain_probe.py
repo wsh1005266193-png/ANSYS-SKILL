@@ -2,11 +2,11 @@
 
 Example (from the ANSYS-SKILL repo root):
 
-    .\\.venv\\Scripts\\python.exe tests\\integration\\run_thermal_chain_probe.py ^
-        --case "G:\\测试文件\\phase2_thermal_probe\\chain_case\\case.yaml" ^
-        --inventory "G:\\测试文件\\phase2_thermal_probe\\chain_case\\observed_inventory.json" ^
-        --run-dir "G:\\ansys_work\\cae_auto\\phase2_thermal_probe\\chain_r01" ^
-        --output "G:\\测试文件\\phase2_thermal_probe\\chain_r01_summary.json"
+    .\\ANSYS_cae_wish\\Scripts\\python.exe tests\\integration\\run_thermal_chain_probe.py ^
+        --case "G:/AI/01_git/MAVIS/ANSYS-SKILL/tests/fixtures/probes/phase2_thermal_probe//chain_case//case.yaml" ^
+        --inventory "G:/AI/01_git/MAVIS/ANSYS-SKILL/tests/fixtures/probes/phase2_thermal_probe//chain_case//observed_inventory.json" ^
+        --run-dir "G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto//phase2_thermal_probe//chain_r01" ^
+        --output "G:/AI/01_git/MAVIS/ANSYS-SKILL/tests/fixtures/probes/phase2_thermal_probe//chain_r01_summary.json"
 
 ``--preview`` only resolves + renders scripts offline (no ANSYS launch).
 """

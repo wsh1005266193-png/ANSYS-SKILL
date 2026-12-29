@@ -49,7 +49,7 @@
 
 ## 4. v252 真机探针证据（2026-12-28）
 
-探针脚本与结果在 `G:\AI_results\ANSYS-SKILL\probes\batch3_20261228\`（工作区外；未进仓库）：
+探针脚本与结果在 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/probes/batch3_20261228/`（工作区外；未进仓库）：
 
 | 项 | 实测结论 |
 |---|---|

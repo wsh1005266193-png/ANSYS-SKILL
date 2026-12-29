@@ -12,10 +12,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-LEGACY_RUN_ROOT = r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases"
-LEGACY_STUDY_ROOT = r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\studies"
-LEGACY_MESH_RUN_ROOT = r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\mesh"
-LEGACY_LOCK_PATH = r"G:\AI\01_projects\simulation-automation\ansys_work\.cae_auto_solver.lock"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_WORK_ROOT = _REPO_ROOT / "ansys_work"
+LEGACY_RUN_ROOT = str(_WORK_ROOT / "cae_auto" / "cases")
+LEGACY_STUDY_ROOT = str(_WORK_ROOT / "cae_auto" / "studies")
+LEGACY_MESH_RUN_ROOT = str(_WORK_ROOT / "cae_auto" / "mesh")
+LEGACY_LOCK_PATH = str(_WORK_ROOT / ".cae_auto_solver.lock")
 
 ENV_RUN_ROOT = "CAE_AUTO_RUN_ROOT"
 ENV_STUDY_ROOT = "CAE_AUTO_STUDY_ROOT"

@@ -71,7 +71,7 @@ workflow:
 | `templates/mesh_structural_template.yaml`、`templates/mesh_thermal_solid_template.yaml` | `mesh-structural` / `mesh-thermal` | 独立网格 spec（非 CaseSpec，不走 `run_case`） |
 
 - 新增模板的 `selection_rules` 均为占位别名（`REPLACE_WITH_REAL_BODY_NAME` / face ID 1、2 等），运行前必须 `inventory` 并用真实 body/face ID 替换；`plan` 可先把缺失规则/范围问题列出来。
-- 完整示例还可见 `cases/_benchmarks/prestressed_rv_case/case.yaml`；真机测试文件在 `G:\AI\04_tests\prestressed_rv_case\`（外部证据，不入库）。
+- 完整示例还可见 `cases/_benchmarks/prestressed_rv_case/case.yaml`；真机测试文件在 `G:/AI/01_git/MAVIS/ANSYS-SKILL/tests/fixtures/probes/prestressed_rv_case/`（外部证据，不入库）。
 
 ## 3. 基线链（v0.6.0：`static_structural → modal → random_vibration`）的物理语义与 v252 实测事实
 
@@ -99,7 +99,7 @@ workflow:
 - 网格默认 `--element-size-mm 2.0`，可经 `run-case --element-size-mm` 修改；v0.6.1 起显式关闭自适应尺寸并回读实际值，请求与实际不一致即 setup FAIL。
 - 线性随机振动、基础激励、正 X/Y/Z 方向；PSD 幅值必须严格为正。
 - 模态频率可从 `solve_out_modal.txt` 用 `cae_auto.ansys.modal_random.extract_modal_frequencies` 解析。
-- v0.13.0 起多体装配件可用简化梁 `bolts` 连接（自动抑制两零件间自动 ContactRegion，不做螺纹/摩擦/预紧非线性）；不用螺栓的多体默认接触行为仍未做专门验证。v0.13.0 真机证据：`G:\AI\04_tests\dz098_prestressed_rv_20261222\runs\dz098_prestressed_rv\r02`（双材料 5052-H34/6061-T651 + 20×M2.5 梁螺栓 + −Z 1g → 预应力模态 → Z 向 PSD，三分析 Solved、readback OK）。
+- v0.13.0 起多体装配件可用简化梁 `bolts` 连接（自动抑制两零件间自动 ContactRegion，不做螺纹/摩擦/预紧非线性）；不用螺栓的多体默认接触行为仍未做专门验证。v0.13.0 真机证据：`G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/dz098_prestressed_rv_20261222/runs/dz098_prestressed_rv/r02`（双材料 5052-H34/6061-T651 + 20×M2.5 梁螺栓 + −Z 1g → 预应力模态 → Z 向 PSD，三分析 Solved、readback OK）。
 
 ## 5. 缺省条件拟定（agent 侧流程）
 
@@ -193,5 +193,5 @@ workflow:
 
 - 模板：`templates/transient_thermal_template.yaml`、`steady_thermal_transient_thermal_template.yaml`、`static_modal_harmonic_response_template.yaml`、`static_modal_response_spectrum_srs_template.yaml`、`static_modal_transient_structural_template.yaml`、`static_transient_structural_template.yaml`、`shared_model_template.yaml`（占位 `selection_rules`，契约校验通过）。
 - 基准：`cases/_benchmarks/` 下同名 11 个 benchmark（case.yaml + input + observed_inventory.json；`preview_case` 均 `run_once`）；`scripts/release_check.py` 新增 11 个 flow，`scripts/precheck_gate.py` 预检矩阵扩大到 22 checks。
-- 真机回归：`scripts/release_check.py --workspace G:/AI/04_tests/v131_release_20261224 --flows transient_thermal, transient_thermal_hist, steady_transient_thermal, static_transient_structural, static_modal_harmonic, static_modal_srs, static_modal_transient, shared_static_steady, shared_steady_transient, shared_static_modal, shared_modal_transient` 11/11 passed（矩阵 `G:/AI/04_tests/v131_release_20261224/release_matrix/verified_matrix_2026-12-24_030030.md` / `G:/AI/04_tests/v131_release_20261224/release_matrix/verified_matrix_2026-12-24_030030.json`）。
-- 旧流程回归：`scripts/release_check.py --workspace G:/AI/04_tests/v131_release_existing_20261224 --flows static_cantilever, static_bolts, multimaterial, thermal_material, thermal_coupled, prestressed_rv, rv, shock_srs, mesh_structural` 9/9 passed（矩阵 `G:/AI/04_tests/v131_release_existing_20261224/release_matrix/verified_matrix_2026-12-24_031933.md` / `G:/AI/04_tests/v131_release_existing_20261224/release_matrix/verified_matrix_2026-12-24_031933.json`），legacy 兼容路径通过。
+- 真机回归：`scripts/release_check.py --workspace G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/v131_release_20261224 --flows transient_thermal, transient_thermal_hist, steady_transient_thermal, static_transient_structural, static_modal_harmonic, static_modal_srs, static_modal_transient, shared_static_steady, shared_steady_transient, shared_static_modal, shared_modal_transient` 11/11 passed（矩阵 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/v131_release_20261224/release_matrix/verified_matrix_2026-12-24_030030.md` / `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/v131_release_20261224/release_matrix/verified_matrix_2026-12-24_030030.json`）。
+- 旧流程回归：`scripts/release_check.py --workspace G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/v131_release_existing_20261224 --flows static_cantilever, static_bolts, multimaterial, thermal_material, thermal_coupled, prestressed_rv, rv, shock_srs, mesh_structural` 9/9 passed（矩阵 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/v131_release_existing_20261224/release_matrix/verified_matrix_2026-12-24_031933.md` / `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/v131_release_existing_20261224/release_matrix/verified_matrix_2026-12-24_031933.json`），legacy 兼容路径通过。

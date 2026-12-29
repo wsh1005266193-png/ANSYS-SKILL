@@ -28,11 +28,16 @@ ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005
 
 ## 快速使用
 
-推荐 Windows + Python 3.12。仓库根目录若没有 `.venv`，先创建并安装依赖：
+推荐 Windows + Python 3.12。仓库根目录若没有 `ANSYS_cae_wish`，或需要重建环境，使用安全重建脚本（不要直接在仓库根执行 `py -3.12 -m venv ANSYS_cae_wish`：本机仓库根继承 Low Mandatory Level ACL，会导致 .NET/`clr` 加载失败）：
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+py -3.12 -X utf8 scripts\rebuild_env.py
+```
+
+脚本会在仓库外同卷父目录创建临时 venv、用 `--no-cache-dir` 安装 `requirements.txt`、校验版本/导入/`clr`/`pip check` 后原子替换现有 `ANSYS_cae_wish`，失败会保留旧环境。已有环境更新依赖可直接：
+
+```powershell
+.\ANSYS_cae_wish\Scripts\python.exe -m pip install --no-cache-dir -r requirements.txt
 ```
 
 依赖分层：`pyproject.toml` 核心依赖仅 `pydantic` + `PyYAML`；PyAnsys / 可视化 / 测试 / 夹具生成在 extras（`ansys`、`fluent`、`test`、`dev`）。以下命令均在仓库根目录执行：
@@ -40,7 +45,7 @@ py -3.12 -m venv .venv
 ```powershell
 $env:PYTHONUTF8='1'
 $env:PYTHONPATH="$PWD\src"
-$py = "$PWD\.venv\Scripts\python.exe"
+$py = "$PWD\ANSYS_cae_wish\Scripts\python.exe"
 & $py -m pytest -q tests\unit
 
 # 门 1：建 study（<study-root>\<study-id>\：01_geometry、02_inventory、03_case/case.yaml、study.json）
@@ -72,7 +77,7 @@ $py = "$PWD\.venv\Scripts\python.exe"
 & $py -X utf8 -m cae_auto.cli export-viz <run_dir>
 ```
 
-`run-case` 默认把重型运行证据写到 ASCII 外部运行目录（`G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases\<case_id>\<run_id>`）；`--study <study>` 时写到 `<study>\runs\<case_id>\<run_id>` 并登记 `study.json`。本地 `.venv/`、`logs/`、缓存与原始许可明细不入库。
+`run-case` 默认把重型运行证据写到 ASCII 外部运行目录（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/<case_id>\<run_id>`）；`--study <study>` 时写到 `<study>\runs\<case_id>\<run_id>` 并登记 `study.json`。本地 `ANSYS_cae_wish/`、`logs/`、缓存与原始许可明细不入库。
 
 ## 内容
 
@@ -99,7 +104,7 @@ templates/                            # 单路由 / 组合链 / 装配 / 网格 
 cases/_benchmarks/                    # 真实夹具与契约样例（含各链与 shared_model 基准）
 cases/mesh/                           # 结构 / 热固体网格基准 spec 与参考件
 tests/unit/, tests/integration/       # 离线单测与真实求解驱动
-scripts/                              # precheck_gate / release_check / build_review_bundle 等门禁与打包脚本
+scripts/                              # precheck_gate / release_check / build_review_bundle / rebuild_env 等门禁、打包与环境脚本
 docs/                                 # 使用与链文档、ADR、SELECTION_REVIEW.md、证据矩阵与路线图
 GLOSSARY.md                           # 术语表
 subskills/sim-geom-opt/               # 几何前处理子技能（独立 venv）
@@ -109,7 +114,7 @@ LICENSE                               # MIT License
 
 ## 同步
 
-本仓库为私有 `wsh1005266193-png/ANSYS-SKILL`；`G:\AI\01_projects\agent-tooling\MAVIS` 通过子模块 `ANSYS-SKILL` 引用。**MAVIS 里的子模块仅作发布引用指针，不承载第二份源码**：更新时先推送本仓库 main，再在 MAVIS 更新该子模块指针即可。几何前处理子技能位于本仓库 `subskills/sim-geom-opt/`，不再单独作为子模块维护。
+本仓库为私有 `wsh1005266193-png/ANSYS-SKILL`；`G:/AI/01_git/MAVIS` 通过子模块 `ANSYS-SKILL` 引用。**MAVIS 里的子模块仅作发布引用指针，不承载第二份源码**：更新时先推送本仓库 main，再在 MAVIS 更新该子模块指针即可。几何前处理子技能位于本仓库 `subskills/sim-geom-opt/`，不再单独作为子模块维护。
 
 ## 许可证
 

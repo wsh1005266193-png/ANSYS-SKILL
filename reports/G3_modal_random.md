@@ -2,7 +2,7 @@
 
 - 日期：2026-12-17（Asia/Shanghai）
 - 结论：**通过（受控基准，64/64 检查通过）**
-- 真实运行目录：`G:\ansys_work\cae_auto\benchmarks\modal_random\r02`
+- 真实运行目录：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/modal_random/r02`
 - 本机环境：第三方整合 ANSYS 2025 R2（v252）；通过项目唯一入口 `cae_auto.ansys.run_workbench_mechanical_batch` 和 `SolverLease` 启动，未直接调用 RunWB2，未修改许可。
 
 ## 1. 本轮实现
@@ -144,7 +144,7 @@ benchmark_exit=0
 
 ## 6. 审计说明：r01 验证器误报
 
-首轮真实运行 `G:\ansys_work\cae_auto\benchmarks\modal_random\r01` 同样由真实 ANSYS 求解成功，求解数值和 r02 完全一致；但首版验证脚本退出码为 `4`，原因是验证器的两个文本匹配缺陷，不是求解失败：
+首轮真实运行 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/modal_random/r01` 同样由真实 ANSYS 求解成功，求解数值和 r02 完全一致；但首版验证脚本退出码为 `4`，原因是验证器的两个文本匹配缺陷，不是求解失败：
 
 1. 把只适用于模态求解日志的 `*** FREQUENCIES FROM` 解析器误用到随机振动日志的 `FREQUENCIES USED FOR RANDOM VIBRATION SOLUTION` 表；
 2. `PSD TYPE` 正则漏掉了实际日志中的 `TABLE NUMBER 1`。
@@ -166,4 +166,4 @@ benchmark_exit=0
 - 集成脚本：`tests/integration/run_modal_rv_benchmark.py`
 - 单测：`tests/unit/test_modal_random.py`（`49 passed`）
 - 报告/证据：`reports/G3_modal_random.md`、`reports/G3_modal_random_transport.json`、`reports/G3_modal_random_metrics.json`、`reports/G3_modal_random_run.log`、`reports/G3_modal_random_run_r01_harness_parser_bug.log`、`reports/G3_modal_random_unit_tests.txt`
-- 原始运行：`G:\ansys_work\cae_auto\benchmarks\modal_random\r02`（正式通过）；`r01`（求解成功但验证器首版误报，保留审计）；`probe01`、`probe02`（受锁 API 探针）
+- 原始运行：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/benchmarks/modal_random/r02`（正式通过）；`r01`（求解成功但验证器首版误报，保留审计）；`probe01`、`probe02`（受锁 API 探针）

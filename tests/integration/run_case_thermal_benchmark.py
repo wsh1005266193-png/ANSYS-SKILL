@@ -51,7 +51,7 @@ from cae_auto.planning.thermal_resolver import (  # noqa: E402
 )
 
 CASE_DIR = ROOT / "cases" / "_benchmarks" / "thermal_case"
-RUN_ROOT = Path(r"G:\AI\01_projects\simulation-automation\ansys_work\cae_auto\cases\thermal_case")
+RUN_ROOT = Path(r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/thermal_case")
 REPORT_DIR = ROOT / "reports"
 
 _NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")

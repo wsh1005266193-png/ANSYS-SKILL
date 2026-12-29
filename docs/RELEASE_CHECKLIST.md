@@ -6,10 +6,10 @@
 ## 1. 离线门禁（无 ANSYS 可执行）
 
 ```powershell
-cd G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL
-.\.venv\Scripts\python.exe -m pytest tests\unit -q
-.\.venv\Scripts\python.exe scripts\precheck_gate.py
-.\.venv\Scripts\python.exe -m cae_auto.cli doctor
+cd G:/AI/01_git/MAVIS\ANSYS-SKILL
+.\ANSYS_cae_wish\Scripts\python.exe -m pytest tests\unit -q
+.\ANSYS_cae_wish\Scripts\python.exe scripts\precheck_gate.py
+.\ANSYS_cae_wish\Scripts\python.exe -m cae_auto.cli doctor
 ```
 
 - `pytest tests\unit`：全量通过；`requires_ansys` 标记的真实 RST/IronPython 用例在无环境时 skip，不视为失败。
@@ -19,25 +19,26 @@ cd G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL
 ## 2. 真机门禁（Windows + ANSYS v252）
 
 ```powershell
-# 真机工作区必须位于 G:\AI\04_tests\release_<date>（不得覆盖旧证据）
-$py = "G:\AI\01_projects\agent-tooling\MAVIS\ANSYS-SKILL\.venv\Scripts\python.exe"
-& $py scripts\release_check.py --workspace G:\AI\04_tests\release_20261223
+# 真机工作区必须位于 G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/release_<date>（不得覆盖旧证据）
+$py = "G:/AI/01_git/MAVIS\ANSYS-SKILL\ANSYS_cae_wish\Scripts\python.exe"
+& $py scripts\release_check.py --workspace G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/release_20261223
 ```
 
 - 脚本必须检测 `AWP_ROOT252` 与 `Framework\bin\Win64\RunWB2.exe`；缺失时退出码 2、`status=unavailable`，不执行任何流程，不写“通过”矩阵。
 - 默认流程：`static_cantilever`、`static_bolts`、`multimaterial`、`thermal_material`、`thermal_coupled`、`prestressed_rv`、`rv`、`shock_srs`、`mesh_structural`（可用 `--flows` 选择子集，`--list` 查看）。
 - v1.3.1 新增流程（默认矩阵共 20 条）：`transient_thermal`、`transient_thermal_hist`、`steady_transient_thermal`、`static_transient_structural`、`static_modal_harmonic`、`static_modal_srs`、`static_modal_transient`、`shared_static_steady`、`shared_steady_transient`、`shared_static_modal`、`shared_modal_transient`；对应 benchmark 在 `cases/_benchmarks/<flow 名>/`，`precheck_gate.py` 预检矩阵同步覆盖 11 个新 benchmark（22 checks）。
 - 产物：`<workspace>\release_matrix\verified_matrix_<date>_<time>.json/.md`（flow / status / last_pass_version / commit / date / evidence path / notes）。任一流程失败或超时退出码 1。
-- 真机专项（手册另记在 `G:\AI\04_tests\dz097_remediation_20261223\README.md`）：热静力链 `unit_sync.py`/`StandardNMM`、N1 `balanced`/`AspectRatio` 探针、DZ097 T1 增加模态阶数、T2 仅盖板 R1.7 孔面局部加密三档；结论按实际结果写入，不追阈值造假。
+- 真机专项（手册另记在 `G:/AI/01_git/MAVIS/ANSYS-SKILL/evidence/dz097_remediation_20261223/README.md`）：热静力链 `unit_sync.py`/`StandardNMM`、N1 `balanced`/`AspectRatio` 探针、DZ097 T1 增加模态阶数、T2 仅盖板 R1.7 孔面局部加密三档；结论按实际结果写入，不追阈值造假。
 - 将真机通过记录同步到 `docs/VERIFIED_MATRIX.md`（只写有证据的版本/commit/日期/路径）。
 
 ## 3. 版本与提交（需用户明确授权）
 
 1. 更新 `VERSION`、`pyproject.toml`、`src/cae_auto/__init__.py`、`CHANGELOG.md`；运行全量离线门禁与真实矩阵。
-2. `git status` 确认只含预期修改（不得带入 `.workbuddy/`、临时证据、`.venv/`）。
-3. 得到用户授权后 commit，并在目标版本打 annotated tag；推送前确认远端与分支。
-4. 父仓库 `MAVIS` 的子模块指针按发布流程更新；`G:\AI` 指向文件（README/索引/技能目录等）同步到同一版本号。
-5. 归档包/评审包只读冻结；旧评审包与既有证据不得重写。
+2. 更新受本次改动影响的 `docs/` 能力文档及其“适用版本”：按 `CHANGELOG.md` 本次条目涉及的模块同步对应文档（带“适用版本”头的现有 `docs/MESHING.md`、`docs/GEOMETRY_OPTIMIZATION.md`）；文档已落后多个版本时把中间版本遗漏的改动一并补齐，不要只改版本号；未受影响的文档不动。
+3. `git status` 确认只含预期修改（不得带入 `.workbuddy/`、临时证据、`ANSYS_cae_wish/`）。
+4. 得到用户授权后 commit，并在目标版本打 annotated tag；推送前确认远端与分支。
+5. 父仓库 `MAVIS` 的子模块指针按发布流程更新；`G:\AI` 指向文件（README/索引/技能目录等）同步到同一版本号。
+6. 归档包/评审包只读冻结；旧评审包与既有证据不得重写。
 
 ## 4. 评审/发布包（E6）
 

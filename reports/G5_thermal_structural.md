@@ -20,7 +20,7 @@
     各自 `SolverFilesDirectory/solve.out` 到运行目录）。
   - `render_thermal_structural_journal(...)`：两系统 Workbench journal 渲染器。
   - `run_thermal_structural_coupled(...)`：与 `run_workbench_mechanical_batch` 等价的**同租约包装器**：
-    同一 `SolverLease`（`G:\ansys_work\.cae_auto_solver.lock`，holder=`cae_auto:<run_dir.name>`）、
+    同一 `SolverLease`（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/.cae_auto_solver.lock`，holder=`cae_auto:<run_dir.name>`）、
     同一 `workbench_executable(version)`/`RunWB2.exe -B -R`、全新 ASCII 运行目录、`journal_log.txt`/
     `DONE`/`FAILED` 证据契约、超时 `taskkill /PID <pid> /T /F`。返回 `WorkbenchBatchResult`。
   - 纯函数：`bar_free_expansion_1d(...)`（解析基准）、`parse_quantity_string`、`relative_error`。
@@ -31,10 +31,10 @@
 - 报告：`reports/G5_thermal_structural*.md|json|log`（见第 6 节）。
 - 原始证据目录（均含 `journal.wbjn`、`journal_log.txt`、`mech_setup.py`、`mech_readback.py`、
   `results.json`、`results_after_update.json`、`proj\proj.wbpj`、`solve_out_*.txt` 等）：
-  - `G:\ansys_work\cae_auto\probes\thermal_struct_link_r01`：失败探针（保留：API 判别陷阱）。
-  - `G:\ansys_work\cae_auto\probes\thermal_struct_link_r02`：成功诊断探针（仅建链+配置+网格，不求解）。
-  - `G:\ansys_work\cae_auto\probes\thermal_struct_solve_r01`：**真实顺序耦合求解 #1**。
-  - `G:\ansys_work\cae_auto\probes\thermal_struct_solve_r02`：**真实顺序耦合求解 #2（复现）**。
+  - `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/thermal_struct_link_r01`：失败探针（保留：API 判别陷阱）。
+  - `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/thermal_struct_link_r02`：成功诊断探针（仅建链+配置+网格，不求解）。
+  - `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/thermal_struct_solve_r01`：**真实顺序耦合求解 #1**。
+  - `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/thermal_struct_solve_r02`：**真实顺序耦合求解 #2（复现）**。
 
 未修改 `src/cae_auto/ansys/__init__.py`（集成时由 lead 导出新类/函数）。
 
@@ -42,7 +42,7 @@
 
 ### 2.1 建链（Workbench 层）
 
-- 复用了 `G:\ansys_work\m0\l1_link_modal` 的模板建链模式：先 `ImportFile(FilePath=STEP)` 得到
+- 复用了 `G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/m0/l1_link_modal` 的模板建链模式：先 `ImportFile(FilePath=STEP)` 得到
   `Geometry` 系统，再用 `CreateSharesConnection` 把 Geometry 共享进 `Steady-State Thermal` 模板系统
   （`SYS`），`thermal.Update()` 完成几何导入；然后：
 
@@ -103,7 +103,7 @@
 
 ## 3. 基准设置与解析解
 
-夹具：`G:\ansys_work\cae_auto\probes\thermal_inputs_r01\beam_100x12x12.step`
+夹具：`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/thermal_inputs_r01/beam_100x12x12.step`
 （100×12×12 mm 单实体矩形杆，材料为模型默认 `Structural Steel`，**未修改任何材料参数**）。
 
 - 尺寸：`L=0.1 m`，`A=0.012×0.012=1.44e-4 m²`，`V=1.44e-5 m³`；X 向长，x∈[0, 0.1] m。
@@ -230,8 +230,8 @@ config = ThermalStructuralSetup(
     reference_temperature_C=25.0, result_prefix="thermal_struct",
 )
 result = run_thermal_structural_coupled(
-    r"G:\ansys_work\cae_auto\probes\<fresh_ascii_tag>",
-    geometry_file=r"G:\ansys_work\cae_auto\probes\thermal_inputs_r01\beam_100x12x12.step",
+    r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/<fresh_ascii_tag>",
+    geometry_file=r"G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/probes/thermal_inputs_r01/beam_100x12x12.step",
     config=config, timeout_s=1800, setup_timeout_s=420, lease_timeout_s=7200,
 )
 ```

@@ -26,6 +26,7 @@ if str(SRC_ROOT) not in sys.path:
 _SKIP_DIRS = {
     ".git",
     ".venv",
+    "ANSYS_cae_wish",
     "__pycache__",
     ".pytest_cache",
     ".mypy_cache",
