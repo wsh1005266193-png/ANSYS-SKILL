@@ -1170,3 +1170,33 @@ def test_multilevel_non_asymptotic_recomputes_with_fs_three(
     assert rec["gci_fine_pct"] == pytest.approx(old_fs["gci_fine_pct"] * (3.0 / 1.25))
     assert rec["gci_fine_pct"] > old_fs["gci_fine_pct"]
     assert result["gci"]["config"]["fs_multi_non_asymptotic"] == 3.0
+
+
+def test_study_inventory_fallback_when_case_not_under_03_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_dir = tmp_path / "case_at_root"
+    case_dir.mkdir()
+    case_path, _ = _write_case(case_dir, with_inventory=False)
+    study = tmp_path / "study"
+    (study / "02_inventory").mkdir(parents=True)
+    (study / "study.json").write_text(
+        json.dumps({"schema_version": "1.0", "study_id": "s1"}), encoding="utf-8"
+    )
+    inv = study / "02_inventory" / "observed_inventory.json"
+    inv.write_text(json.dumps({"schema_version": "1.0", "bodies": []}), encoding="utf-8")
+    calls = _install_fake_run_case(
+        monkeypatch, metrics_by_level={1: {"stress": 1.0}, 2: {"stress": 1.001}}
+    )
+    res = run_mesh_convergence(
+        case_path,
+        run_id="convS",
+        run_root=tmp_path / "runs",
+        study_dir=study,
+        levels=2,
+        allow_model_default_material=True,
+    )
+    assert res["status"] == "succeeded"
+    assert len(calls) == 2
+    assert all(Path(c["inventory_path"]).resolve() == inv.resolve() for c in calls)
+    assert all(c.get("allow_model_default_material") is True for c in calls)

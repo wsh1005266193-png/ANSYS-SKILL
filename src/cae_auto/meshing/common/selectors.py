@@ -14,6 +14,8 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping, Sequence
 
+from cae_auto._utils import require_finite_number as _finite_number
+
 from .geometry import RAW_LENGTH_UNITS_TO_MM, validate_raw_length_unit
 
 SELECTOR_RULES = (
@@ -38,15 +40,6 @@ _CENTROID_RULES = frozenset({"centroid_axis_le", "centroid_axis_ge"})
 _ALLOWED_KEYS = frozenset({"rule", "value", "size_mm", "behavior", "axis"})
 _AXES = ("x", "y", "z")
 _BEHAVIORS = ("soft", "hard")
-
-
-def _finite_number(value: Any, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{label} 必须是数值，实际 {value!r}")
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError(f"{label} 必须是有限数，实际 {value!r}")
-    return number
 
 
 def _positive(value: Any, label: str) -> float:

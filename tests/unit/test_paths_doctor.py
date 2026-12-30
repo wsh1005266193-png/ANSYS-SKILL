@@ -187,3 +187,19 @@ def test_defaults_yaml_documents_env_overrides() -> None:
         "lock_file": "CAE_AUTO_LOCK_FILE",
     }
     assert "not loaded by runtime code" in defaults["solver"]["note"]
+
+
+def test_check_environment_treats_existing_lock_file_as_writable(
+    tmp_path: Path, monkeypatch
+) -> None:
+    lock = tmp_path / "solver.lock"
+    lock.write_text("1 pid\n", encoding="ascii")
+    monkeypatch.setenv(paths.ENV_RUN_ROOT, str(tmp_path / "runs"))
+    monkeypatch.setenv(paths.ENV_STUDY_ROOT, str(tmp_path / "studies"))
+    monkeypatch.setenv(paths.ENV_MESH_RUN_ROOT, str(tmp_path / "mesh"))
+    monkeypatch.setenv(paths.ENV_LOCK_PATH, str(lock))
+    monkeypatch.delenv("AWP_ROOT252", raising=False)
+    checks = paths.check_environment()
+    by_name = {item["name"]: item for item in checks}
+    assert by_name["path:solver_lock"]["status"] == "ok"
+    assert "lock_exists=True" in by_name["path:solver_lock"]["detail"]

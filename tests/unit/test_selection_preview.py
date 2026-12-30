@@ -183,3 +183,54 @@ def test_run_selection_preview_does_not_delete_preexisting_round_dir(tmp_path: P
     with pytest.raises(FileExistsError):
         run_selection_preview(case, study_dir=study, run_id="pv01", run_root=run_root)
     assert marker.is_file(), "已存在的旧 round_dir 不能被清理掉"
+
+
+def test_run_selection_preview_cleans_preview_dir_when_save_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import cae_auto.ansys.selection_preview as sp
+    from cae_auto.ansys.workbench_batch import WorkbenchBatchResult
+
+    case = _write_case(tmp_path)
+    study = tmp_path / "study"
+    (study / "02_inventory").mkdir(parents=True)
+    (study / "02_inventory" / "observed_inventory.json").write_text(
+        json.dumps(_inventory()), encoding="utf-8"
+    )
+    run_root = tmp_path / "runs"
+    round_dir = run_root / "t_preview" / "selection_preview_pv01"
+
+    def fake_batch(*args, **kwargs):
+        round_dir.mkdir(parents=True, exist_ok=True)
+        base = round_dir / "base.png"
+        base.write_bytes(b"base")
+        (round_dir / "selection_preview_result.json").write_text(
+            json.dumps({"images": {"base": str(base), "supports": str(base)}}),
+            encoding="utf-8",
+        )
+        (round_dir / "DONE").write_text("ok", encoding="utf-8")
+        return WorkbenchBatchResult(
+            returncode=0,
+            timed_out=False,
+            duration_s=0.1,
+            round_dir=str(round_dir),
+            done=True,
+            failed_marker=False,
+            journal_log="",
+            stdout_path="",
+            stderr_path="",
+        )
+
+    class _BoomImage:
+        def save(self, *args, **kwargs):
+            raise OSError("disk full")
+
+    monkeypatch.setattr(sp, "run_workbench_mechanical_batch", fake_batch)
+    monkeypatch.setattr(
+        sp,
+        "_compose_preview_image",
+        lambda *args, **kwargs: (_BoomImage(), ["supports"], ["note"]),
+    )
+    with pytest.raises(OSError, match="disk full"):
+        run_selection_preview(case, study_dir=study, run_id="pv01", run_root=run_root)
+    assert not (study / "04_preview" / "pv01").exists()

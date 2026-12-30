@@ -62,6 +62,7 @@ from cae_auto.materials import (
 )
 from cae_auto.planning._common import (
     assert_faces_on_active,
+    dedupe_audits as _dedupe_audits,
     face_owner,
     is_finite_number as _is_finite_number,
     material_label,
@@ -167,16 +168,6 @@ def _assert_faces_on_active(
     )
 
 
-def _dedupe_audits(audits: list[SelectionAudit]) -> tuple[SelectionAudit, ...]:
-    seen: set[tuple[Any, ...]] = set()
-    out: list[SelectionAudit] = []
-    for audit in audits:
-        key = (audit.selector, audit.mode, audit.resolved_ids)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(audit)
-    return tuple(out)
 
 
 def _extract_kinds(case: CaseSpec) -> tuple[str, ...]:

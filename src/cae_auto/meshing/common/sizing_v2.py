@@ -17,6 +17,8 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping
 
+from cae_auto._utils import require_positive_number as _positive
+
 from .sizing import validate_level
 
 CURVATURE_ANGLES_BY_LEVEL_DEG = {"coarse": 45.0, "medium": 30.0, "fine": 20.0}
@@ -29,15 +31,6 @@ NODE_COEFFICIENT_BY_ELEMENT = {
     "tet10": 11.3,
     "program_controlled": 11.3,
 }
-
-
-def _positive(value: Any, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{label} 必须是数值，实际 {value!r}")
-    number = float(value)
-    if not math.isfinite(number) or number <= 0.0:
-        raise ValueError(f"{label} 必须是有限正数，实际 {value!r}")
-    return number
 
 
 def curvature_chord_mm(radius_mm: float, angle_deg: float) -> float:

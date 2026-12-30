@@ -60,10 +60,12 @@ def _module_version(name: str) -> str | None:
         return None
 
 
-def _writable_path_check(path: Path) -> tuple[str, str]:
+def _writable_path_check(path: Path, *, expect_dir: bool = True) -> tuple[str, str]:
     if path.exists():
-        if not path.is_dir():
+        if expect_dir and not path.is_dir():
             return "unavailable", f"{path} 已存在但不是目录"
+        if not expect_dir and path.is_dir():
+            return "unavailable", f"{path} 已存在但不是文件"
         if os.access(path, os.W_OK):
             return "ok", f"{path} 存在且可写"
         return "unavailable", f"{path} 存在但不可写"
@@ -196,7 +198,7 @@ def check_environment() -> list[dict[str, Any]]:
         )
 
     lock_path = get_lock_path()
-    lock_status, lock_detail = _writable_path_check(lock_path)
+    lock_status, lock_detail = _writable_path_check(lock_path, expect_dir=False)
     checks.append(
         {
             "name": "path:solver_lock",

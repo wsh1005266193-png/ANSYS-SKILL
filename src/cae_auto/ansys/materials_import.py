@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 from xml.sax.saxutils import escape
 
+from .loads import ForceLoad, GravityLoad, PressureLoad
 from .mechanical_bolts import BeamBoltEquivalent
 from .mesh_script import MeshOptions, render_mesh_block
 
@@ -359,10 +360,6 @@ class MultiMaterialStaticSetup:
             raise ValueError("element_size_mm 必须是有限正数")
         if not self.result_prefix.replace("_", "").isalnum():
             raise ValueError("result_prefix 只能含字母数字下划线")
-        # Local import avoids a module-level cycle (mechanical_static_loads
-        # imports this module for LinearElasticMaterial/build_matml_library).
-        from .mechanical_static_loads import ForceLoad, GravityLoad, PressureLoad
-
         if self.gravity is not None:
             if not isinstance(self.gravity, GravityLoad):
                 raise ValueError("gravity 必须是 GravityLoad")

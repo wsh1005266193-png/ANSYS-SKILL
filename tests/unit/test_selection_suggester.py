@@ -136,3 +136,42 @@ def test_shared_model_analysis_chain_is_flattened() -> None:
     fixed = [c for c in res["candidates"] if c["suggested_use"] == "fixed_support"]
     assert fixed
     assert "定温面" in fixed[0]["reason"]
+
+
+def test_large_diameter_suggestion_name_is_ui_safe() -> None:
+    inv = {
+        "schema_version": "1.0",
+        "bodies": [
+            {
+                "index": 0,
+                "vertices_raw": [[0.0, 0.0, 0.0], [1000.0, 1000.0, 1000.0]],
+                "faces": [
+                    {
+                        "id": 1,
+                        "surface_type": "GeoSurfaceCylinder",
+                        "area_raw": 10.0,
+                        "radius_raw": 500000.0,
+                        "centroid_raw": [500.0, 500.0, 500.0],
+                        "axis_direction_raw": [0.0, 0.0, 1.0],
+                    }
+                ],
+            }
+        ],
+    }
+    res = suggest_selections(inv)
+    holes = [c for c in res["candidates"] if c["suggested_use"] == "bolt_hole"]
+    assert holes and holes[0]["suggested_name"] == "连接孔_直径1000000"
+    assert all(ch.isalnum() or ch in "_-" or "\u4e00" <= ch <= "\u9fff" for ch in holes[0]["suggested_name"])
+
+
+def test_analysis_chain_model_instance_produces_chain_text_and_json() -> None:
+    from cae_auto.contract.models import AnalysisChainSpec
+
+    inv = _load_fixture("ui_asm_acpt_20261224.json")
+    res = suggest_selections(
+        inv,
+        analysis_chain=AnalysisChainSpec(type="shared_model", analyses=["static_structural", "steady_thermal"]),
+    )
+    assert res["analysis_chain"] == {"type": "shared_model", "analyses": ["static_structural", "steady_thermal"]}
+    fixed = [c for c in res["candidates"] if c["suggested_use"] == "fixed_support"]
+    assert any("定温面" in c["reason"] for c in fixed)

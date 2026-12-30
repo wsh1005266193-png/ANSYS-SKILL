@@ -15,7 +15,6 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from html import escape
-import hashlib
 import json
 import math
 import os
@@ -28,6 +27,10 @@ from typing import Any, Sequence, Iterator
 import uuid
 import xml.etree.ElementTree as ET
 
+from cae_auto._utils import (
+    fsync_directory as _fsync_directory,
+    sha256_file as _sha256_file,
+)
 from cae_auto.materials import (
     ENV_LIBRARY_PATH as ENV_MATERIAL_LIBRARY_PATH,
     DEFAULT_LIBRARY_PATH,
@@ -520,17 +523,6 @@ def material_from_library_entry(entry: LibraryMaterial) -> EngineeringDataMateri
     )
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while True:
-            chunk = handle.read(1024 * 1024)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _library_source_sha256(library: MaterialLibrary) -> str:
     source_path = Path(library.source_path)
     if not source_path.is_file():
@@ -554,22 +546,6 @@ def _recorded_library_sha256(xml_path: Path) -> str | None:
     if match is None:
         return None
     return match.group(1).lower()
-
-
-def _fsync_directory(directory: Path) -> None:
-    """Best-effort parent-directory fsync after os.replace (POSIX only)."""
-    if os.name == "nt":
-        return
-    try:
-        fd = os.open(str(directory), os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
 
 
 def build_library_xml(library: MaterialLibrary | None = None) -> str:

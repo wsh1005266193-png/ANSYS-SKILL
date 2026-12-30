@@ -107,6 +107,7 @@ def _unsupported_fields(case: CaseSpec) -> list[str]:
             "loads",
             "gravity",
             "thermal",
+            "transient_thermal",
             "bolts",
             "random_vibration",
             "shock",

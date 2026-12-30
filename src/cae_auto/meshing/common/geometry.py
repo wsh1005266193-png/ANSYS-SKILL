@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from cae_auto._utils import require_finite_number as _finite_number
+
 RAW_LENGTH_UNITS_TO_MM: dict[str, float] = {
     "mm": 1.0,
     "m": 1000.0,
@@ -72,15 +74,6 @@ class GeometrySummary:
             "bbox_source": self.bbox_source,
             "bbox_limitation": self.bbox_limitation,
         }
-
-
-def _finite_number(value: Any, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{label} 必须是数值，实际 {value!r}")
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError(f"{label} 必须是有限数，实际 {value!r}")
-    return number
 
 
 def _point3(value: Any, label: str) -> tuple[float, float, float]:

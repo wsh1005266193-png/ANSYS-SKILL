@@ -24,7 +24,10 @@ from typing import Any
 import yaml
 
 from cae_auto import pipeline
-from cae_auto._utils import is_finite_number as _is_finite_number
+from cae_auto._utils import (
+    fsync_directory as _fsync_directory,
+    is_finite_number as _is_finite_number,
+)
 from cae_auto.ansys.run_staging import REQUIRED_DELIVERY_FILES
 from cae_auto.contract import load_case_file
 from cae_auto.gci import evaluate_metric_gci, metric_role, summarize_gci
@@ -51,23 +54,6 @@ _NOTE = (
     "以最细相邻两档的最大相对变化是否不超过 tolerance 作为 converged 判定；"
     "不构成物理模型、边界条件或工程验收结论。"
 )
-
-
-def _fsync_directory(directory: Path) -> None:
-    """Best-effort fsync of a directory after atomic replace (POSIX only)."""
-    if os.name == "nt":
-        return
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    try:
-        fd = os.open(str(directory), flags)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -170,7 +156,10 @@ def _resolve_sizes(
 
 
 def _resolve_inventory_path(
-    case_source_path: Path, inventory_path: str | Path | None
+    case_source_path: Path,
+    inventory_path: str | Path | None,
+    *,
+    study_dir: Path | None = None,
 ) -> Path:
     if inventory_path:
         resolved = Path(inventory_path).expanduser().resolve()
@@ -182,6 +171,10 @@ def _resolve_inventory_path(
     default = case_source_path.parent / "observed_inventory.json"
     if default.is_file():
         return default
+    if study_dir is not None:
+        candidate = Path(study_dir).expanduser().resolve() / "02_inventory" / "observed_inventory.json"
+        if candidate.is_file():
+            return candidate
     if case_source_path.parent.name == "03_case":
         study_dir = case_source_path.parent.parent
         candidate = study_dir / "02_inventory" / "observed_inventory.json"
@@ -226,11 +219,16 @@ def _solver_tool_identity() -> dict[str, Any]:
     }
 
 
-def _route_identity(case: Any, raw_case_data: Mapping[str, Any]) -> dict[str, Any]:
+def _route_identity(
+    case: Any, raw_case_data: Mapping[str, Any], *, allow_model_default_material: bool = False
+) -> dict[str, Any]:
     route: str | None = None
     route_error: str | None = None
     try:
-        route = pipeline.classify_case(case)
+        if allow_model_default_material:
+            route = pipeline.classify_case(case, allow_model_default_material=True)
+        else:
+            route = pipeline.classify_case(case)
     except Exception as exc:
         # P2-8: never swallow the failure silently; surface it in the audit
         # record.  The fingerprint only hashes route/workflow so adding the
@@ -1301,6 +1299,7 @@ def run_mesh_convergence(
     study_dir: str | Path | None = None,
     reuse_from: str | Path | None = None,
     allow_reuse: bool = False,
+    allow_model_default_material: bool = False,
     operator: str | None = None,
 ) -> dict[str, Any]:
     """对 ``mesh.decision == "convergence"`` 的 case 执行多档网格收敛研究。"""
@@ -1352,7 +1351,9 @@ def run_mesh_convergence(
             f"mesh.decision 不是 convergence：{actual}；"
             "本命令只用于用户选择网格收敛研究（mesh.decision: convergence）的 case"
         )
-    inv_path = _resolve_inventory_path(bundle.source_path, inventory_path)
+    inv_path = _resolve_inventory_path(
+        bundle.source_path, inventory_path, study_dir=study_path
+    )
     sizes_source = "explicit" if sizes is not None else "derived_from_factor"
     factor_used = sizes is None
     levels_requested = len(resolved_sizes) if sizes is not None else levels
@@ -1386,7 +1387,9 @@ def run_mesh_convergence(
     case_sha256 = sha256_file(bundle.source_path)
     model_sha256 = sha256_file(bundle.model_path)
     inventory_sha256 = sha256_file(inv_path)
-    route_identity = _route_identity(case, raw_case_data)
+    route_identity = _route_identity(
+        case, raw_case_data, allow_model_default_material=allow_model_default_material
+    )
     warnings: list[str] = []
     if route_identity.get("route_error"):
         warnings.append(
@@ -1471,6 +1474,7 @@ def run_mesh_convergence(
                 run_root=run_root,
                 timeout_s=timeout_s,
                 setup_timeout_s=setup_timeout_s,
+                allow_model_default_material=allow_model_default_material,
             )
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"

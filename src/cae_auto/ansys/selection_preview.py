@@ -386,36 +386,41 @@ def run_selection_preview(
             )
 
         preview_dir.mkdir(parents=True, exist_ok=False)
-        image_out = preview_dir / "selection_preview.png"
-        composed.save(image_out, format="PNG")
-        legend = [
-            {"key": str(group["key"]), "label": str(group["label"]), "color": str(group["color"])}
-            for group in groups
-            if str(group["key"]) in drawn_keys
-        ]
-        group_summary = [
-            {
-                "key": str(group["key"]),
-                "label": str(group["label"]),
-                "color": str(group["color"]),
-                "face_count": len(group["face_ids"]),
-                "drawn": str(group["key"]) in drawn_keys,
+        try:
+            image_out = preview_dir / "selection_preview.png"
+            composed.save(image_out, format="PNG")
+            legend = [
+                {"key": str(group["key"]), "label": str(group["label"]), "color": str(group["color"])}
+                for group in groups
+                if str(group["key"]) in drawn_keys
+            ]
+            group_summary = [
+                {
+                    "key": str(group["key"]),
+                    "label": str(group["label"]),
+                    "color": str(group["color"]),
+                    "face_count": len(group["face_ids"]),
+                    "drawn": str(group["key"]) in drawn_keys,
+                }
+                for group in groups
+            ]
+            payload = {
+                "status": "ok",
+                "preview_id": run_id,
+                "image_path": str(image_out),
+                "result_path": str(preview_dir / "preview_result.json"),
+                "legend": legend,
+                "groups": group_summary,
+                "notes": notes,
             }
-            for group in groups
-        ]
-        payload = {
-            "status": "ok",
-            "preview_id": run_id,
-            "image_path": str(image_out),
-            "result_path": str(preview_dir / "preview_result.json"),
-            "legend": legend,
-            "groups": group_summary,
-            "notes": notes,
-        }
-        (preview_dir / "preview_result.json").write_text(
-            json.dumps({"schema_version": "1.0", **payload}, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+            (preview_dir / "preview_result.json").write_text(
+                json.dumps({"schema_version": "1.0", **payload}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except BaseException:
+            # 本次新建的 preview_dir 保存/写 JSON 失败时清理半成品，避免同 run_id 重试被 FileExistsError 拒绝。
+            shutil.rmtree(preview_dir, ignore_errors=True)
+            raise
         return payload
     finally:
         # 重型 Workbench 临时工程用完即清理，只留 PNG 与摘要 JSON；

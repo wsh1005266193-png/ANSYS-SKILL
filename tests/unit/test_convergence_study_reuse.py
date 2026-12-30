@@ -534,3 +534,29 @@ def test_cli_mesh_convergence_passes_study_and_reuse_flags(
     assert captured["allow_reuse"] is True
     assert captured["operator"] == "tester"
     capsys.readouterr()
+
+
+def test_register_convergence_sets_mesh_gate_convergence(tmp_path: Path) -> None:
+    from cae_auto.study import register_convergence
+
+    study = tmp_path / "study"
+    study.mkdir()
+    (study / "study.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "study_id": "s1",
+                "mesh_gate": {"decision": "ask"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    register_convergence(
+        study,
+        {"run_id": "c01", "status": "succeeded", "runs": []},
+        case_sha256="a" * 64,
+        model_sha256="b" * 64,
+        inventory_sha256="c" * 64,
+    )
+    data = json.loads((study / "study.json").read_text(encoding="utf-8"))
+    assert data["mesh_gate"] == {"decision": "convergence"}

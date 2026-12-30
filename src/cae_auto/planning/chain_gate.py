@@ -136,7 +136,7 @@ def _gate_from_entry(
             + (f"（{entry.notes}）" if entry.notes else "")
         )
     elif entry.status == STATUS_IMPLEMENTED_UNVERIFIED:
-        warnings = (
+        warnings = warnings + (
             f"chain_unverified: {entry.chain_id} 已实现但尚无 v252 真机成功证据",
         )
     return ChainGateResult(

@@ -874,3 +874,36 @@ def test_planning_monkeypatch_call_sites(monkeypatch) -> None:
     assert rv_resolved.setup.material is not None
     assert rv_resolved.setup.material.label == "PATCHED_RV_MAT"
     assert rv_resolved.setup.result_prefix == "PATCHED_PREFIX"
+
+
+def test_planning_unsupported_fields_reject_stray_transient_thermal() -> None:
+    harmonic = _import("cae_auto.planning.harmonic_resolver")
+    assert harmonic._unsupported_fields(
+        _fake_case(
+            harmonic_response=SimpleNamespace(method="msup"),
+            transient_thermal=object(),
+        )
+    ) == ["transient_thermal"]
+
+    transient = _import("cae_auto.planning.transient_resolver")
+    assert transient._unsupported_fields(
+        _fake_case(transient_thermal=object())
+    ) == ["transient_thermal"]
+
+    fatigue_mod = _import("cae_auto.planning.fatigue_resolver")
+    fatigue = SimpleNamespace(
+        loading_type="static",
+        exposure_duration_s=None,
+        frequency_selection=None,
+        spectral_method=None,
+    )
+    assert fatigue_mod._unsupported_fields(
+        _fake_case(transient_thermal=object()), fatigue
+    ) == ["transient_thermal"]
+
+    thermal_chain = _import("cae_auto.planning.thermal_chain_resolver")
+    assert ("transient_thermal", "transient_thermal") in thermal_chain._UNSUPPORTED_FIELDS
+    shared_model = _import("cae_auto.planning.shared_model_resolver")
+    assert "transient_thermal" not in [
+        attr for attr, _ in shared_model._UNSUPPORTED_FIELDS
+    ]

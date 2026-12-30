@@ -19,7 +19,12 @@ from pathlib import Path
 
 from ._iron_helpers import iron_string as _iron_string
 from .runtime import SolverLease, workbench_executable
-from .run_staging import write_runner_scripts
+from .run_staging import (
+    TARGET_UNIT_SYSTEM,
+    UNIT_SYNC_MARKER,
+    render_unit_sync_script as _render_unit_sync_script,
+    write_runner_scripts,
+)
 
 
 @dataclass(frozen=True)
@@ -85,42 +90,9 @@ def substitute_run_tokens(
     return result
 
 
-UNIT_SYNC_MARKER = "CAE-AUTO unit-system sync"
-TARGET_UNIT_SYSTEM = "StandardNMM"  # mm, kg, N, s, mV, mA (user-preferred mm/kg/s UMS)
-
-
 def render_unit_sync_script(round_dir: str | Path) -> str:
-    """Return the Mechanical script that synchronizes the project unit system.
-
-    v252 exposes ``ExtAPI.DataModel.Project.UnitSystem`` as a
-    ``UserUnitSystemType`` enum; plain string assignment raises TypeError, so the
-    enum member ``UserUnitSystemType.StandardNMM`` must be used.  The readback is
-    written to ``<round_dir>/unit_system.txt`` for the journal/pipeline evidence.
-    """
-    path = Path(round_dir).resolve()
-    if not str(path).isascii():
-        raise ValueError(f"unit sync 路径必须为 ASCII: {path}")
-    script = '''"""CAE-AUTO unit-system sync (IronPython 2.7)."""
-import os
-
-ROUND_DIR = @ROUND_DIR@
-OUT_PATH = os.path.join(ROUND_DIR, "unit_system.txt")
-try:
-    proj = ExtAPI.DataModel.Project
-    before = unicode(proj.UnitSystem)
-    if before != "StandardNMM":
-        proj.UnitSystem = UserUnitSystemType.StandardNMM
-    after = unicode(proj.UnitSystem)
-    text = "requested=StandardNMM\\nbefore=" + before + "\\nafter=" + after + "\\n"
-except Exception as exc:
-    text = "requested=StandardNMM\\nerror=" + repr(exc) + "\\n"
-fh = open(OUT_PATH, "wb")
-try:
-    fh.write(text.encode("utf-8"))
-finally:
-    fh.close()
-'''
-    return script.replace("@ROUND_DIR@", _iron_string(path))
+    """Backward-compatible wrapper: renders via this module's ``_iron_string``."""
+    return _render_unit_sync_script(round_dir, iron_string_fn=_iron_string)
 
 
 def render_workbench_journal(

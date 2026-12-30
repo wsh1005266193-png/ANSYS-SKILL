@@ -406,6 +406,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
     p_conv.add_argument("--timeout-s", type=int, default=1800)
     p_conv.add_argument("--setup-timeout-s", type=int, default=600)
     p_conv.add_argument(
+        "--allow-model-default-material",
+        action="store_true",
+        help="acknowledge routes that fall back to the imported model default material",
+    )
+    p_conv.add_argument(
         "--study",
         default=None,
         help="study directory: run under <study>/runs and register the convergence study + levels",
@@ -459,6 +464,20 @@ def _main_impl(argv: list[str] | None = None) -> int:
     register_mesh_subcommands(sub)
     _add_json_out_option(parser)
     args = parser.parse_args(argv)
+    if (
+        getattr(args, "study", None) is not None
+        and getattr(args, "run_root", None) is not None
+    ):
+        print(
+            json.dumps(
+                {
+                    "status": "rejected",
+                    "error": "--study 与 --run-root 不能同时指定：--study 已把运行目录固定为 <study>/runs",
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 2
     if args.command == "material-library":
         from . import engineering_data as ed
         from .materials import MaterialLibraryError
@@ -910,6 +929,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 study_dir=conv_study_dir,
                 reuse_from=getattr(args, "reuse_from", None),
                 allow_reuse=bool(getattr(args, "allow_reuse", False)),
+                allow_model_default_material=bool(
+                    getattr(args, "allow_model_default_material", False)
+                ),
                 operator=getattr(args, "operator", None),
                 qoi_metrics=(
                     tuple(
@@ -1064,6 +1086,17 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 shared_model_spec,
             )
 
+            if args.check is not None and args.check_shared is not None:
+                print(
+                    json.dumps(
+                        {
+                            "status": "rejected",
+                            "error": "--check 与 --check-shared 只能二选一",
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                return 2
             if args.check is not None or args.check_shared is not None:
                 kinds = [
                     item.strip()
@@ -1200,11 +1233,21 @@ def main(argv: list[str] | None = None) -> int:
     if json_out is None:
         return _main_impl(argv_list)
     buffer = io.StringIO()
-    with contextlib.redirect_stdout(buffer):
-        code = _main_impl(argv_list)
+    exit_code: int | None = None
+    try:
+        with contextlib.redirect_stdout(buffer):
+            code = _main_impl(argv_list)
+    except SystemExit as exc:
+        # argparse --help / 参数错误会在重定向内抛 SystemExit，需先取出捕获文本写回 stdout，
+        # 否则终端看不到任何输出。
+        raw_code = exc.code
+        exit_code = raw_code if isinstance(raw_code, int) else (0 if raw_code is None else 1)
+        code = exit_code
     output = buffer.getvalue()
     sys.stdout.write(output)
     sys.stdout.flush()
+    if exit_code is not None:
+        return exit_code
     try:
         _write_json_out(json_out, output)
     except OSError as exc:

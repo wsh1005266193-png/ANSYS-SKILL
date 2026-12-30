@@ -11,6 +11,8 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping
 
+from cae_auto._utils import require_positive_number as _positive
+
 from .geometry import RAW_LENGTH_UNITS_TO_MM, validate_raw_length_unit
 from .selectors import (
     _validate_inventory,
@@ -32,15 +34,6 @@ SMALL_FACE_SKIP_RATIO = 0.50
 FILLET_MIN_SIZE_MM = 0.05
 
 _DOMAINS = ("structural", "thermal_solid")
-
-
-def _positive(value: Any, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{label} 必须是数值，实际 {value!r}")
-    number = float(value)
-    if not math.isfinite(number) or number <= 0.0:
-        raise ValueError(f"{label} 必须是有限正数，实际 {value!r}")
-    return number
 
 
 def _policy_positive(policy: Mapping[str, Any], key: str, default: float) -> float:

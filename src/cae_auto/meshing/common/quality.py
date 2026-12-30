@@ -13,6 +13,8 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping
 
+from cae_auto._utils import require_finite_number as _require_number
+
 GATE_KEYS = (
     "min_element_quality",
     "min_average_element_quality",
@@ -23,15 +25,6 @@ GATE_KEYS = (
 )
 QUALITY_METRICS = ("ElementQuality", "Skewness", "AspectRatio", "JacobianRatio")
 NATIVE_GATE_METRICS = ("ElementQuality", "Skewness", "AspectRatio")
-
-
-def _require_number(value: Any, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{label} 必须是数值，实际 {value!r}")
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError(f"{label} 必须是有限数，实际 {value!r}")
-    return number
 
 
 def validate_quality_gates(gates: Any, *, label: str = "quality_gates") -> dict[str, Any]:

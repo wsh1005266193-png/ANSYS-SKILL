@@ -129,3 +129,14 @@ def test_json_out_missing_parent_directory_reports_error(
     assert "json_out_error" in captured.err
     assert not out.exists()
     assert os.path.isdir(tmp_path)
+
+
+def test_json_out_with_help_preserves_stdout_and_returns_zero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "help.json"
+    code = cli.main(["chains", "--help", "--json-out", str(out)])
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "usage" in captured.out.lower()
+    assert not out.exists()

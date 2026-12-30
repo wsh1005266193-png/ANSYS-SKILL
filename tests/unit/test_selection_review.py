@@ -545,3 +545,120 @@ def test_sync_cleans_stale_lock_and_writes_unchanged_result(
     result = json.loads((study / "04_preview" / "rv1" / "sync_result.json").read_text(encoding="utf-8"))
     assert result["applied"] is False
     assert all(item["status"] == "unchanged" for item in result["changes"])
+
+
+def test_sync_rejects_manifest_without_case_path_and_keeps_review_dir(tmp_path: Path) -> None:
+    study, case_path, run_root, review_dir = _prepare_review_dir(tmp_path)
+    manifest_path = review_dir / "review_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.pop("case_path")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="case_path"):
+        sync_selections_from_project(case_path, study_dir=study, review_id="rv1", run_root=run_root)
+    assert review_dir.exists()
+
+
+def test_sync_rejects_manifest_without_targets_and_keeps_review_dir(tmp_path: Path) -> None:
+    study, case_path, run_root, review_dir = _prepare_review_dir(tmp_path)
+    manifest_path = review_dir / "review_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["targets"] = []
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="targets"):
+        sync_selections_from_project(case_path, study_dir=study, review_id="rv1", run_root=run_root)
+    assert review_dir.exists()
+
+
+def test_study_id_of_rejects_invalid_study_json_id(tmp_path: Path) -> None:
+    study = tmp_path / "study_bad"
+    study.mkdir()
+    (study / "study.json").write_text(
+        json.dumps({"schema_version": "1.0", "study_id": "../../evil"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="study_id"):
+        sr._study_id_of(study)
+
+
+def test_sync_rejects_non_ascii_review_dir_before_side_effects(tmp_path: Path) -> None:
+    study, case_path = _make_study(tmp_path)
+    review_dir = tmp_path / "中文复核"
+    (review_dir / "proj").mkdir(parents=True)
+    project = review_dir / "proj" / "proj.wbpj"
+    project.write_text("<project/>", encoding="utf-8")
+    lock = review_dir / "proj" / "proj_files" / ".lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text("26472\nMAVIS\n", encoding="utf-8")
+    (review_dir / "review_manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "review_id": "rv1",
+                "case_path": str(case_path),
+                "project_path": str(project),
+                "targets": [{"selector": "face:F_fixed", "ns_name": "PV_F_fixed"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="ASCII"):
+        sync_selections_from_project(case_path, study_dir=study, review_dir=review_dir)
+    assert lock.exists(), "ASCII 预检失败前不能删残留锁"
+    assert not (review_dir / "sync_round").exists(), "ASCII 预检失败前不能建 sync_round"
+
+
+def test_sync_rejects_invalid_manifest_review_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    study, case_path, run_root, review_dir = _prepare_review_dir(tmp_path)
+    manifest_path = review_dir / "review_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["review_id"] = "../evil"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="review_id"):
+        sync_selections_from_project(case_path, study_dir=study, review_id="rv1", run_root=run_root)
+    assert review_dir.exists()
+
+
+def test_open_selection_review_rechecks_active_review_after_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    study, case_path = _make_study(tmp_path)
+    run_root = tmp_path / "runs"
+    active_proj = run_root / "reviews" / "study_t" / "rv-other" / "proj" / "proj.wbpj"
+
+    def fake_batch(round_dir, **kwargs):
+        rdir = Path(round_dir)
+        rdir.mkdir(parents=True)
+        (rdir / "proj").mkdir()
+        (rdir / "proj" / "proj.wbpj").write_text("<project/>", encoding="utf-8")
+        script = kwargs["mech_setup_script"]
+        line = next(item for item in script.splitlines() if item.startswith("TARGETS = json.loads("))
+        embedded = json.loads(json.loads(line[len("TARGETS = json.loads("):-1]))
+        results = {
+            "named_selections": [
+                {"ns_name": item["ns_name"], "face_ids": item["face_ids"]}
+                for item in embedded
+            ],
+            "errors": [],
+        }
+        (rdir / "review_setup_result.json").write_text(json.dumps(results), encoding="utf-8")
+        active_proj.parent.mkdir(parents=True, exist_ok=True)
+        active_proj.write_text("<project/>", encoding="utf-8")
+        os.chmod(active_proj, stat.S_IREAD)
+        return SimpleNamespace(done=True, returncode=0, timed_out=False, failed_marker=False)
+
+    monkeypatch.setattr(sr, "run_workbench_mechanical_batch", fake_batch)
+    try:
+        with pytest.raises(RuntimeError, match="已有打开的 Workbench 复核窗口"):
+            open_selection_review(
+                case_path,
+                study_dir=study,
+                review_id="rv-race2",
+                run_root=run_root,
+                launch_gui=False,
+            )
+        assert not (run_root / "reviews" / "study_t" / "rv-race2").exists()
+        assert not (study / "04_preview" / "rv-race2").exists()
+    finally:
+        os.chmod(active_proj, stat.S_IWRITE | stat.S_IREAD)

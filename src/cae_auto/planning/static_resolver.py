@@ -21,31 +21,18 @@ from cae_auto.contract.models import (
     SelectionRule,
 )
 from cae_auto.materials import MaterialLibraryError, resolve_structural_material
+from cae_auto.planning.errors import (
+    MissingExplicitMaterialProperties,
+    MissingSelectionRule,
+    SelectionResolutionError,
+    StaticMappingError,
+    UnsupportedStaticScope,
+)
 from cae_auto.planning._common import (
     assert_faces_on_active_bodies,
     material_label,
 )
 from cae_auto.planning.scope_guard import unsupported_top_level_fields
-
-
-class StaticMappingError(ValueError):
-    """Base class for contract-to-static-solver mapping errors."""
-
-
-class MissingSelectionRule(StaticMappingError):
-    pass
-
-
-class SelectionResolutionError(StaticMappingError):
-    pass
-
-
-class UnsupportedStaticScope(StaticMappingError):
-    pass
-
-
-class MissingExplicitMaterialProperties(StaticMappingError):
-    pass
 
 
 @dataclass(frozen=True)

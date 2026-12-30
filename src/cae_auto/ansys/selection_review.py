@@ -40,7 +40,7 @@ import yaml
 
 from ..contract.loader import load_case_file
 from ..paths import get_run_root
-from ..study import sha256_file, utc_now, write_json_atomic
+from ..study import sha256_file, utc_now, validate_study_id, write_json_atomic
 from .runtime import SolverLease, launch_workbench_interactive, workbench_executable
 from .selection_preview import _resolve_rule_face_ids
 from .workbench_batch import _terminate_process_tree, run_workbench_mechanical_batch
@@ -73,8 +73,8 @@ def _study_id_of(study_dir: Path) -> str:
         if isinstance(payload, dict):
             study_id = payload.get("study_id")
             if isinstance(study_id, str) and study_id.strip():
-                return study_id.strip()
-    return study_dir.name
+                return validate_study_id(study_id.strip())
+    return validate_study_id(study_dir.name)
 
 
 def _resolve_inventory(study_dir: Path, inventory_path: str | Path | None) -> Path:
@@ -883,6 +883,15 @@ def open_selection_review(
             if target["ns_name"] not in created:
                 raise RuntimeError(f"Mechanical 没有创建 NamedSelection: {target['ns_name']}")
 
+        # 批处理期间（1-2 分钟）可能有另一个并发 open 已完成并拉起了 GUI：在落证据/拉起前复核一次，
+        # 发现活跃复核则拒绝并清理本次目录（降低 TOCTOU 窗口）。
+        other_active = _find_active_review(root, study_id)
+        if other_active is not None and other_active != review_id:
+            raise RuntimeError(
+                f"已有打开的 Workbench 复核窗口（review_id={other_active}）："
+                "请先保存并关闭 Workbench 窗口，再发起新的复核"
+            )
+
         project_path = review_dir / "proj" / "proj.wbpj"
         manifest = {
             "schema_version": SCHEMA_VERSION,
@@ -968,6 +977,8 @@ def sync_selections_from_project(
         if not isinstance(review_id, str) or not _REVIEW_ID_PATTERN.match(review_id):
             raise ValueError("review_id 格式非法（字母数字开头，仅字母数字 _ . -，最长 48）")
         rdir = (root / "reviews" / study_id / review_id).resolve()
+    if not str(rdir).isascii():
+        raise ValueError(f"复核临时目录必须为 ASCII: {rdir}")
 
     manifest_path = rdir / "review_manifest.json"
     if not manifest_path.is_file():
@@ -975,15 +986,36 @@ def sync_selections_from_project(
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError("复核清单必须是 JSON 对象")
-    manifest_case = Path(str(manifest.get("case_path") or "")).expanduser()
-    if manifest_case.is_file() and manifest_case.resolve() != case_file:
+    targets = manifest.get("targets")
+    if (
+        not isinstance(targets, list)
+        or not targets
+        or any(
+            not isinstance(item, Mapping)
+            or not str(item.get("selector") or "").strip()
+            or not str(item.get("ns_name") or "").strip()
+            for item in targets
+        )
+    ):
+        raise ValueError("复核清单 targets 缺失或不合法，拒绝同步（保留复核工程）")
+    manifest_case_raw = str(manifest.get("case_path") or "").strip()
+    if not manifest_case_raw:
+        raise ValueError("复核清单缺少 case_path，拒绝同步（保留复核工程）")
+    manifest_case = Path(manifest_case_raw).expanduser()
+    if not manifest_case.is_file() or manifest_case.resolve() != case_file:
         raise ValueError("复核清单对应的不是这个 case.yaml")
     resolved_review_id = str(manifest.get("review_id") or review_id or rdir.name)
+    if not _REVIEW_ID_PATTERN.match(resolved_review_id):
+        raise ValueError(
+            f"复核清单 review_id 格式非法（字母数字开头，仅字母数字 _ . -，最长 48）: {resolved_review_id!r}"
+        )
     project_path = Path(
         str(manifest.get("project_path") or (rdir / "proj" / "proj.wbpj"))
     ).expanduser().resolve()
     if not project_path.is_file():
         raise FileNotFoundError(f"复核工程不存在: {project_path}")
+    if not str(project_path).isascii():
+        raise ValueError(f"复核工程路径必须为 ASCII: {project_path}")
 
     state = project_lock_state(project_path)
     if state == "active":

@@ -78,6 +78,7 @@ from cae_auto.ansys.shared_model import (
 )
 from cae_auto.contract import load_case_file
 from cae_auto.contract.models import CaseSpec
+from cae_auto.materials import MaterialLibraryError
 from cae_auto.quantity import (
     QUANTITY_RE as _QUANTITY_RE,
     UNIT_FACTORS as _UNIT_FACTORS,
@@ -499,6 +500,44 @@ def _apply_mesh_extras(
     return extra_metrics, "网格质量门槛未通过: " + ", ".join(failed)
 
 
+def _plan_workflow_with_confirm(
+    case: CaseSpec, *, allow_model_default_material: bool
+) -> tuple[Any | None, bool, str | None]:
+    """plan_workflow 调用；缺材料默认物性时需要确认时自动用 True 重试。
+
+    Returns ``(workflow_plan, needs_confirm, error)``：``needs_confirm=True`` 表示
+    显式物性缺失但允许模型默认材料后可以继续（应作为 ``confirm_required`` 而非 blocker）。
+    """
+    try:
+        return (
+            plan_workflow(
+                case, allow_model_default_material=allow_model_default_material
+            ),
+            False,
+            None,
+        )
+    except Exception as exc:
+        detail = str(exc)
+        if allow_model_default_material or not _needs_model_default_material(exc):
+            return None, False, detail
+    try:
+        plan = plan_workflow(case, allow_model_default_material=True)
+    except Exception as exc2:
+        return None, False, str(exc2)
+    return plan, True, None
+
+
+def _needs_model_default_material(exc: Exception) -> bool:
+    """判断 workflow 计划错误是否只是缺少材料物性（可用模型默认材料确认）。"""
+    if isinstance(getattr(exc, "__cause__", None), MaterialLibraryError):
+        return True
+    detail = str(exc)
+    return (
+        "allow_model_default_material" in detail
+        or "缺少显式 material.properties" in detail
+    )
+
+
 def preview_case(
     case_path: str | Path,
     *,
@@ -525,9 +564,14 @@ def preview_case(
     workflow_error: str | None = None
     workflow_route: str | None = None
     chain_gate = None
+    workflow_confirm_needed = False
     if case.workflow is not None:
-        try:
-            workflow_plan = plan_workflow(case, allow_model_default_material=allow_model_default_material)
+        workflow_plan, workflow_confirm_needed, workflow_error = (
+            _plan_workflow_with_confirm(
+                case, allow_model_default_material=allow_model_default_material
+            )
+        )
+        if workflow_plan is not None:
             families = [step.kind for step in workflow_plan.steps]
             workflow_dict = workflow_plan.to_dict()
             workflow_route = workflow_plan.route
@@ -536,8 +580,7 @@ def preview_case(
                 route=workflow_route,
                 workflow_kinds=[step.kind for step in workflow_plan.steps],
             )
-        except Exception as exc:
-            workflow_error = str(exc)
+        else:
             families = [step.kind for step in case.workflow]
             chain_gate = evaluate_chain_gate(case)
     else:
@@ -568,13 +611,15 @@ def preview_case(
             and chain_gate.route not in (None, "shared_model")
             and len(chain_gate.steps) >= 2
         ):
-            try:
-                workflow_plan = plan_workflow(case, allow_model_default_material=allow_model_default_material)
+            workflow_plan, workflow_confirm_needed, workflow_error = (
+                _plan_workflow_with_confirm(
+                    case, allow_model_default_material=allow_model_default_material
+                )
+            )
+            if workflow_plan is not None:
                 workflow_dict = workflow_plan.to_dict()
                 workflow_route = workflow_plan.route
                 families = [step.kind for step in workflow_plan.steps]
-            except Exception as exc:
-                workflow_error = str(exc)
     if case.bolts:
         families.append("bolt_connections")
     if not bundle.model_path.is_file():
@@ -601,6 +646,8 @@ def preview_case(
                 blockers.append("inventory 不是 JSON 对象")
     if workflow_error is not None:
         blockers.append(f"workflow: {workflow_error}")
+    if workflow_confirm_needed and "allow_model_default_material" not in required_confirmations:
+        required_confirmations.append("allow_model_default_material")
     if chain_gate is not None:
         if chain_gate.blocker:
             blockers.append(chain_gate.blocker)
@@ -644,7 +691,7 @@ def preview_case(
         and not (chain_gate and chain_gate.blocker)
     ):
         try:
-            if allow_model_default_material:
+            if allow_model_default_material or workflow_confirm_needed:
                 _build_workflow_resolved(
                     case,
                     inventory_data,
@@ -688,7 +735,10 @@ def preview_case(
     if not (chain_gate and (chain_gate.selection_required or chain_gate.blocker)):
         try:
             single_route = classify_case(
-                case, allow_model_default_material=allow_model_default_material
+                case,
+                allow_model_default_material=(
+                    allow_model_default_material or workflow_confirm_needed
+                ),
             )
         except Exception as exc:  # plan should return rejection reason, not crash
             route_error = str(exc)
@@ -793,10 +843,18 @@ def preview_case(
         recommended_command = (
             f"cae-auto mesh-convergence {case_path} --run-id <run_id>"
         )
-    elif "allow_model_default_material" in required_confirmations:
-        recommended_command = (
-            f"cae-auto run-case {case_path} --run-id <run_id> --allow-model-default-material"
-        )
+    elif (
+        next_action == "confirm_required"
+        and "allow_model_default_material" in required_confirmations
+    ):
+        if mesh_decision == "convergence":
+            recommended_command = (
+                f"cae-auto mesh-convergence {case_path} --run-id <run_id> --allow-model-default-material"
+            )
+        else:
+            recommended_command = (
+                f"cae-auto run-case {case_path} --run-id <run_id> --allow-model-default-material"
+            )
     elif next_action == "confirm_required":
         recommended_command = None
     elif next_action == "run_once":

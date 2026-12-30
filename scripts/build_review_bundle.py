@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
-import hashlib
 import json
 import shutil
 import sys
@@ -23,6 +22,8 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
+from cae_auto._utils import sha256_file as _sha256_file  # noqa: E402
+
 _SKIP_DIRS = {
     ".git",
     ".venv",
@@ -34,17 +35,6 @@ _SKIP_DIRS = {
     ".workbuddy",
     "logs",
 }
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while True:
-            chunk = handle.read(1024 * 1024)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _normalise_rel(raw: str) -> str:

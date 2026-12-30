@@ -47,9 +47,12 @@ def _vec(value: Any) -> list[float] | None:
     if not isinstance(value, (list, tuple)) or len(value) != 3:
         return None
     try:
-        return [float(value[0]), float(value[1]), float(value[2])]
+        vector = [float(value[0]), float(value[1]), float(value[2])]
     except (TypeError, ValueError):
         return None
+    if not all(math.isfinite(item) for item in vector):
+        return None
+    return vector
 
 
 def _sub(a: list[float], b: list[float]) -> list[float]:
@@ -66,7 +69,7 @@ def _norm(a: list[float]) -> float:
 
 def _unit(a: list[float]) -> list[float] | None:
     n = _norm(a)
-    if n <= 1e-12:
+    if not math.isfinite(n) or n <= 1e-12:
         return None
     return [a[0] / n, a[1] / n, a[2] / n]
 
@@ -115,6 +118,15 @@ def _radius(face: Mapping[str, Any]) -> float | None:
     except (TypeError, ValueError):
         return None
     return result if math.isfinite(result) and result > 0.0 else None
+
+
+def format_measure(value: float) -> str:
+    """稳定的十进制数字文本：最多 3 位小数、去尾零、不使用科学计数法。
+
+    用于 group_id / 建议名：避免 ``:g`` 在极大数值上丢有效数字导致碰撞或出现 ``1e+06``。
+    """
+    text = f"{float(value):.3f}".rstrip("0").rstrip(".")
+    return text or "0"
 
 
 def _surface_type(face: Mapping[str, Any]) -> str | None:
@@ -362,9 +374,9 @@ def _hole_groups(
         diameter = 2.0 * radius
         groups.append(
             _group(
-                f"hole:b{body_index}:r{radius:g}",
+                f"hole:b{body_index}:r{format_measure(radius)}",
                 "hole",
-                f"{body_label} · Ø{diameter:g} 连接孔（{len(bucket)} 处 / {len(face_ids)} 个面）",
+                f"{body_label} · Ø{format_measure(diameter)} 连接孔（{len(bucket)} 处 / {len(face_ids)} 个面）",
                 [body_index],
                 [face for face in cylinders if _face_id(face) in face_ids],
                 hole_count=len(bucket),
@@ -435,6 +447,26 @@ def group_faces(
     if not 0.0 < outer_area_fraction <= 1.0:
         raise ValueError("outer_area_fraction 必须在 (0, 1] 内")
     bodies = _bodies(inventory)
+    seen_indices: set[int] = set()
+    seen_face_ids: set[int] = set()
+    for index, body in bodies:
+        if index in seen_indices:
+            raise ValueError(f"inventory body.index 重复: {index}")
+        seen_indices.add(index)
+        raw_faces = body.get("faces")
+        if raw_faces is None:
+            continue
+        if not isinstance(raw_faces, list):
+            raise ValueError(f"inventory body.faces 必须是列表: {raw_faces!r}")
+        for face in raw_faces:
+            if not isinstance(face, Mapping):
+                continue
+            face_id = _face_id(face)
+            if face_id is None or face_id <= 0:
+                raise ValueError(f"inventory face.id 必须为正整数: {face.get('id')!r}")
+            if face_id in seen_face_ids:
+                raise ValueError(f"inventory face.id 重复: {face_id}")
+            seen_face_ids.add(face_id)
     has_types = any(
         _surface_type(face) is not None for _, body in bodies for face in _faces_of(body)
     )

@@ -60,6 +60,7 @@ from cae_auto.materials import (
 )
 from cae_auto.planning._common import (
     assert_faces_on_active,
+    dedupe_audits as _dedupe_audits,
     face_owner,
     is_finite_number as _is_finite_number,
     material_label,
@@ -113,6 +114,7 @@ _UNSUPPORTED_FIELDS = (
     ("bolts", "bolts"),
     ("random_vibration", "random_vibration"),
     ("shock", "shock"),
+    ("transient_thermal", "transient_thermal"),
     ("requested_metrics", "requested_metrics"),
     ("workflow", "workflow"),
     ("harmonic_response", "harmonic_response"),
@@ -146,18 +148,6 @@ def _assert_faces_on_active(
         error_cls=SelectionResolutionError,
         owners=owners,
     )
-
-
-def _dedupe_audits(audits: list[SelectionAudit]) -> tuple[SelectionAudit, ...]:
-    seen: set[tuple[Any, ...]] = set()
-    out: list[SelectionAudit] = []
-    for audit in audits:
-        key = (audit.selector, audit.mode, audit.resolved_ids)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(audit)
-    return tuple(out)
 
 
 def _build_static_side_for_default_material(

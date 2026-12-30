@@ -385,3 +385,22 @@ def test_run_case_study_records_snapshot_hashes_from_outcome(
     assert record["model_sha256"] == "b" * 64
     assert record["inventory_sha256"] == "c" * 64
     assert payload["status"] == "succeeded"
+
+
+def test_cli_rejects_study_and_run_root_together(tmp_path: Path, capsys) -> None:
+    study = tmp_path / "study"
+    study.mkdir()
+    (study / "study.json").write_text(
+        json.dumps({"schema_version": "1.0", "study_id": "s1"}), encoding="utf-8"
+    )
+    case = FIXTURE / "case.yaml"
+    for argv in (
+        ["run-case", str(case), "--run-id", "r1", "--study", str(study), "--run-root", str(tmp_path / "runs")],
+        ["mesh-convergence", str(case), "--run-id", "c1", "--study", str(study), "--run-root", str(tmp_path / "runs")],
+    ):
+        capsys.readouterr()
+        rc = cli.main(argv)
+        out = json.loads(capsys.readouterr().out)
+        assert rc == 2
+        assert out["status"] == "rejected"
+        assert "--run-root" in out["error"]

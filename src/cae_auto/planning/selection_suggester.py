@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Mapping
 
-from .face_grouper import group_faces
+from .face_grouper import format_measure, group_faces
 
 SCHEMA_VERSION = "1.0"
 
@@ -28,25 +28,57 @@ _USE_LABELS = {
 }
 
 
+def _chain_fields(analysis_chain: Any) -> list[str]:
+    """提取 id/type/steps/analyses；兼容 Mapping 与 Pydantic 模型（AnalysisChainSpec）。"""
+    parts: list[str] = []
+    if isinstance(analysis_chain, Mapping):
+        for key in ("analyses", "steps"):
+            value = analysis_chain.get(key)
+            if isinstance(value, (list, tuple)):
+                parts.extend(str(item) for item in value)
+        chain_id = analysis_chain.get("id")
+        chain_type = analysis_chain.get("type")
+    else:
+        for key in ("analyses", "steps"):
+            value = getattr(analysis_chain, key, None)
+            if isinstance(value, (list, tuple)):
+                parts.extend(str(item) for item in value)
+        chain_id = getattr(analysis_chain, "id", None)
+        chain_type = getattr(analysis_chain, "type", None)
+    if isinstance(chain_id, str):
+        parts.append(chain_id)
+    if isinstance(chain_type, str):
+        parts.append(chain_type)
+    return parts
+
+
 def _chain_text(analysis_chain: Any) -> str:
-    """把 analysis_chain 的各种形态（字符串 / steps 或 analyses 对象 / 数组）压成小写文本。"""
+    """把 analysis_chain 的各种形态（字符串 / steps 或 analyses 对象 / 数组 / 模型）压成小写文本。"""
     if analysis_chain is None:
         return ""
     if isinstance(analysis_chain, str):
         return analysis_chain.strip().lower()
-    if isinstance(analysis_chain, Mapping):
-        parts: list[str] = []
-        for key in ("analyses", "steps"):
-            value = analysis_chain.get(key)
-            if isinstance(value, list):
-                parts.extend(str(item) for item in value)
-        chain_id = analysis_chain.get("id")
-        if isinstance(chain_id, str):
-            parts.append(chain_id)
-        return " ".join(parts).lower()
     if isinstance(analysis_chain, (list, tuple)):
         return " ".join(str(item) for item in analysis_chain).lower()
-    return ""
+    return " ".join(_chain_fields(analysis_chain)).lower()
+
+
+def _chain_json(analysis_chain: Any) -> Any:
+    """把 analysis_chain 规范化为可 JSON 序列化的形态（保留原有字符串/数组/Mapping）。"""
+    if analysis_chain is None:
+        return None
+    if isinstance(analysis_chain, str):
+        return analysis_chain
+    if isinstance(analysis_chain, Mapping):
+        return dict(analysis_chain)
+    if isinstance(analysis_chain, (list, tuple)):
+        return list(analysis_chain)
+    data: dict[str, Any] = {}
+    for key in ("id", "type", "steps", "analyses"):
+        value = getattr(analysis_chain, key, None)
+        if value is not None:
+            data[key] = list(value) if isinstance(value, (list, tuple)) else value
+    return data or None
 
 
 def _unique_name(base: str, taken: set[str]) -> str:
@@ -188,8 +220,9 @@ def suggest_selections(
                 name = "连接孔"
             else:
                 # 建议名要能直接当 UI 面组名用（只允许中文 / 字母 / 数字 / _ / -）：
-                # 不用 Ø，小数点换成下划线，避免 UI 规范化后重名或对不上
-                size = f"{diameter:g}".replace(".", "_")
+                # 不用 Ø，小数点换成下划线，避免 UI 规范化后重名或对不上；
+                # 不用 :g，避免大直径变成 1e+06（含 +）不符合 UI 名称字符集。
+                size = format_measure(diameter).replace(".", "_")
                 name = f"连接孔_直径{size}"
             add(
                 "bolt_hole",
@@ -210,7 +243,7 @@ def suggest_selections(
 
     return {
         "schema_version": SCHEMA_VERSION,
-        "analysis_chain": analysis_chain if isinstance(analysis_chain, (str, Mapping, list)) else None,
+        "analysis_chain": _chain_json(analysis_chain),
         "degraded": degraded,
         "degraded_reason": grouped.get("degraded_reason"),
         "groups": groups,

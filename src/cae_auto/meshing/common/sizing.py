@@ -6,18 +6,11 @@ import math
 from collections.abc import Iterable
 from typing import Any, Mapping
 
+from cae_auto._utils import require_positive_number as _finite_positive
+
 from .geometry import GeometrySummary
 
 LEVELS = ("coarse", "medium", "fine")
-
-
-def _finite_positive(value: Any, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{label} 必须是数值，实际 {value!r}")
-    number = float(value)
-    if not math.isfinite(number) or number <= 0.0:
-        raise ValueError(f"{label} 必须是有限正数，实际 {value!r}")
-    return number
 
 
 def validate_level(level: str) -> str:

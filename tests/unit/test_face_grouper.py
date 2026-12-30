@@ -218,3 +218,95 @@ def test_invalid_inputs_raise_value_error() -> None:
         group_faces(None)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         group_faces({"bodies": []}, outer_area_fraction=0.0)
+
+
+def test_group_faces_ignores_non_finite_vectors_and_stays_json_serializable() -> None:
+    inv = {
+        "schema_version": "1.0",
+        "bodies": [
+            {
+                "index": 0,
+                "vertices_raw": [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]],
+                "faces": [
+                    {
+                        "id": 1,
+                        "surface_type": "GeoSurfacePlane",
+                        "area_raw": 100.0,
+                        "centroid_raw": [float("nan"), 0.0, 0.0],
+                    },
+                    {
+                        "id": 2,
+                        "surface_type": "GeoSurfaceCylinder",
+                        "area_raw": 10.0,
+                        "radius_raw": 1.0,
+                        "centroid_raw": [float("nan"), 0.0, 0.0],
+                        "axis_direction_raw": [0.0, 0.0, 1.0],
+                    },
+                    {
+                        "id": 3,
+                        "surface_type": "GeoSurfacePlane",
+                        "area_raw": 50.0,
+                        "centroid_raw": [0.0, 0.0, 0.0],
+                    },
+                ],
+            }
+        ],
+    }
+    res = group_faces(inv)
+    text = json.dumps(res, allow_nan=False)
+    assert "NaN" not in text
+    all_ids = {fid for group in res["groups"] for fid in group["face_ids"]}
+    assert {1, 2, 3} <= all_ids
+    holes = [g for g in res["groups"] if g["category"] == "hole"]
+    assert holes == []
+
+
+def test_large_radius_hole_group_ids_do_not_collide() -> None:
+    inv = {
+        "schema_version": "1.0",
+        "bodies": [
+            {
+                "index": 0,
+                "vertices_raw": [[0.0, 0.0, 0.0], [1000.0, 1000.0, 1000.0]],
+                "faces": [
+                    {
+                        "id": 1,
+                        "surface_type": "GeoSurfaceCylinder",
+                        "area_raw": 10.0,
+                        "radius_raw": 1000.001,
+                        "centroid_raw": [500.0, 500.0, 500.0],
+                        "axis_direction_raw": [0.0, 0.0, 1.0],
+                    },
+                    {
+                        "id": 2,
+                        "surface_type": "GeoSurfaceCylinder",
+                        "area_raw": 10.0,
+                        "radius_raw": 1000.002,
+                        "centroid_raw": [500.0, 500.0, 500.0],
+                        "axis_direction_raw": [0.0, 0.0, 1.0],
+                    },
+                ],
+            }
+        ],
+    }
+    res = group_faces(inv)
+    holes = [g for g in res["groups"] if g["category"] == "hole"]
+    assert len(holes) == 2
+    assert len({g["group_id"] for g in holes}) == 2
+    assert "1000.001" in holes[0]["group_id"] or "1000.001" in holes[1]["group_id"]
+    assert len({g["label"] for g in holes}) == 2
+
+
+def test_group_faces_rejects_duplicate_body_index_and_invalid_face_ids() -> None:
+    def body(index: int, faces: list[dict]) -> dict:
+        return {"index": index, "vertices_raw": [[0, 0, 0], [10, 10, 10]], "faces": faces}
+
+    face = {"id": 1, "surface_type": "GeoSurfacePlane", "area_raw": 50.0, "centroid_raw": [5, 5, 10]}
+    with pytest.raises(ValueError, match="body.index 重复"):
+        group_faces({"schema_version": "1.0", "bodies": [body(0, [face]), body(0, [{"id": 2, **{k: v for k, v in face.items() if k != "id"}}])]})
+
+    with pytest.raises(ValueError, match="face.id 必须为正整数"):
+        group_faces({"schema_version": "1.0", "bodies": [body(0, [{"id": 0, **{k: v for k, v in face.items() if k != "id"}}])]})
+
+    with pytest.raises(ValueError, match="face.id 重复"):
+        group_faces({"schema_version": "1.0", "bodies": [body(0, [face, dict(face)])]})

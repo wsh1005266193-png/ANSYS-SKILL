@@ -197,3 +197,53 @@ def test_plan_cli_exit_codes_follow_next_action(tmp_path: Path, capsys) -> None:
     payload_bad = json.loads(capsys.readouterr().out)
     assert rc_bad == 2
     assert payload_bad["next_action"] == "fix_input"
+
+
+def test_structured_thermal_chain_needs_model_default_material_confirmation(
+    tmp_path: Path,
+) -> None:
+    case_path = _copy_case(tmp_path, "steady_transient_thermal")
+
+    def drop_properties(raw) -> None:
+        raw["materials"] = [
+            {"target": raw["materials"][0]["target"], "grade": "NO-SUCH-GRADE"}
+        ]
+
+    _edit_case(case_path, drop_properties)
+    by_default = preview_case(
+        case_path, inventory_path=case_path.parent / "observed_inventory.json"
+    )
+    assert by_default["next_action"] == "confirm_required"
+    assert "allow_model_default_material" in by_default["required_confirmations"]
+    assert by_default["blockers"] == []
+    assert by_default["recommended_command"] is not None
+    assert "allow-model-default-material" in by_default["recommended_command"]
+
+    confirmed = preview_case(
+        case_path,
+        inventory_path=case_path.parent / "observed_inventory.json",
+        allow_model_default_material=True,
+    )
+    assert confirmed["next_action"] == "run_once"
+    assert confirmed["blockers"] == []
+
+
+def test_convergence_with_model_default_material_recommends_mesh_convergence(
+    tmp_path: Path,
+) -> None:
+    case_path = _copy_case(tmp_path, "thermal_case")
+
+    def mutate(raw) -> None:
+        raw["materials"] = [
+            {"target": raw["materials"][0]["target"], "grade": "NO-SUCH-GRADE"}
+        ]
+        raw["mesh"] = {"decision": "convergence"}
+
+    _edit_case(case_path, mutate)
+    plan = preview_case(
+        case_path, inventory_path=case_path.parent / "observed_inventory.json"
+    )
+    assert plan["next_action"] == "confirm_required"
+    assert "allow_model_default_material" in plan["required_confirmations"]
+    assert "mesh-convergence" in plan["recommended_command"]
+    assert "--allow-model-default-material" in plan["recommended_command"]

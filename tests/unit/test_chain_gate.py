@@ -340,3 +340,31 @@ def test_explicit_mesh_use_adaptive_sizing_true_rejected_before_solver(tmp_path:
     case = _case(raw)
     with pytest.raises(ValueError, match="use_adaptive_sizing"):
         _resolve_mesh_options(case, element_size_mm=2.0)
+
+
+def test_cli_chains_rejects_check_and_check_shared_together(capsys) -> None:
+    rc = cli.main(
+        [
+            "chains",
+            "--check",
+            "static_structural,modal",
+            "--check-shared",
+            "static_structural,steady_thermal",
+        ]
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2
+    assert out["status"] == "rejected"
+    assert "--check-shared" in out["error"]
+
+
+def test_gate_preserves_legacy_warning_with_unverified_status() -> None:
+    from dataclasses import replace
+
+    from cae_auto.planning.chain_catalog import CHAIN_BY_ID
+    from cae_auto.planning.chain_gate import _gate_from_entry
+
+    entry = replace(CHAIN_BY_ID["static_structural"], implemented=True, verified=False)
+    gate = _gate_from_entry(entry, selection_source="legacy_static", options=())
+    assert any("legacy_chain_compat" in item for item in gate.warnings)
+    assert any("chain_unverified" in item for item in gate.warnings)

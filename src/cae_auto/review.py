@@ -19,6 +19,7 @@ from typing import Any, Mapping, Sequence
 
 import yaml
 
+from cae_auto._utils import fsync_directory as _fsync_directory
 from cae_auto.planning.modal_plan import evaluate_modal_coverage, resolve_rv_modal_plan
 from cae_auto.verification import compare_initial_and_readback
 
@@ -73,23 +74,6 @@ def _read_pipeline_outcome(directory: Path) -> tuple[dict[str, Any], str | None]
     if not isinstance(status, str) or not status.strip():
         return result, "solver_status_unknown"
     return result, None
-
-
-def _fsync_directory(directory: Path) -> None:
-    """Best-effort parent-directory fsync after replace (POSIX only)."""
-    if os.name == "nt":
-        return
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    try:
-        fd = os.open(str(directory), flags)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
 
 
 def _stage_temp_file(path: Path, data: bytes) -> Path:

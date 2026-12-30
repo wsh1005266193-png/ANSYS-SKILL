@@ -10,6 +10,7 @@ import re
 from typing import Any, Iterable
 
 from cae_auto._utils import is_finite_number, is_int
+from cae_auto.planning.errors import SelectionResolutionError
 
 
 def material_label(
@@ -148,9 +149,6 @@ def assert_faces_on_active_bodies(
     active = set(active_body_ids)
     foreign = [face_id for face_id in face_ids if owners.get(face_id) not in active]
     if foreign:
-        # 延迟导入避免 _common 与 static_resolver 在模块加载期循环依赖。
-        from cae_auto.planning.static_resolver import SelectionResolutionError
-
         raise SelectionResolutionError(
             f"{selector} 选中了未激活实体上的面: {foreign}；active_bodies={sorted(active)}"
         )
@@ -222,6 +220,7 @@ def unsupported_case_fields(
                 unsupported.append(f"bolts({len(case.bolts)})")
         elif field in (
             "thermal",
+            "transient_thermal",
             "random_vibration",
             "shock",
             "harmonic_response",
@@ -252,10 +251,24 @@ def unsupported_case_fields(
     return unsupported
 
 
+def dedupe_audits(audits: list[Any]) -> tuple[Any, ...]:
+    """按 (selector, mode, resolved_ids) 去重 SelectionAudit，保留首次出现顺序。"""
+    seen: set[tuple[Any, ...]] = set()
+    out: list[Any] = []
+    for audit in audits:
+        key = (audit.selector, audit.mode, audit.resolved_ids)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(audit)
+    return tuple(out)
+
+
 # 直接暴露共享的数值校验，供 planning 旧模块 re-export。
 __all__ = [
     "assert_faces_on_active",
     "assert_faces_on_active_bodies",
+    "dedupe_audits",
     "default_result_prefix",
     "face_owner",
     "face_owner_indices",
