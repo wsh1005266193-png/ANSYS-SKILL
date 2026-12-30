@@ -27,9 +27,9 @@ def _source(head: str = "abc123", dirty: bool = False) -> dict:
         "git_head": head,
         "git_tag": None,
         "git_dirty": dirty,
-        "package_version": "1.3.9",
+        "package_version": "1.3.10",
         "tool_name": "cae-auto",
-        "tool_version": "1.3.9",
+        "tool_version": "1.3.10",
         "status": "captured",
     }
 
@@ -83,7 +83,7 @@ def test_snapshot_is_self_contained_and_written_atomically(tmp_path: Path) -> No
     assert loaded == snapshot
     assert len(digest) == 64
     assert loaded["route"] == "steady_thermal"
-    assert loaded["tool_version"] == "1.3.9"
+    assert loaded["tool_version"] == "1.3.10"
     assert loaded["solver_environment"]["python_version"]
     assert "ansys_version" in loaded["solver_environment"]
     assert set(loaded) >= {

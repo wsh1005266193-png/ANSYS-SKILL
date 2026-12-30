@@ -1,6 +1,6 @@
 # ANSYS-SKILL
 
-ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块做发布引用；**唯一源码维护位置仍是本仓库**（子技能 `sim-geom-opt` 也不再单设仓库/子模块）。仓库提供带真实求解证据的统一 `cae_auto` 自动化工具链（Windows + ANSYS 2025 R2 / v252）。当前版本：**v1.3.9**。
+ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005266193-png/MAVIS) 的私有 Git 子模块做发布引用；**唯一源码维护位置仍是本仓库**（子技能 `sim-geom-opt` 也不再单设仓库/子模块）。仓库提供带真实求解证据的统一 `cae_auto` 自动化工具链（Windows + ANSYS 2025 R2 / v252）。当前版本：**v1.3.10**。
 
 能力与安全边界的主入口是 [`SKILL.md`](SKILL.md)；术语见 [`GLOSSARY.md`](GLOSSARY.md)，架构决策见 `docs/adr/`。
 

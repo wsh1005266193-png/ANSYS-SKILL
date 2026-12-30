@@ -47,7 +47,7 @@ from .modal_shock import (
     ModalShockSetup,
 )
 from .run_staging import write_runner_scripts
-from .runtime import SolverLease, workbench_executable
+from .runtime import SolverLease, workbench_batch_launch, workbench_executable
 from .workbench_batch import WorkbenchBatchResult
 
 
@@ -1771,6 +1771,7 @@ def run_prestressed_modal_shock(
     stdout_path = run_dir / "workbench_stdout.log"
     stderr_path = run_dir / "workbench_stderr.log"
     exe = workbench_executable(version)
+    launch_exe, launch_env = workbench_batch_launch(exe, version=version)
     started = time.monotonic()
     timed_out = False
     deadline = started + float(timeout_s)
@@ -1787,8 +1788,9 @@ def run_prestressed_modal_shock(
             raise TimeoutError("timeout budget exhausted while waiting for solver lease")
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
             proc = subprocess.Popen(
-                [str(exe), "-B", "-R", str(run_dir / "journal.wbjn")],
+                [str(launch_exe), "-B", "-R", str(run_dir / "journal.wbjn")],
                 cwd=str(run_dir),
+                env=launch_env,
                 stdout=stdout,
                 stderr=stderr,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

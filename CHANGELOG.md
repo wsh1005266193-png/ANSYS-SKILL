@@ -2,6 +2,22 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [1.3.10] - 2026-12-31
+
+### Added — 可信状态与证据治理（B-00~B-08）
+
+- 新增 `trust_state`（TrustState v1、fatal flags、adoption 资格校验）、`capability`（route 能力快照、verification 状态与 source identity）、`engineering_checks`（静力反力平衡/约束面、热边界/温度/能量平衡、RV 模态覆盖、SRS/harmonic 频带、transient 分辨率、fatigue 绑定）、`geometry_guard`（保护区域与移除特征检查）、`study_binding`（standalone/study 研究绑定）与 `mesh_fingerprint`（网格设置指纹）。
+- `pipeline`/`review`/`adoption` 统一输出 `trust_state` 与 `engineering_checks`：readback 分类改为 `complete_verified`/`partial_unverified`/`mismatch`/`unavailable`；formal 采用需显式 operator 与非空 reviewer；standalone 仅 limited 且需 `--accept-standalone`；fatal flags 仅 rejected；未知材料牌号默认 `fix_input`（`MODEL_DEFAULT` 可显式确认）。
+- 选面复核：manifest 记录 case/model/inventory SHA 与几何签名；`sync-selections-from-project` 默认 fail-closed `review_stale`，支持 `--force --force-reason`、写回前备份 `.bak` 与 `rule_mode_changed` 标记；新增 `clean-selection-review` 子命令。
+- `study-status` 区分 `geometry_stale`/`case_stale`/`result_current`，登记失败 run（`source_identity`/`retryable`/`next_step`）与 `unregistered_runs`；收敛与后处理补齐 `mesh_fingerprints`/`quality_status` 与 B-08 修复（face_grouper 去重、suggester 多体降级、preview skipped/topology/bolt、多 RST fail-closed `--system/--rst`、export-viz `--fields`/软上限、locate-stress-peak）。
+- 文档治理：新增 `schemas/trust_state.schema.json`、`docs/TRUST_STATE_MAPPING.md`、ADR 0007/0008、`docs/reviews/B-00_baseline.md`、`scripts/audit_docs.py`、`references/{workflow,evidence,selection,legacy}.md` 与 20 个 `references/routes/*.md`；`SKILL.md` 收敛；补 `cae-auto` console script 与 JSON Schema 导出。
+- Workbench 批处理防黑窗：v252 `RunWB2.exe` 即使父进程设置 `CREATE_NO_WINDOW`，仍会经 Windows Terminal 弹出 `AnsysFW.exe` 控制台窗口；新增 `runtime.workbench_batch_launch()` 直启 `AnsysFW.exe` 并复现 `runwb2.bat` 环境（`AWP_ROOT<version>`、`IN_WB2=1`、`ANS_CLR_HOST=Mono`、`ANSYS_USE_QT=1`、`KMP_WARNINGS=0`、工具 PATH），7 个批处理入口统一接入；交互式 Workbench GUI 保持正常显示。
+
+### 测试
+
+- 全量 `pytest -q`：**4197 passed, 1 skipped, 2 warnings**；新增 `test_runtime.py` 回归 3 条；真机 v252 直启 `AnsysFW.exe` 探针：退出码 0、journal 正常、0 个新可见窗口。
+- `python scripts/audit_docs.py` 通过；`VERSION` / `pyproject.toml` / `src/cae_auto/__init__.py` 同步为 `1.3.10`。
+
 ## [1.3.9] - 2026-12-26
 
 ### Added — 材质牌号库扩充（机械工程知识库金属牌号）

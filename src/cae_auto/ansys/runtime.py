@@ -269,6 +269,51 @@ def workbench_executable(version: str = "252") -> Path:
     return executable
 
 
+def workbench_batch_launch(
+    executable: str | Path, *, version: str = "252"
+) -> tuple[Path, dict[str, str] | None]:
+    """Resolve the hidden-console batch launcher and its environment.
+
+    In ANSYS v252, ``RunWB2.exe`` re-launches ``AnsysFW.exe`` through the
+    Windows Terminal console host even when the parent process is started with
+    ``CREATE_NO_WINDOW``; the visible console is titled with the AnsysFW.exe
+    path and pops up on the desktop.  The official ``runwb2.bat`` invokes
+    ``AnsysFW.exe`` directly after setting ``AWP_ROOT<version>``, ``IN_WB2``
+    and the framing tool PATH entries.  Mirror that environment and launch
+    ``AnsysFW.exe`` directly so ``CREATE_NO_WINDOW`` keeps the batch console
+    hidden.  Nonexistent paths (including unit-test doubles) fall back to the
+    supplied executable unchanged.
+    """
+    candidate = Path(executable)
+    framework_exe = candidate.with_name("AnsysFW.exe")
+    if not framework_exe.is_file():
+        return candidate, None
+    try:
+        ansys_root = candidate.parents[3]
+    except IndexError:
+        return candidate, None
+    env = os.environ.copy()
+    env[f"AWP_ROOT{version}"] = str(ansys_root)
+    env["IN_WB2"] = "1"
+    env["ANS_CLR_HOST"] = "Mono"
+    env["ANSYS_USE_QT"] = "1"
+    env["KMP_WARNINGS"] = "0"
+    bindir = candidate.parent
+    tool_paths = [
+        bindir,
+        ansys_root / "tp" / "IntelCompiler" / "2023.1.0" / "winx64",
+        ansys_root / "tp" / "IntelMKL" / "2024.2.3" / "winx64",
+        ansys_root / "tp" / "hdf5" / "winx64",
+        ansys_root / "tp" / "qt" / "5.15.18" / "winx64" / "bin",
+    ]
+    existing_path = env.get("PATH", "")
+    path_parts = [str(p) for p in tool_paths if p.is_dir()]
+    if existing_path:
+        path_parts.append(existing_path)
+    env["PATH"] = os.pathsep.join(path_parts)
+    return framework_exe, env
+
+
 def launch_workbench_interactive(project_path: str | Path, *, version: str = "252") -> int:
     """以交互 GUI 方式打开 Workbench 工程（不占求解租约、不等待退出），返回进程 pid。
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 import types
@@ -9,7 +10,13 @@ from pathlib import Path
 import pytest
 
 from cae_auto.ansys import runtime, workbench_batch
-from cae_auto.ansys.runtime import SolverBusyError, SolverLease, find_ansys_root, workbench_executable
+from cae_auto.ansys.runtime import (
+    SolverBusyError,
+    SolverLease,
+    find_ansys_root,
+    workbench_batch_launch,
+    workbench_executable,
+)
 from cae_auto.ansys.workbench_batch import render_workbench_journal, run_workbench_mechanical_batch
 
 
@@ -428,6 +435,95 @@ def test_runner_raises_if_process_survives_kill(tmp_path: Path, monkeypatch: pyt
     assert proc.kill_calls == 1
     assert leases[0].exited
     assert isinstance(leases[0].exit_exc, RuntimeError)
+
+
+def test_batch_launch_uses_ansys_fw_and_hidden_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bindir = tmp_path / "v252" / "Framework" / "bin" / "Win64"
+    bindir.mkdir(parents=True)
+    runwb2 = bindir / "RunWB2.exe"
+    ansysfw = bindir / "AnsysFW.exe"
+    runwb2.write_bytes(b"")
+    ansysfw.write_bytes(b"")
+    qt_bin = tmp_path / "v252" / "tp" / "qt" / "5.15.18" / "winx64" / "bin"
+    qt_bin.mkdir(parents=True)
+    monkeypatch.setenv("PATH", r"C:\Windows\System32")
+
+    exe, env = workbench_batch_launch(runwb2, version="252")
+
+    assert exe == ansysfw
+    assert env is not None
+    assert env["AWP_ROOT252"] == str(tmp_path / "v252")
+    assert env["IN_WB2"] == "1"
+    assert env["ANS_CLR_HOST"] == "Mono"
+    assert env["ANSYS_USE_QT"] == "1"
+    assert env["KMP_WARNINGS"] == "0"
+    parts = env["PATH"].split(os.pathsep)
+    assert parts[:2] == [str(bindir), str(qt_bin)]
+    assert parts[-1] == r"C:\Windows\System32"
+
+
+def test_batch_launch_falls_back_to_runwb2_without_ansys_fw(tmp_path: Path) -> None:
+    runwb2 = tmp_path / "RunWB2.exe"
+    runwb2.write_bytes(b"")
+
+    exe, env = workbench_batch_launch(runwb2)
+
+    assert exe == runwb2
+    assert env is None
+
+
+def test_runner_launches_ansys_fw_directly_with_hidden_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    geom = tmp_path / "model.stp"
+    geom.write_text("dummy", encoding="ascii")
+    bindir = tmp_path / "v252" / "Framework" / "bin" / "Win64"
+    bindir.mkdir(parents=True)
+    runwb2 = bindir / "RunWB2.exe"
+    ansysfw = bindir / "AnsysFW.exe"
+    runwb2.write_bytes(b"")
+    ansysfw.write_bytes(b"")
+    _install_fake_lease(monkeypatch)
+    monkeypatch.setattr(workbench_batch, "workbench_executable", lambda version="252": runwb2)
+
+    captured: dict = {}
+
+    class FakeProc:
+        pid = 4321
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(args, **kwargs):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return FakeProc()
+
+    monkeypatch.setattr(
+        workbench_batch,
+        "subprocess",
+        _fake_subprocess(
+            fake_popen,
+            lambda *a, **k: subprocess.CompletedProcess(a[0], 0),
+        ),
+    )
+    result = run_workbench_mechanical_batch(
+        tmp_path / "round",
+        template="Static Structural",
+        geometry_file=geom,
+        mech_setup_script="pass\n",
+        timeout_s=10,
+    )
+
+    assert result.returncode == 0
+    assert captured["args"] == [
+        str(ansysfw),
+        "-B",
+        "-R",
+        str(tmp_path / "round" / "journal.wbjn"),
+    ]
+    assert captured["kwargs"]["env"]["IN_WB2"] == "1"
+    assert captured["kwargs"]["env"]["AWP_ROOT252"] == str(tmp_path / "v252")
 
 
 def test_installed_v252_paths_are_discoverable() -> None:

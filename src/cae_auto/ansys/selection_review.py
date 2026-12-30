@@ -41,7 +41,7 @@ import yaml
 from ..contract.loader import load_case_file
 from ..paths import get_run_root
 from ..study import sha256_file, utc_now, validate_study_id, write_json_atomic
-from .runtime import SolverLease, launch_workbench_interactive, workbench_executable
+from .runtime import SolverLease, launch_workbench_interactive, workbench_batch_launch, workbench_executable
 from .selection_preview import _resolve_rule_face_ids
 from .workbench_batch import _terminate_process_tree, run_workbench_mechanical_batch
 
@@ -844,12 +844,14 @@ def _run_existing_project_readback(
         encoding="ascii",
     )
     exe = workbench_executable(version)
+    launch_exe, launch_env = workbench_batch_launch(exe, version=version)
     timed_out = False
     returncode: int | None = None
     with SolverLease(f"cae_auto:selection_review:{Path(review_dir).name}", timeout_s=timeout_s):
         with open(sync_dir / "stdout.log", "wb") as stdout, open(sync_dir / "stderr.log", "wb") as stderr:
             popen_kwargs: dict[str, object] = {
                 "cwd": str(sync_dir),
+                "env": launch_env,
                 "stdout": stdout,
                 "stderr": stderr,
                 "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -857,7 +859,7 @@ def _run_existing_project_readback(
             if os.name != "nt":
                 popen_kwargs["start_new_session"] = True
             proc = subprocess.Popen(
-                [str(exe), "-B", "-R", str(journal_path)],
+                [str(launch_exe), "-B", "-R", str(journal_path)],
                 **popen_kwargs,
             )
             try:

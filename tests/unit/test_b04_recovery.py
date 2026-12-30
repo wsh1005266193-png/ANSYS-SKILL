@@ -40,7 +40,7 @@ def _write_failed_manifest(study: Path, *, case_id: str, run_id: str) -> Path:
         "updated_at": "2026-12-30T00:00:01.000000Z",
         "operator": "cae-auto pipeline",
         "tool_name": "cae-auto",
-        "tool_version": "1.3.9",
+        "tool_version": "1.3.10",
         "inputs": [
             {"role": "case", "path": "input/case_snapshot.yaml", "sha256": "a" * 64, "size_bytes": 1},
             {"role": "model", "path": "input/model.step", "sha256": "b" * 64, "size_bytes": 1},

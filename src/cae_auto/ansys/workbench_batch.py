@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ._iron_helpers import iron_string as _iron_string
-from .runtime import SolverLease, workbench_executable
+from .runtime import SolverLease, workbench_batch_launch, workbench_executable
 from .run_staging import (
     TARGET_UNIT_SYSTEM,
     UNIT_SYNC_MARKER,
@@ -352,6 +352,7 @@ def run_workbench_mechanical_batch(
     stdout_path = run_dir / "workbench_stdout.log"
     stderr_path = run_dir / "workbench_stderr.log"
     exe = workbench_executable(version)
+    launch_exe, launch_env = workbench_batch_launch(exe, version=version)
     started = time.monotonic()
     deadline = started + timeout_s
     timed_out = False
@@ -370,6 +371,7 @@ def run_workbench_mechanical_batch(
             with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
                 popen_kwargs: dict[str, object] = {
                     "cwd": str(run_dir),
+                    "env": launch_env,
                     "stdout": stdout,
                     "stderr": stderr,
                     "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -377,7 +379,7 @@ def run_workbench_mechanical_batch(
                 if os.name != "nt":
                     popen_kwargs["start_new_session"] = True
                 proc = subprocess.Popen(
-                    [str(exe), "-B", "-R", str(journal_path)],
+                    [str(launch_exe), "-B", "-R", str(journal_path)],
                     **popen_kwargs,
                 )
                 workbench_started = True
