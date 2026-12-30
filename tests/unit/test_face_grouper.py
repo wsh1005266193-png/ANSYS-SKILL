@@ -310,3 +310,13 @@ def test_group_faces_rejects_duplicate_body_index_and_invalid_face_ids() -> None
 
     with pytest.raises(ValueError, match="face.id 重复"):
         group_faces({"schema_version": "1.0", "bodies": [body(0, [face, dict(face)])]})
+
+def test_group_area_total_deduplicates_shared_face_ids() -> None:
+    from cae_auto.planning.face_grouper import _group
+
+    face_a = {"id": 1, "area_raw": 10.0, "centroid_raw": [0.0, 0.0, 0.0]}
+    face_b = {"id": 2, "area_raw": 5.0, "centroid_raw": [1.0, 0.0, 0.0]}
+    grouped = _group("lap:b0-b1", "lap", "搭接", [0, 1], [face_a, face_b, face_a])
+    assert grouped["face_count"] == 2
+    assert grouped["area_raw_total"] == 15.0
+

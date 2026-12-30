@@ -35,6 +35,9 @@ test = ["pytest==9.2.0"]
 # Geometry fixture generators in cases/_benchmarks only (not needed at runtime).
 dev = ["gmsh==4.15.2"]
 
+[project.scripts]
+cae-auto = "cae_auto.cli:main"
+
 [tool.setuptools]
 package-dir = {"" = "src"}
 

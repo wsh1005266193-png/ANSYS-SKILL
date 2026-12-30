@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0",
+  "execution": "succeeded",
+  "numerical": "partial_unverified",
+  "mesh": "passed",
+  "convergence": "not_required",
+  "acceptance_basis": "provided",
+  "engineering_checks": [
+    {
+      "check_id": "static.reaction_balance",
+      "status": "pass",
+      "inputs": ["metrics.reaction_total_N", "case.loads"],
+      "observed": {"relative_deviation": 0.002},
+      "threshold": {"relative_tolerance": 0.01},
+      "evidence": ["pipeline_result.json.metrics.reaction_total_N"],
+      "message": "支反力合力与外载荷平衡",
+      "blocks_adoption": true
+    }
+  ],
+  "geometry_gate": "passed",
+  "contact_state": "not_applicable",
+  "material_state": "verified",
+  "adoption_eligibility": "limited",
+  "fatal_flags": [],
+  "unresolved_flags": ["readback_unverified"],
+  "reasons": ["回读只核对部分指标，不能按全量验证通过"]
+}

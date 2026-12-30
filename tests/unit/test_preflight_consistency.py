@@ -206,7 +206,7 @@ def test_structured_thermal_chain_needs_model_default_material_confirmation(
 
     def drop_properties(raw) -> None:
         raw["materials"] = [
-            {"target": raw["materials"][0]["target"], "grade": "NO-SUCH-GRADE"}
+            {"target": raw["materials"][0]["target"], "grade": "MODEL_DEFAULT"}
         ]
 
     _edit_case(case_path, drop_properties)
@@ -235,7 +235,7 @@ def test_convergence_with_model_default_material_recommends_mesh_convergence(
 
     def mutate(raw) -> None:
         raw["materials"] = [
-            {"target": raw["materials"][0]["target"], "grade": "NO-SUCH-GRADE"}
+            {"target": raw["materials"][0]["target"], "grade": "MODEL_DEFAULT"}
         ]
         raw["mesh"] = {"decision": "convergence"}
 

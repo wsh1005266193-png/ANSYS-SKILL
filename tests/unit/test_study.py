@@ -829,11 +829,16 @@ def test_record_run_dedupes_and_status_tracks_case_staleness(
     run_status = status["runs"][0]
     assert run_status["run_id"] == "run_01"
     assert run_status["status"] == "failed"
-    assert run_status["stale"] is False
+    assert run_status["stale"] is True
+    assert run_status["geometry_stale"] is False
+    assert run_status["case_stale"] is True
+    assert run_status["result_current"] is False
     assert run_status["error"] == "solver returned 1"
     assert run_status["case_match"] is False
     assert run_status["model_match"] is True
     assert run_status["diff_from_current"] == ["case_changed"]
+    assert status["geometry_stale"] is False
+    assert status["case_stale"] is True
     assert status["draft_state"] == "case_changed"
     assert "过期" in status["next_step"]
     assert "study-confirm-case" in status["next_step"]

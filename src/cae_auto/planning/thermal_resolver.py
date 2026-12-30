@@ -39,8 +39,10 @@ from cae_auto.ansys.material_thermal_props import ThermalPropertyOverride
 from cae_auto.contract.models import CaseSpec
 from cae_auto.materials import (
     MaterialLibraryError,
+    classify_material_input,
     material_library_has_grade,
     resolve_structural_material,
+    unknown_grade_message,
 )
 from cae_auto.planning._common import (
     is_finite_number as _is_finite_number,
@@ -240,7 +242,12 @@ def _validate_material_request(
     thermal_override: ThermalPropertyOverride | None = None
     material_origin = "explicit"
     props = material.properties
-    if props is None and material_library_has_grade(material.grade):
+    material_input_kind = classify_material_input(material, has_grade=material_library_has_grade)
+    if material_input_kind == "unknown":
+        raise UnsupportedThermalScope(
+            unknown_grade_message(material.grade, target=str(material.target))
+        )
+    if props is None and material_input_kind == "library":
         try:
             resolved_material = resolve_structural_material(
                 material,
@@ -296,6 +303,11 @@ def _validate_material_request(
         assumption = (
             f"材料：保持导入模型默认材料不变（thermal_overridden=False）；case.materials 的 grade={material.grade!r} "
             "不写入求解器，热导率等热物性以真实求解回读为准。"
+            + (
+                " [model_default_material grade_unapplied material_unverified]"
+                if material_input_kind == "model_default"
+                else ""
+            )
         )
     else:
         parts = []

@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0",
+  "execution": "succeeded",
+  "numerical": "verified",
+  "mesh": "passed",
+  "convergence": "not_required",
+  "acceptance_basis": "missing",
+  "engineering_checks": [
+    {
+      "check_id": "static.acceptance_basis",
+      "status": "unverified",
+      "inputs": ["case.acceptance"],
+      "observed": {},
+      "threshold": {},
+      "evidence": ["input/case_snapshot.yaml"],
+      "message": "未提供工程限值/许用值，不能由 AI 猜测默认许用值",
+      "blocks_adoption": true
+    }
+  ],
+  "geometry_gate": "passed",
+  "contact_state": "not_applicable",
+  "material_state": "verified",
+  "adoption_eligibility": "limited",
+  "fatal_flags": [],
+  "unresolved_flags": ["acceptance_basis_missing"],
+  "reasons": ["缺工程限值（acceptance_basis=missing）不能正式采用"]
+}

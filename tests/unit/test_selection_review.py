@@ -13,7 +13,9 @@ import yaml
 
 from cae_auto.ansys import selection_review as sr
 from cae_auto.ansys.selection_review import (
+    ReviewStaleError,
     apply_review_changes,
+    clean_selection_review,
     collect_review_targets,
     compute_review_changes,
     format_change_summary,
@@ -342,6 +344,14 @@ def test_open_selection_review_creates_manifest_and_launches(tmp_path: Path, mon
     assert manifest["review_id"] == "rv-probe"
     assert manifest["study_id"] == "study_t"
     assert manifest["targets"][0]["ns_name"] == "PV_F_fixed"
+    assert manifest["case_sha256"] == sr.sha256_file(case_path)
+    assert manifest["model_sha256"] == sr.sha256_file(study / "01_geometry" / "source.stp")
+    inventory_path = study / "02_inventory" / "observed_inventory.json"
+    assert manifest["inventory_sha256"] == sr.sha256_file(inventory_path)
+    for target in manifest["targets"]:
+        signature = target["geometry_signature"]
+        assert signature["face_count"] == len(target["original_face_ids"])
+        assert signature["missing_face_ids"] == []
     evidence = study / "04_preview" / "rv-probe" / "review_manifest.json"
     assert evidence.is_file()
     assert launched and launched[0][0].name == "proj.wbpj"
@@ -436,12 +446,18 @@ def _prepare_review_dir(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     review_dir = run_root / "reviews" / "study_t" / "rv1"
     (review_dir / "proj").mkdir(parents=True)
     (review_dir / "proj" / "proj.wbpj").write_text("<project/>", encoding="utf-8")
+    inventory_path = study / "02_inventory" / "observed_inventory.json"
+    inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
     manifest = {
         "schema_version": "1.0",
         "review_id": "rv1",
         "study_id": "study_t",
         "study_dir": str(study),
         "case_path": str(case_path),
+        "case_sha256": sr.sha256_file(case_path),
+        "model_sha256": sr.sha256_file(study / "01_geometry" / "source.stp"),
+        "inventory_path": str(inventory_path),
+        "inventory_sha256": sr.sha256_file(inventory_path),
         "project_path": str(review_dir / "proj" / "proj.wbpj"),
         "review_dir": str(review_dir),
         "targets": [
@@ -451,6 +467,7 @@ def _prepare_review_dir(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
                 "usage_labels": ["固定约束"],
                 "mode": "face_ids",
                 "original_face_ids": [94],
+                "geometry_signature": sr.target_geometry_signature(inventory, [94]),
             },
             {
                 "selector": "face:F_load",
@@ -458,6 +475,7 @@ def _prepare_review_dir(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
                 "usage_labels": ["力载荷"],
                 "mode": "face_ids",
                 "original_face_ids": [96],
+                "geometry_signature": sr.target_geometry_signature(inventory, [96]),
             },
         ],
     }
@@ -662,3 +680,158 @@ def test_open_selection_review_rechecks_active_review_after_batch(
         assert not (study / "04_preview" / "rv-race2").exists()
     finally:
         os.chmod(active_proj, stat.S_IWRITE | stat.S_IREAD)
+
+def _fake_readback_changed(project_path, rdir, **kwargs):
+    return {
+        "named_selections": [
+            {"name": "PV_F_fixed", "face_ids": [94]},
+            {"name": "PV_F_load", "face_ids": [96, 104]},
+        ],
+        "bound_objects": [],
+    }
+
+
+@pytest.mark.parametrize(
+    ("mutate", "expected_reason"),
+    [
+        ("case", "case_changed"),
+        ("model", "model_changed"),
+        ("inventory", "inventory_changed"),
+        ("target_signature", "target_geometry_changed:face:F_load"),
+    ],
+)
+def test_sync_fails_closed_with_review_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutate: str, expected_reason: str
+) -> None:
+    study, case_path, run_root, review_dir = _prepare_review_dir(tmp_path)
+    if mutate == "case":
+        case_path.write_text(CASE_TEXT + "\n# edited\n", encoding="utf-8")
+    elif mutate == "model":
+        (study / "01_geometry" / "source.stp").write_text(
+            "solid changed\n", encoding="utf-8"
+        )
+    elif mutate == "inventory":
+        inv_path = study / "02_inventory" / "observed_inventory.json"
+        inv_path.write_text(json.dumps(_inventory()) + "\n", encoding="utf-8")
+    else:
+        manifest_path = review_dir / "review_manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["targets"][1]["geometry_signature"]["area_sum_raw"] = 1.0
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(sr, "_run_existing_project_readback", _fake_readback_changed)
+    before = case_path.read_bytes()
+    with pytest.raises(ReviewStaleError, match=expected_reason):
+        sync_selections_from_project(
+            case_path, study_dir=study, review_id="rv1", run_root=run_root
+        )
+    assert review_dir.exists()
+    assert case_path.read_bytes() == before
+
+    with pytest.raises(ValueError, match="force-reason"):
+        sync_selections_from_project(
+            case_path,
+            study_dir=study,
+            review_id="rv1",
+            run_root=run_root,
+            force=True,
+        )
+    payload = sync_selections_from_project(
+        case_path,
+        study_dir=study,
+        review_id="rv1",
+        run_root=run_root,
+        force=True,
+        force_reason="reviewed manually",
+    )
+    assert payload["status"] == "ok"
+    assert payload["force_used"] is True
+    assert payload["force_reason"] == "reviewed manually"
+    assert expected_reason in payload["stale_reasons"]
+
+
+def test_sync_backs_up_case_and_reports_rule_mode_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    study, case_path, run_root, review_dir = _prepare_review_dir(tmp_path)
+    manifest_path = review_dir / "review_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["targets"][1]["mode"] = "body_extreme_centroid"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    original = case_path.read_bytes()
+    monkeypatch.setattr(sr, "_run_existing_project_readback", _fake_readback_changed)
+    payload = sync_selections_from_project(
+        case_path, study_dir=study, review_id="rv1", run_root=run_root
+    )
+    backup = case_path.with_name(case_path.name + ".bak")
+    assert backup.is_file()
+    assert backup.read_bytes() == original
+    assert payload["backup_path"] == str(backup)
+    assert payload["comment_loss_risk"] is True
+    assert payload["rule_mode_changed"] == ["face:F_load"]
+    assert any("body_extreme_centroid" in item and "face_ids" in item for item in payload["summary"])
+    result = json.loads(
+        (study / "04_preview" / "rv1" / "sync_result.json").read_text(encoding="utf-8")
+    )
+    assert result["rule_mode_changed"] == ["face:F_load"]
+    changed = [item for item in result["changes"] if item["status"] == "changed"]
+    assert changed[0]["rule_mode_changed"] is True
+    assert changed[0]["before_mode"] == "body_extreme_centroid"
+
+
+def test_clean_selection_review_discards_without_touching_case(
+    tmp_path: Path,
+) -> None:
+    study, case_path, run_root, review_dir = _prepare_review_dir(tmp_path)
+    before = case_path.read_bytes()
+    payload = clean_selection_review(
+        study_dir=study, review_id="rv1", run_root=run_root
+    )
+    assert payload["status"] == "cleaned"
+    assert not review_dir.exists()
+    assert case_path.read_bytes() == before
+    with pytest.raises(FileNotFoundError):
+        clean_selection_review(study_dir=study, review_id="rv1", run_root=run_root)
+
+
+def test_cli_sync_reports_review_stale_and_clean_command_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from cae_auto import cli
+
+    study, case_path, run_root, review_dir = _prepare_review_dir(tmp_path)
+    manifest_path = review_dir / "review_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["case_sha256"] = "0" * 64
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(sr, "_run_existing_project_readback", _fake_readback_changed)
+    code = cli.main(
+        [
+            "sync-selections-from-project",
+            str(case_path),
+            "--study",
+            str(study),
+            "--review-dir",
+            str(review_dir),
+        ]
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert out["status"] == "review_stale"
+    assert "case_changed" in out["error"]
+    assert review_dir.exists()
+
+    code_clean = cli.main(
+        [
+            "clean-selection-review",
+            str(case_path),
+            "--study",
+            str(study),
+            "--review-dir",
+            str(review_dir),
+        ]
+    )
+    cleaned = json.loads(capsys.readouterr().out)
+    assert code_clean == 0
+    assert cleaned["status"] == "cleaned"
+    assert not review_dir.exists()
+

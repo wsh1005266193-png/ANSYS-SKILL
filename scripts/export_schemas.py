@@ -49,6 +49,8 @@ _CHAIN_ENTRY_PROPERTIES: dict[str, dict[str, Any]] = {
     "link_type": {"type": "string"},
     "status": {"type": "string"},
     "feasibility": {"type": "string"},
+    "capability_status": {"type": "string"},
+    "capability_limitations": {"type": "array", "items": {"type": "string"}},
 }
 
 _PLAN_PROPERTIES: dict[str, dict[str, Any]] = {
@@ -79,6 +81,8 @@ _PLAN_PROPERTIES: dict[str, dict[str, Any]] = {
     "mesh_gate": {"type": ["object", "null"]},
     "modal_plan": {"type": ["object", "null"]},
     "bolt_resolution": {"type": ["object", "null"]},
+    "capability": {"type": "object"},
+    "study_binding": {"type": ["object", "null"]},
 }
 
 

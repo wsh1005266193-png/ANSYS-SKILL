@@ -726,7 +726,8 @@ def test_chain_readback_is_explicitly_readback_only_in_verification() -> None:
     comparison = compare_initial_and_readback(
         {}, after, route="steady_thermal_transient_thermal"
     )
-    assert comparison.ok is True
+    assert comparison.ok is None
+    assert comparison.classification() == "partial_unverified"
     assert comparison.readback_only_count == 6
     assert comparison.compared_count == 0
     assert comparison.mismatches == ()

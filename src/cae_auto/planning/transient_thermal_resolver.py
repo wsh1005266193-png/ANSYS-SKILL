@@ -51,8 +51,10 @@ from cae_auto.ansys.transient_thermal import (
 from cae_auto.contract.models import CaseSpec
 from cae_auto.materials import (
     MaterialLibraryError,
+    classify_material_input,
     material_library_has_grade,
     resolve_structural_material,
+    unknown_grade_message,
 )
 from cae_auto.planning._common import (
     is_finite_number as _is_finite_number,
@@ -161,7 +163,12 @@ def _resolve_material_override(
     material = case.materials[0]
     props = material.properties
     material_origin = "explicit"
-    if props is None and material_library_has_grade(material.grade):
+    material_input_kind = classify_material_input(material, has_grade=material_library_has_grade)
+    if material_input_kind == "unknown":
+        raise MissingTransientThermalMaterialProperties(
+            unknown_grade_message(material.grade, target=str(material.target))
+        )
+    if props is None and material_input_kind == "library":
         try:
             resolved_material = resolve_structural_material(
                 material,
@@ -247,6 +254,7 @@ def _material_assumption(
             "材料：保持导入模型默认材料不变（material_mode=model_default_unmodified，"
             "thermal_overridden=False）；已显式 allow_model_default_material=True，"
             f"grade={grade!r} 仅作标签，density/k/cp 以真实求解回读为准。"
+            " [model_default_material grade_unapplied material_unverified]"
         )
     origin = "材质库解析" if mode == "library_thermal_override" else "显式材料"
     return (

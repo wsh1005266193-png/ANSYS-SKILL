@@ -869,6 +869,8 @@ class RunManifest:
     final_status: FinalStatus = FinalStatus.PENDING
     schema_version: int = SCHEMA_VERSION
     source_revision: dict[str, Any] | None = None
+    capability_snapshot: dict[str, Any] | None = None
+    study_binding: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -911,6 +913,41 @@ class RunManifest:
                     f"source_revision 必须是可 JSON 序列化 mapping: {exc}"
                 ) from exc
 
+        capability_snapshot = self.capability_snapshot
+        if capability_snapshot is not None:
+            if not isinstance(capability_snapshot, Mapping):
+                raise ManifestValidationError(
+                    "capability_snapshot 必须是 JSON object/mapping 或 None，"
+                    f"实际为 {type(capability_snapshot).__name__}"
+                )
+            try:
+                capability_snapshot = json.loads(
+                    json.dumps(
+                        dict(capability_snapshot), ensure_ascii=False, allow_nan=False
+                    )
+                )
+            except (TypeError, ValueError) as exc:
+                raise ManifestValidationError(
+                    f"capability_snapshot 必须是可 JSON 序列化 mapping: {exc}"
+                ) from exc
+        object.__setattr__(self, "capability_snapshot", capability_snapshot)
+        study_binding = self.study_binding
+        if study_binding is not None:
+            if not isinstance(study_binding, Mapping):
+                raise ManifestValidationError(
+                    "study_binding 必须是 JSON object/mapping 或 None，"
+                    f"实际为 {type(study_binding).__name__}"
+                )
+            try:
+                study_binding = json.loads(
+                    json.dumps(dict(study_binding), ensure_ascii=False, allow_nan=False)
+                )
+            except (TypeError, ValueError) as exc:
+                raise ManifestValidationError(
+                    f"study_binding 必须是可 JSON 序列化 mapping: {exc}"
+                ) from exc
+        object.__setattr__(self, "study_binding", study_binding)
+
         object.__setattr__(self, "case_id", case_id)
         object.__setattr__(self, "run_id", run_id)
         object.__setattr__(self, "created_at", created_at)
@@ -940,6 +977,10 @@ class RunManifest:
         }
         if self.source_revision is not None:
             payload["source_revision"] = dict(self.source_revision)
+        if self.capability_snapshot is not None:
+            payload["capability_snapshot"] = dict(self.capability_snapshot)
+        if self.study_binding is not None:
+            payload["study_binding"] = dict(self.study_binding)
         return payload
 
     def to_json(self) -> str:
@@ -969,7 +1010,7 @@ class RunManifest:
                 "stages",
                 "final_status",
             },
-            optional={"source_revision"},
+            optional={"source_revision", "capability_snapshot", "study_binding"},
             context="manifest",
         )
         schema_version = data["schema_version"]
@@ -1103,6 +1144,8 @@ class RunManifest:
             final_status=data["final_status"],
             schema_version=schema_version,
             source_revision=data.get("source_revision"),
+            capability_snapshot=data.get("capability_snapshot"),
+            study_binding=data.get("study_binding"),
         )
 
     @classmethod
@@ -1158,6 +1201,8 @@ def create_manifest(
     now: datetime | str | None = None,
     source_revision: Mapping[str, Any] | None = None,
     evidence_origin_version: str | None = None,
+    capability_snapshot: Mapping[str, Any] | None = None,
+    study_binding: Mapping[str, Any] | None = None,
 ) -> RunManifest:
     """Create a pending manifest with the stages listed in execution order."""
 
@@ -1209,6 +1254,10 @@ def create_manifest(
         final_status=FinalStatus.PENDING,
         schema_version=SCHEMA_VERSION,
         source_revision=dict(captured_revision),
+        capability_snapshot=(
+            dict(capability_snapshot) if capability_snapshot is not None else None
+        ),
+        study_binding=dict(study_binding) if study_binding is not None else None,
     )
 
 

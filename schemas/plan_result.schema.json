@@ -40,6 +40,9 @@
         "null"
       ]
     },
+    "capability": {
+      "type": "object"
+    },
     "case_id": {
       "type": "string"
     },
@@ -140,6 +143,12 @@
     "single_route": {
       "type": [
         "string",
+        "null"
+      ]
+    },
+    "study_binding": {
+      "type": [
+        "object",
         "null"
       ]
     },

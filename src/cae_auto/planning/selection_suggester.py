@@ -165,17 +165,19 @@ def suggest_selections(
         reason: str,
         base_name: str,
         group: Mapping[str, Any],
+        body: int | None = None,
     ) -> None:
-        candidates.append(
-            _candidate(
-                f"c{len(candidates) + 1}",
-                suggested_use,
-                confidence,
-                reason,
-                _unique_name(base_name, taken),
-                group,
-            )
+        candidate = _candidate(
+            f"c{len(candidates) + 1}",
+            suggested_use,
+            confidence,
+            reason,
+            _unique_name(base_name, taken),
+            group,
         )
+        if body is not None:
+            candidate["primary_body"] = body == primary_body
+        candidates.append(candidate)
 
     # 固定面候选 / 载荷面候选：每个实体面积最大的外表面 + 它的同轴对端
     chain_hint_fixed = ""
@@ -183,15 +185,31 @@ def suggest_selections(
         chain_hint_fixed = "；随机振动的基础激励也施加在固定约束面上"
     elif "steady_thermal" in chain or "transient_thermal" in chain:
         chain_hint_fixed = "；热分析里定温面（固定约束）也常用这类端面"
+    body_outer_area = {
+        body: sum(float(group.get("area_raw_total") or 0.0) for group in outer_by_body[body])
+        for body in outer_by_body
+    }
+    primary_body = (
+        max(sorted(outer_by_body), key=lambda body: (body_outer_area.get(body, 0.0), -body))
+        if len(outer_by_body) > 1
+        else next(iter(outer_by_body), None)
+    )
     for body in sorted(outer_by_body):
         body_outer = outer_by_body[body]
         fixed = body_outer[0]
+        if len(outer_by_body) > 1 and body != primary_body:
+            body_fixed_conf = "low" if degraded else "medium"
+            assembly_hint = "；装配体多实体，非主承载件，建议结合螺栓/接触确认固定面"
+        else:
+            body_fixed_conf = fixed_conf
+            assembly_hint = ""
         add(
             "fixed_support",
-            fixed_conf,
-            f"实体 {body + 1} 面积最大的端部外表面（{fixed.get('label')}）{chain_hint_fixed}",
+            body_fixed_conf,
+            f"实体 {body + 1} 面积最大的端部外表面（{fixed.get('label')}）{chain_hint_fixed}{assembly_hint}",
             "固定面候选",
             fixed,
+            body,
         )
         fixed_id = str(fixed.get("group_id") or "")
         axis_sign = fixed_id.rsplit(":", 1)[-1]

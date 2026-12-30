@@ -20,7 +20,15 @@ from typing import Any, Mapping, Sequence
 import yaml
 
 from cae_auto._utils import fsync_directory as _fsync_directory
+from cae_auto.engineering_checks import evaluate_engineering_checks
+from cae_auto.mesh_fingerprint import mesh_settings_fingerprint
 from cae_auto.planning.modal_plan import evaluate_modal_coverage, resolve_rv_modal_plan
+from cae_auto.trust_state import (
+    build_trust_state,
+    normalize_readback_classification,
+    solution_state_flags,
+    validate_adoption as _validate_adoption_impl,
+)
 from cae_auto.verification import compare_initial_and_readback
 
 ADOPTION_DECISIONS = (
@@ -369,14 +377,21 @@ def _summarize_mesh_quality(
         else "strict"
     )
     case_gates = mesh_cfg.get("quality_gates") if isinstance(mesh_cfg.get("quality_gates"), Mapping) else {}
+    raw_decision = mesh_cfg.get("decision")
+    mesh_decision = raw_decision if isinstance(raw_decision, str) and raw_decision else "default"
+    quality_policy = mesh_cfg.get("quality_policy")
+    if quality_policy != "disabled":
+        quality_policy = None
     active_gates = dict(reference_gates)
     active_gates.update(dict(case_gates))
     summary: dict[str, Any] = {
-        "status": "not_available",
+        "status": "unverified",
         "enabled": False,
         "advisory_only": True,
         "gate_mode": gate_mode,
         "quality_profile": profile,
+        "quality_policy": quality_policy,
+        "mesh_decision": mesh_decision,
         "case_mesh_decision": mesh_cfg.get("decision"),
         "case_quality_gates": dict(case_gates),
         "mesh_stats": None,
@@ -406,8 +421,30 @@ def _summarize_mesh_quality(
             }
         )
     gate_result_present = "mesh_quality_gates_passed" in metrics
-    gates_enabled = gate_result_present or bool(case_gates)
-    if gates_enabled:
+    gates_declared = bool(case_gates)
+    if mesh_decision != "explicit":
+        # default/convergence review: quality evidence (if any) is advisory only.
+        summary["status"] = "unverified"
+        summary["enabled"] = False
+        summary["advisory_only"] = True
+        summary["failed_names"] = (
+            [item["name"] for item in summary.get("checks", []) if item.get("passed") is False]
+            if isinstance(extra, Mapping)
+            else []
+        )
+        return summary
+    if quality_policy == "disabled":
+        summary["status"] = "not_enabled"
+        summary["enabled"] = False
+        summary["advisory_only"] = True
+        summary["quality_policy_disabled"] = True
+        summary["failed_names"] = (
+            [item["name"] for item in summary.get("checks", []) if item.get("passed") is False]
+            if isinstance(extra, Mapping)
+            else []
+        )
+        return summary
+    if gates_declared or gate_result_present:
         if gate_mode == "balanced":
             active_checks = _balanced_quality_checks(extra_map, quality, active_gates)
         else:
@@ -432,17 +469,18 @@ def _summarize_mesh_quality(
         summary["active_checks"] = active_checks
         summary["checks"] = active_checks
         summary["failed_names"] = [
-            item["name"] for item in active_checks if item["passed"] is not True
+            item["name"] for item in active_checks if item.get("passed") is not True
         ]
-    else:
-        summary["status"] = "not_available" if not isinstance(extra, Mapping) else "not_enabled"
-        summary["enabled"] = False
-        summary["advisory_only"] = True
-        summary["failed_names"] = (
-            [item["name"] for item in summary.get("checks", []) if item.get("passed") is False]
-            if isinstance(extra, Mapping)
-            else []
-        )
+        return summary
+    # explicit without quality_gates: never pretend pass.
+    summary["status"] = "not_enabled"
+    summary["enabled"] = False
+    summary["advisory_only"] = True
+    summary["failed_names"] = (
+        [item["name"] for item in summary.get("checks", []) if item.get("passed") is False]
+        if isinstance(extra, Mapping)
+        else []
+    )
     return summary
 
 
@@ -499,41 +537,45 @@ def _modal_coverage_from_snapshot(
 
 
 def _normalize_readback_status(summary: Mapping[str, Any]) -> dict[str, Any]:
-    """Ensure readback_consistency carries a status consistent with ok/counts.
+    """Normalize readback evidence to the v1 classification contract.
 
-    ``verification.ReadbackComparison.to_dict()`` historically omitted status;
-    the review summary is the UI/consumer contract and must always expose one.
+    Legacy stored statuses (compared / readback_only / not_available) are mapped
+    to complete_verified / partial_unverified / unavailable / mismatch.
     """
     normalized = dict(summary)
-    status = normalized.get("status")
-    if isinstance(status, str) and status.strip():
-        return normalized
-    ok = normalized.get("ok")
     mismatches = normalized.get("mismatches")
-    compared = normalized.get("compared_count")
-    readback_only = normalized.get("readback_only_count")
-    compared_count = (
-        compared
-        if isinstance(compared, int) and not isinstance(compared, bool)
-        else 0
-    )
-    readback_only_count = (
-        readback_only
-        if isinstance(readback_only, int) and not isinstance(readback_only, bool)
-        else 0
-    )
-    if ok is True:
-        if compared_count > 0:
-            resolved_status = "compared"
-        elif readback_only_count > 0:
-            resolved_status = "readback_only"
-        else:
-            resolved_status = "not_available"
-    elif ok is False and bool(mismatches):
-        resolved_status = "mismatch"
+    has_mismatches = isinstance(mismatches, list) and bool(mismatches)
+    raw_status = normalized.get("classification") or normalized.get("status")
+    if isinstance(raw_status, str) and raw_status.strip():
+        classification = normalize_readback_classification(
+            raw_status, has_mismatches=has_mismatches
+        )
     else:
-        resolved_status = "not_available"
-    normalized["status"] = resolved_status
+        ok = normalized.get("ok")
+        compared = normalized.get("compared_count")
+        readback_only = normalized.get("readback_only_count")
+        compared_count = compared if isinstance(compared, int) and not isinstance(compared, bool) else 0
+        readback_only_count = (
+            readback_only if isinstance(readback_only, int) and not isinstance(readback_only, bool) else 0
+        )
+        unverified = normalized.get("unverified")
+        has_unverified = isinstance(unverified, list) and bool(unverified)
+        if has_mismatches:
+            classification = "mismatch"
+        elif compared_count == 0 and readback_only_count == 0:
+            classification = "unavailable"
+        elif (
+            ok is True
+            and compared_count > 0
+            and not has_unverified
+            and readback_only_count == 0
+        ):
+            classification = "complete_verified"
+        else:
+            classification = "partial_unverified"
+    normalized["status"] = classification
+    normalized["classification"] = classification
+    normalized["complete_verified"] = classification == "complete_verified"
     return normalized
 
 
@@ -595,6 +637,33 @@ def _model_sha256_for_run(run_dir: Path) -> str | None:
     inventory = _read_mapping_file(run_dir / "input" / "inventory_snapshot.json")
     digest = _normalized_sha256(inventory.get("model_sha256"))
     return digest
+
+
+def _run_input_hash(
+    run_dir: Path,
+    outcome: Mapping[str, Any],
+    *,
+    keys: Sequence[str],
+    roles: Sequence[str],
+) -> str | None:
+    input_hashes = outcome.get("input_hashes")
+    if isinstance(input_hashes, Mapping):
+        for key in keys:
+            digest = _normalized_sha256(input_hashes.get(key))
+            if digest:
+                return digest
+    manifest = _read_mapping_file(run_dir / "run_manifest.json")
+    inputs = manifest.get("inputs")
+    if isinstance(inputs, list):
+        for item in inputs:
+            if not isinstance(item, Mapping):
+                continue
+            role = str(item.get("role", "")).lower()
+            if role in roles:
+                digest = _normalized_sha256(item.get("sha256"))
+                if digest:
+                    return digest
+    return None
 
 
 def _load_study_for_run(run_dir: Path) -> tuple[Path | None, Mapping[str, Any]]:
@@ -779,6 +848,61 @@ def _convergence_linkage_issues(
         issues.append("model_sha256_missing")
     elif any(digest != expected_model for digest in candidate_models):
         issues.append("model_sha256_mismatch")
+    for label, keys, roles in (
+        ("case_sha256", ("case_sha256",), ("case", "case_yaml")),
+        ("inventory_sha256", ("inventory_sha256",), ("inventory",)),
+    ):
+        conv_value = _normalized_sha256(convergence_result.get(label))
+        run_value = _run_input_hash(directory, outcome, keys=keys, roles=roles)
+        if conv_value is None:
+            issues.append(f"{label}_missing")
+        elif run_value is None:
+            issues.append(f"{label}_unverified")
+        elif conv_value != run_value:
+            issues.append(f"{label}_mismatch")
+    mesh_fps = convergence_result.get("mesh_fingerprints")
+    if isinstance(mesh_fps, Mapping) and mesh_fps:
+        final_mesh = snapshot.get("mesh") if isinstance(snapshot, Mapping) else None
+        final_fp = mesh_settings_fingerprint(final_mesh if isinstance(final_mesh, Mapping) else None)
+        expected_fp: str | None = None
+        for run_id in current_run_ids:
+            candidate = mesh_fps.get(run_id)
+            if isinstance(candidate, str) and candidate:
+                expected_fp = candidate
+                break
+        if expected_fp is None:
+            sizes = convergence_result.get("sizes_mm") or []
+            runs = convergence_result.get("runs") or []
+            raw_size = (
+                final_mesh.get("global_size_mm")
+                if isinstance(final_mesh, Mapping)
+                else None
+            )
+            if isinstance(raw_size, (int, float)) and not isinstance(raw_size, bool):
+                for idx, size in enumerate(sizes):
+                    if (
+                        isinstance(size, (int, float))
+                        and not isinstance(size, bool)
+                        and abs(float(raw_size) - float(size)) <= 1e-9
+                    ):
+                        if idx < len(runs) and isinstance(runs[idx], Mapping):
+                            candidate = runs[idx].get("mesh_fingerprint")
+                            if isinstance(candidate, str) and candidate:
+                                expected_fp = candidate
+                                break
+                        for key, value in mesh_fps.items():
+                            if (
+                                isinstance(value, str)
+                                and str(key).endswith(f"_L{idx + 1}")
+                            ):
+                                expected_fp = value
+                                break
+                    if expected_fp:
+                        break
+        if expected_fp is None:
+            issues.append("mesh_fingerprint_mismatch:no_matching_level")
+        elif expected_fp != final_fp:
+            issues.append("mesh_fingerprint_mismatch")
     return issues
 
 
@@ -797,6 +921,11 @@ def _summarize_convergence(
         "completion": convergence_result.get("completion"),
         "converged": convergence_result.get("converged"),
         "decision_mode": convergence_result.get("decision_mode"),
+        "effective_criterion": convergence_result.get(
+            "effective_criterion", convergence_result.get("decision_mode")
+        ),
+        "criterion": convergence_result.get("criterion"),
+        "legacy_converged": convergence_result.get("legacy_converged"),
         "sizes_mm": convergence_result.get("sizes_mm"),
         "tolerance": convergence_result.get("tolerance"),
         "completed_levels": convergence_result.get("completed_levels"),
@@ -829,6 +958,8 @@ def _summarize_convergence(
                 "linked": False,
                 "status": "linkage_mismatch",
                 "converged": None,
+                "effective_criterion": None,
+                "criterion": None,
                 "finest_pair": None,
                 "finest_pair_max_relative_change": None,
                 "gci_grade": None,
@@ -869,12 +1000,19 @@ def _unresolved_flags(
         flags.append("transport_not_ok")
     readback = numerical_checks.get("readback_consistency")
     if isinstance(readback, Mapping):
-        if readback.get("ok") is False:
+        mismatches = readback.get("mismatches")
+        classification = normalize_readback_classification(
+            readback.get("classification", readback.get("status")),
+            has_mismatches=isinstance(mismatches, list) and bool(mismatches),
+        )
+        if classification == "mismatch":
             flags.append("readback_mismatch")
-        elif readback.get("ok") is not True:
+        elif classification == "unavailable":
+            flags.append("readback_unavailable")
+        elif classification == "partial_unverified":
             flags.append("readback_unverified")
     else:
-        flags.append("readback_unverified")
+        flags.append("readback_unavailable")
     linearity = numerical_checks.get("linearity_4x")
     if isinstance(linearity, Mapping):
         linearity_status = linearity.get("status")
@@ -894,18 +1032,18 @@ def _unresolved_flags(
         coverage = {}
     convergence = numerical_checks.get("convergence")
     if isinstance(convergence, Mapping) and convergence.get("linkage_verified") is False:
-        flags.append("convergence_linkage_mismatch")
-    if isinstance(convergence, Mapping) and convergence.get("linked") is True:
+        flags.append("convergence_failed")
+    elif isinstance(convergence, Mapping) and convergence.get("linked") is True:
         if convergence.get("status") != "succeeded" or convergence.get("completion") == "partial":
-            flags.append("convergence_incomplete")
+            flags.append("convergence_failed")
         elif convergence.get("converged") is False:
-            flags.append("convergence_not_converged")
+            flags.append("convergence_failed")
         elif convergence.get("converged") is None:
             flags.append("convergence_unverified")
     mesh_status = mesh_quality.get("status")
     if mesh_status == "fail":
-        flags.append("mesh_quality_gate_failed")
-    elif mesh_status not in ("pass", "not_enabled"):
+        flags.append("mesh_quality_failed")
+    elif mesh_status != "pass":
         flags.append("mesh_quality_unverified")
     # Preserve deterministic ordering while removing possible duplicates.
     return list(dict.fromkeys(flags))
@@ -1048,6 +1186,43 @@ def build_review_summary(
         mesh_quality=mesh_quality,
         outcome_error=outcome_error,
     )
+    for extra_flag in solution_state_flags(raw_map, after_map):
+        if extra_flag not in unresolved:
+            unresolved.append(extra_flag)
+    mesh_cfg = case_snapshot.get("mesh") if isinstance(case_snapshot.get("mesh"), Mapping) else {}
+    convergence_expected = mesh_cfg.get("decision") == "convergence"
+    if isinstance(inventory, Mapping):
+        inventory_for_checks: Mapping[str, Any] | None = inventory
+    else:
+        loaded_inventory = _read_json(directory / "input" / "inventory_snapshot.json")
+        inventory_for_checks = (
+            loaded_inventory if isinstance(loaded_inventory, Mapping) else None
+        )
+    engineering_checks = evaluate_engineering_checks(
+        case_snapshot=case_snapshot,
+        outcome=outcome,
+        route=str(route),
+        raw=raw_map,
+        after=after_map,
+        inventory=inventory_for_checks,
+    )
+    trust_state = build_trust_state(
+        case_snapshot=case_snapshot,
+        outcome=outcome,
+        mesh_quality=mesh_quality,
+        readback_summary=readback_summary,
+        convergence_summary=convergence_summary,
+        engineering_checks=engineering_checks,
+        run_dir=directory,
+        outcome_error=outcome_error,
+        extra_flags=unresolved,
+        convergence_expected=convergence_expected,
+        raw=raw_map,
+        after=after_map,
+    )
+    for extra_flag in [*trust_state["fatal_flags"], *trust_state["unresolved_flags"]]:
+        if extra_flag not in unresolved:
+            unresolved.append(extra_flag)
     adoption["unresolved_flags"] = unresolved
 
     summary = {
@@ -1059,6 +1234,8 @@ def build_review_summary(
         "solver_execution": solver_execution,
         "mesh_quality": mesh_quality,
         "numerical_checks": numerical_checks,
+        "engineering_checks": trust_state["engineering_checks"],
+        "trust_state": trust_state,
         "adoption": adoption,
     }
     if isinstance(inventory, Mapping):
@@ -1181,6 +1358,12 @@ def render_review_markdown(summary: Mapping[str, Any]) -> str:
             f"- allowed_readback_mismatch: `{_fmt(readback.get('allowed_readback_mismatch'))}`",
         ]
     )
+    lines.append(
+        f"- classification: `{_fmt(readback.get('classification', readback.get('status')))}`"
+    )
+    lines.append(
+        "- 注：`readback_only` 指标只证明回读字段存在，不等同于 initial/readback 比较通过。"
+    )
     mismatches = _sequence_or_empty(readback.get("mismatches"))
     if mismatches:
         lines.extend(["", "| Metric | Initial | Readback | Rel Diff |", "| --- | --- | --- | --- |"])
@@ -1192,6 +1375,15 @@ def render_review_markdown(summary: Mapping[str, Any]) -> str:
                 f"| `{item.get('metric')}` | {_fmt(item.get('initial_raw'))} | "
                 f"{_fmt(item.get('readback_raw'))} | {_fmt(item.get('rel_diff'))} |"
             )
+    unverified_entries = _sequence_or_empty(readback.get("unverified"))
+    if unverified_entries:
+        missing_names = []
+        for item in unverified_entries:
+            if isinstance(item, Mapping):
+                missing_names.append(str(item.get("metric") or item.get("status") or "-"))
+            else:
+                missing_names.append("invalid")
+        lines.extend(["", f"- unverified_metrics ({len(missing_names)}): {', '.join(missing_names)}"])
     linearity = _mapping_or_empty(numerical.get("linearity_4x"))
     lines.extend(
         [
@@ -1229,6 +1421,9 @@ def render_review_markdown(summary: Mapping[str, Any]) -> str:
             f"- status: `{_fmt(convergence.get('status'))}`",
             f"- completion: `{_fmt(convergence.get('completion'))}`",
             f"- converged: `{_fmt(convergence.get('converged'))}`",
+            f"- effective_criterion: `{_fmt(convergence.get('effective_criterion', convergence.get('decision_mode')))}`",
+            f"- legacy_converged: `{_fmt(convergence.get('legacy_converged'))}`",
+            f"- criterion: {_fmt(convergence.get('criterion'))}",
             f"- finest_pair: `{_fmt(convergence.get('finest_pair'))}`",
             f"- finest_pair_max_relative_change: `{_fmt(convergence.get('finest_pair_max_relative_change'))}`",
             f"- sizes_mm: `{_fmt(convergence.get('sizes_mm'))}`",
@@ -1259,8 +1454,53 @@ def render_review_markdown(summary: Mapping[str, Any]) -> str:
             f"- linked_convergence: {_fmt(adoption.get('linked_convergence'))}",
             f"- unresolved_flags: {_fmt(adoption.get('unresolved_flags'))}",
             "",
+            "## 5. trust_state",
+            "",
         ]
     )
+    trust = _mapping_or_empty(summary.get("trust_state"))
+    if not trust:
+        lines.append("无 trust_state（旧摘要或未计算）。")
+        lines.append("")
+        return "\n".join(lines)
+    for key in (
+        "schema_version",
+        "execution",
+        "numerical",
+        "mesh",
+        "convergence",
+        "acceptance_basis",
+        "geometry_gate",
+        "contact_state",
+        "material_state",
+        "adoption_eligibility",
+        "fatal_flags",
+        "unresolved_flags",
+    ):
+        lines.append(f"- {key}: `{_fmt(trust.get(key))}`")
+    reasons = _sequence_or_empty(trust.get("reasons"))
+    if reasons:
+        lines.extend(["", "### trust reasons", ""])
+        lines.extend(f"- {item}" for item in reasons)
+    checks = _sequence_or_empty(trust.get("engineering_checks"))
+    if checks:
+        lines.extend(
+            [
+                "",
+                "### engineering_checks",
+                "",
+                "| Check | Status | Blocks Adoption | Message |",
+                "| --- | --- | --- | --- |",
+            ]
+        )
+        for item in checks:
+            if not isinstance(item, Mapping):
+                continue
+            lines.append(
+                f"| `{item.get('check_id')}` | {_fmt(item.get('status'))} | "
+                f"{_fmt(item.get('blocks_adoption'))} | {_fmt(item.get('message'))} |"
+            )
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -1292,37 +1532,19 @@ def write_review_summary(
 
 
 def validate_adoption(
-    payload: Mapping[str, Any], *, unresolved_flags: Sequence[str] = ()
+    payload: Mapping[str, Any],
+    *,
+    unresolved_flags: Sequence[str] = (),
+    trust_state: Mapping[str, Any] | None = None,
 ) -> list[str]:
-    """Return validation errors for an adoption payload (empty means valid)."""
+    """Return validation errors for an adoption payload (empty means valid).
 
-    errors: list[str] = []
-    if not isinstance(payload, Mapping):
-        return ["adoption payload 必须是 JSON 对象"]
-    decision = payload.get("decision")
-    if decision not in ADOPTION_DECISIONS:
-        errors.append(
-            f"decision 必须是 {', '.join(ADOPTION_DECISIONS)} 之一，收到 {decision!r}"
-        )
-    reason = payload.get("reason")
-    if not isinstance(reason, str) or not reason.strip():
-        errors.append("reason 必须为非空字符串")
-    scope = payload.get("scope")
-    operator = payload.get("operator")
-    if not isinstance(operator, str) or not operator.strip():
-        errors.append("operator 必须为非空字符串")
-    flags = [str(item) for item in (unresolved_flags or ()) if str(item).strip()]
-    if flags:
-        if decision == "accepted_for_engineering":
-            errors.append(
-                "存在未决项（" + ", ".join(flags) + "）时不能选择 accepted_for_engineering"
-            )
-        if not isinstance(scope, str) or not scope.strip():
-            errors.append("存在未决项时 scope 必须为非空字符串，说明接受范围/限制")
-    elif decision == "accepted_with_limitations":
-        if not isinstance(scope, str) or not scope.strip():
-            errors.append("accepted_with_limitations 必须填写 scope")
-    return errors
+    Delegates to ``cae_auto.trust_state.validate_adoption`` so Core keeps a
+    single adoption rule set (fatal flags / eligibility / reviewer / scope).
+    """
+    return _validate_adoption_impl(
+        payload, unresolved_flags=unresolved_flags, trust_state=trust_state
+    )
 
 
 def _find_linked_convergence(
@@ -1374,6 +1596,8 @@ def record_adoption(
     run_id: str | None = None,
     linked_convergence: str | None = None,
     reviewer: str | None = None,
+    standalone_confirmed: bool = False,
+    operator_source: str | None = None,
 ) -> dict[str, Any]:
     """Validate and persist adoption.json; rebuild the review summary afterwards."""
 
@@ -1394,9 +1618,12 @@ def record_adoption(
             raise FileNotFoundError(
                 f"找不到 linked convergence 结果: {linked_ref!r}（run_dir={directory}）"
             )
-    resolved_operator = operator if operator is not None else (
-        os.environ.get("USERNAME") or os.environ.get("USER") or getpass.getuser()
-    )
+    if operator is None or not str(operator).strip():
+        raise ValueError(
+            "operator 必须显式提供（不再用环境变量静默填充）；请显式传入 --operator/operator"
+        )
+    resolved_operator = str(operator).strip()
+    resolved_operator_source = str(operator_source or "explicit")
     outcome = _read_json(directory / "pipeline_result.json")
     outcome_map = outcome if isinstance(outcome, Mapping) else {}
     resolved_run_id = run_id or outcome_map.get("run_id") or directory.name
@@ -1405,6 +1632,9 @@ def record_adoption(
         directory, convergence_result=convergence_result
     )
     unresolved = list(summary.get("unresolved_flags") or [])
+    trust_state = summary.get("trust_state")
+    if not isinstance(trust_state, Mapping):
+        trust_state = {}
     payload: dict[str, Any] = {
         "schema_version": "1.0",
         "run_dir": str(directory),
@@ -1413,12 +1643,17 @@ def record_adoption(
         "reason": reason,
         "scope": scope,
         "operator": resolved_operator,
+        "operator_source": resolved_operator_source,
         "reviewer": reviewer,
         "linked_convergence": linked_ref,
         "unresolved_flags": unresolved,
+        "trust_state": dict(trust_state),
+        "standalone_confirmed": bool(standalone_confirmed),
         "recorded_at": _utc_now(),
     }
-    errors = validate_adoption(payload, unresolved_flags=unresolved)
+    errors = validate_adoption(
+        payload, unresolved_flags=unresolved, trust_state=trust_state or None
+    )
     if errors:
         raise ValueError("adoption 校验失败: " + "; ".join(errors))
 
@@ -1448,12 +1683,8 @@ def record_adoption(
     if study_dir is not None:
         study_update["study_dir"] = str(study_dir)
         try:
-            from cae_auto.study import load_study, save_study
+            from cae_auto.study import update_study
 
-            data = load_study(study_dir)
-            index = data.get("adoptions")
-            if not isinstance(index, list):
-                index = []
             entry = {
                 "run_id": payload["run_id"],
                 "run_dir": payload["run_dir"],
@@ -1461,18 +1692,24 @@ def record_adoption(
                 "recorded_at": payload["recorded_at"],
                 "linked_convergence": payload["linked_convergence"],
             }
-            index = [
-                item
-                for item in index
-                if not (
-                    isinstance(item, Mapping)
-                    and item.get("run_id") == entry["run_id"]
-                    and item.get("run_dir") == entry["run_dir"]
-                )
-            ]
-            index.append(entry)
-            data["adoptions"] = index
-            save_study(study_dir, data)
+
+            def _apply(data: dict[str, Any]) -> None:
+                index = data.get("adoptions")
+                if not isinstance(index, list):
+                    index = []
+                index = [
+                    item
+                    for item in index
+                    if not (
+                        isinstance(item, Mapping)
+                        and item.get("run_id") == entry["run_id"]
+                        and item.get("run_dir") == entry["run_dir"]
+                    )
+                ]
+                index.append(entry)
+                data["adoptions"] = index
+
+            update_study(study_dir, _apply)
             study_update["status"] = "updated"
         except Exception as exc:
             # Study index is a convenience (adoption.json is authoritative), but

@@ -7,7 +7,7 @@ single solver unit system and record the conversion in the run manifest.
 from __future__ import annotations
 
 import math
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
@@ -200,6 +200,42 @@ class GravitySpec(StrictModel):
 class FixedSupport(StrictModel):
     type: Literal["fixed"]
     target: Selector
+
+
+class AcceptanceSpec(StrictModel):
+    """User-provided engineering acceptance limits (never AI-inferred).
+
+    ``acceptance_basis=provided`` when at least one limit is declared; otherwise
+    runs stay ``missing`` and cannot reach formal adoption.
+    """
+
+    limits: dict[str, float | int] = Field(default_factory=dict)
+    note: str | None = Field(default=None, max_length=500)
+
+    @field_validator("limits")
+    @classmethod
+    def validate_limits(cls, value: dict[str, float | int]) -> dict[str, float | int]:
+        for key, item in value.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("acceptance.limits 键必须为非空字符串")
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                raise ValueError(f"acceptance.limits.{key} 必须是数值")
+            number = float(item)
+            if not math.isfinite(number) or number <= 0.0:
+                raise ValueError(f"acceptance.limits.{key} 必须是有限正数")
+        return value
+
+
+class ContactSpec(StrictModel):
+    """Explicit multi-body contact policy (v1.0 B-01).
+
+    ``bonded`` and ``user_review_required`` are accepted as explicit policies;
+    ``frictionless`` / ``frictional`` are contract-level names rejected by the
+    pipeline until implemented (never silently left to Mechanical defaults).
+    """
+
+    policy: Literal["bonded", "frictionless", "frictional", "user_review_required"]
+    note: str | None = Field(default=None, max_length=500)
 
 
 class BoltMaterialProperties(StrictModel):
@@ -798,6 +834,7 @@ class MeshSpec(StrictModel):
     element_order: Literal["linear", "quadratic", "program_controlled"] | None = None
     refinements: list[MeshRefinementSpec] = Field(default_factory=list)
     quality_gates: dict[str, float | bool] = Field(default_factory=dict)
+    quality_policy: Literal["disabled"] | None = None
     quality_profile: Literal["structural", "thermal_solid"] | None = None
     method: Literal[
         "program_controlled",
@@ -847,6 +884,14 @@ class MeshSpec(StrictModel):
         return value
 
     @model_validator(mode="after")
+    def validate_quality_policy(self) -> "MeshSpec":
+        if self.quality_policy == "disabled" and self.quality_gates:
+            raise ValueError("mesh.quality_policy=disabled 不能与 quality_gates 同时给出")
+        if self.quality_policy == "disabled" and self.decision != "explicit":
+            raise ValueError("mesh.quality_policy=disabled 仅适用于 decision=explicit")
+        return self
+
+    @model_validator(mode="after")
     def validate_curvature_capture(self) -> "MeshSpec":
         if self.curvature_normal_angle_deg is not None and self.capture_curvature is not True:
             raise ValueError(
@@ -875,6 +920,7 @@ class MeshSpec(StrictModel):
             or self.element_order is not None
             or bool(self.refinements)
             or bool(self.quality_gates)
+            or self.quality_policy is not None
             or self.quality_profile is not None
             or self.method is not None
             or bool(self.methods)
@@ -899,6 +945,7 @@ class MeshSpec(StrictModel):
             if (
                 self.global_size_mm is not None
                 or bool(self.quality_gates)
+                or self.quality_policy is not None
                 or self.quality_profile is not None
                 or self.gate_mode is not None
                 or self.use_adaptive_sizing is not None
@@ -906,7 +953,7 @@ class MeshSpec(StrictModel):
                 or self.target_quality is not None
             ):
                 raise ValueError(
-                    "mesh.decision=convergence 不能给 global_size_mm/quality_gates/quality_profile/gate_mode/"
+                    "mesh.decision=convergence 不能给 global_size_mm/quality_gates/quality_policy/quality_profile/gate_mode/"
                     "use_adaptive_sizing/mesh_optimization/target_quality；"
                     "可给 growth_rate/capture_curvature/curvature_normal_angle_deg/element_order/refinements/method/methods 作为各档共用模板"
                 )
@@ -939,6 +986,8 @@ class CaseSpec(StrictModel):
     fatigue: FatigueSpec | None = None
     topology_optimization: TopologyOptimizationSpec | None = None
     mesh: MeshSpec | None = None
+    contacts: ContactSpec | None = None
+    acceptance: AcceptanceSpec | None = None
     workflow: list[WorkflowStep] | None = None
     analysis_chain: AnalysisChainId | AnalysisChainSpec | None = None
     requested_metrics: list[str] = Field(default_factory=list)

@@ -234,3 +234,24 @@ def test_run_selection_preview_cleans_preview_dir_when_save_fails(
     with pytest.raises(OSError, match="disk full"):
         run_selection_preview(case, study_dir=study, run_id="pv01", run_root=run_root)
     assert not (study / "04_preview" / "pv01").exists()
+
+def test_preview_report_includes_topology_and_entity_selector_skipped(tmp_path: Path) -> None:
+    from cae_auto.ansys.selection_preview import collect_preview_groups_report
+
+    case = _write_case(tmp_path)
+    text = case.read_text(encoding="utf-8") + """topology_optimization:
+  design_region: face:F_load
+  exclude_regions: [body:all]
+  volume_fraction_percent: 50.0
+"""
+    case.write_text(text, encoding="utf-8")
+    report = collect_preview_groups_report(case, _inventory())
+    by_key = {group["key"]: group for group in report["groups"]}
+    assert by_key["topology"]["face_ids"] == [96]
+    assert by_key["topology"]["color"] == "#8250df"
+    assert any(
+        item["selector"] == "body:all" and item["reason"].startswith("entity_selector_unsupported")
+        for item in report["skipped"]
+    )
+    assert all("reason" in item and "selector" in item for item in report["skipped"])
+

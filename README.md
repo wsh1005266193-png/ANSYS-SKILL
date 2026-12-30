@@ -16,8 +16,10 @@ ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005
   - `inventory`：真实 Workbench 盘点（面 id / 面积 / 质心 / `surface_type` / 圆柱面半径与轴线，附 `model_sha256`）；
   - `suggest-selections`：只读离线面功能分组（外表面 / 连接孔 / 搭接面 / 细碎面）与带置信度的预选建议（不写 `case.yaml`）；
   - `preview-selections`：真实 Mechanical 出 3D 高亮 PNG（固定约束 / 载荷 / 激励/热源 + 预选候选用不同图例色；`<study>/04_preview/<run_id>/` 留 PNG 与摘要，重型工程出图后清理）；
-  - `open-selection-review` / `sync-selections-from-project`：生成带 `NamedSelection`（`PV_<规则名>`）的 Workbench 复核工程并拉起 GUI 供人工改面，保存关闭后读回 `Location.Ids`，原子写回 `case.yaml` 并留 `sync_result.json` 证据（协议见 `docs/SELECTION_REVIEW.md`）。
-- **结果复核与后处理**：`review-run`（四栏复核摘要）、`record-adoption`（采用记录）、`locate-stress-peak`（离线读 RST 定位峰值）、`export-viz`（离线 RST → 3D 可视化 JSON，供独立 UI `ANSYS-SKILL-UI` 消费）。
+  - `open-selection-review` / `sync-selections-from-project` / `clean-selection-review`：生成带 `NamedSelection`（`PV_<规则名>`）的 Workbench 复核工程并拉起 GUI 供人工改面，保存关闭后读回 `Location.Ids`；同步前校验 case/model/inventory SHA 与目标几何签名，变化返回 `review_stale`（需重新生成或显式 `--force --force-reason`），写回前生成 `case.yaml.bak` 并留 `sync_result.json` 证据；`clean-selection-review` 可丢弃复核临时工程（协议见 `docs/SELECTION_REVIEW.md`）。
+- **结果复核与采用（TrustState v1）**：`review-run` 生成 `review_summary.json/.md`（含 `trust_state` 与 `engineering_checks`）；Core 统一计算 `formal/limited/exploratory/reject` 采用资格与 fatal flags，`record-adoption` 保存 `trust_state` 快照、显式 `operator_source` 与 `standalone_confirmed`；level run / 最终 run 绑定几何 gate、case/model/inventory SHA 与 `mesh_fingerprints`，不完整回读、失败 run 或证据损坏不能正式采用（见 `docs/adr/0007-trust-state-and-adoption-boundary.md`、`docs/adr/0008-engineering-checks-and-tolerances.md`、`docs/TRUST_STATE_MAPPING.md`）。
+- **能力身份与失败恢复**：每个 run 写 `capability_snapshot.json`（源码 commit/dirty、ANSYS/Python 环境、route capability status），`run_manifest.json` 引用其 SHA 并记录 `study_binding`；异常退出（lease timeout / solver busy）若 run 目录已建立会登记 failed 到 `study.json`，`study-status` 同时扫描未登记 manifest 并拆分 `geometry_stale/case_stale/result_current`。
+- **后处理**：`locate-stress-peak`（离线读 RST 定位峰值；多系统需 `--system/--rst`）、`export-viz`（离线 RST → 3D 可视化 JSON，支持 `--system`/`--fields` 与节点/三角面软上限）。
 - **其它**：`study-status` / `study-confirm-case` 产物过期检测与基线确认；`doctor` 环境检查；全部子命令支持 `--json-out` 原子写盘。
 
 ### 当前边界
@@ -74,7 +76,9 @@ $py = "$PWD\ANSYS_cae_wish\Scripts\python.exe"
 
 # 复盘与后处理
 & $py -X utf8 -m cae_auto.cli review-run <run_dir>
+& $py -X utf8 -m cae_auto.cli record-adoption <run_dir> --decision accepted_with_limitations --reason "..." --scope "..." --operator <name>
 & $py -X utf8 -m cae_auto.cli export-viz <run_dir>
+& $py -X utf8 -m cae_auto.cli clean-selection-review <case.yaml> --study <study> --review-id rv01
 ```
 
 `run-case` 默认把重型运行证据写到 ASCII 外部运行目录（`G:/AI/01_git/MAVIS/ANSYS-SKILL/ansys_work/cae_auto/cases/<case_id>\<run_id>`）；`--study <study>` 时写到 `<study>\runs\<case_id>\<run_id>` 并登记 `study.json`。本地 `ANSYS_cae_wish/`、`logs/`、缓存与原始许可明细不入库。
@@ -82,7 +86,8 @@ $py = "$PWD\ANSYS_cae_wish\Scripts\python.exe"
 ## 内容
 
 ```text
-SKILL.md                              # 技能入口：命令表、选面 SOP、协同约定、失败边界
+SKILL.md                              # 技能入口（≤200 行）：命令表、停止条件、路由/证据索引
+references/                           # 分层文档：workflow/evidence/selection/routes/legacy
 pyproject.toml / requirements.txt     # 包、依赖与完整环境锁定
 src/cae_auto/
   contract/                           # CaseSpec 契约、加载器与校验

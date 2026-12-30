@@ -1,7 +1,7 @@
 """Centralized, environment-overridable paths and environment preflight (E3).
 
 Every getter reads the environment at call time so a host can relocate run
-roots without editing source; the historical G: paths remain the fallback.
+roots without editing source; the defaults resolve inside <repo>/ansys_work/cae_auto.
 """
 
 from __future__ import annotations

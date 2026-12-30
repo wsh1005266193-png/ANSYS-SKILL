@@ -2,6 +2,15 @@
   "$defs": {
     "ChainEntry": {
       "properties": {
+        "capability_limitations": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "capability_status": {
+          "type": "string"
+        },
         "chain_id": {
           "type": "string"
         },

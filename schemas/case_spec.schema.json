@@ -1,5 +1,40 @@
 {
   "$defs": {
+    "AcceptanceSpec": {
+      "additionalProperties": false,
+      "description": "User-provided engineering acceptance limits (never AI-inferred).\n\n``acceptance_basis=provided`` when at least one limit is declared; otherwise\nruns stay ``missing`` and cannot reach formal adoption.",
+      "properties": {
+        "limits": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          },
+          "title": "Limits",
+          "type": "object"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "title": "AcceptanceSpec",
+      "type": "object"
+    },
     "AnalysisChainSpec": {
       "additionalProperties": false,
       "description": "Structured chain selection for custom result chains or shared-model groups.\n\n- ``analysis_chain: static_modal`` (string) selects a catalog chain;\n- ``analysis_chain: {steps: [static_structural, modal]}`` asks the gate to\n  classify a custom result-coupled kind sequence;\n- ``analysis_chain: {type: shared_model, analyses: [static_structural,\n  steady_thermal]}`` selects a free shared-model analysis group.",
@@ -448,6 +483,40 @@
         "position_mm"
       ],
       "title": "BoltSpec",
+      "type": "object"
+    },
+    "ContactSpec": {
+      "additionalProperties": false,
+      "description": "Explicit multi-body contact policy (v1.0 B-01).\n\n``bonded`` and ``user_review_required`` are accepted as explicit policies;\n``frictionless`` / ``frictional`` are contract-level names rejected by the\npipeline until implemented (never silently left to Mechanical defaults).",
+      "properties": {
+        "note": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "policy": {
+          "enum": [
+            "bonded",
+            "frictionless",
+            "frictional",
+            "user_review_required"
+          ],
+          "title": "Policy",
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy"
+      ],
+      "title": "ContactSpec",
       "type": "object"
     },
     "FaceIdsRule": {
@@ -1123,6 +1192,19 @@
           },
           "title": "Quality Gates",
           "type": "object"
+        },
+        "quality_policy": {
+          "anyOf": [
+            {
+              "const": "disabled",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quality Policy"
         },
         "quality_profile": {
           "anyOf": [
@@ -2107,6 +2189,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "acceptance": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AcceptanceSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "analysis_chain": {
       "anyOf": [
         {
@@ -2136,6 +2229,17 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,63}$",
       "title": "Case Id",
       "type": "string"
+    },
+    "contacts": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContactSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "coupling": {
       "anyOf": [

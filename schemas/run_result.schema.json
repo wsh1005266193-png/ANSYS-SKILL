@@ -10,6 +10,10 @@
       },
       "type": "array"
     },
+    "capability_snapshot": {
+      "additionalProperties": true,
+      "type": "object"
+    },
     "case_id": {
       "type": "string"
     },
@@ -66,6 +70,10 @@
     },
     "transport_ok": {
       "type": "boolean"
+    },
+    "trust_state": {
+      "additionalProperties": true,
+      "type": "object"
     },
     "verification": {
       "additionalProperties": true,

@@ -798,10 +798,26 @@ def test_find_rst_multi_system_selection_is_explicit(tmp_path: Path) -> None:
     path, selection = peak_module._find_rst(
         run_dir, None, warnings=warnings, candidates_out=candidates
     )
-    assert path == sys1.resolve()
-    assert selection == "proj_glob_prefer_SYS-1"
+    # B-08 P1: multiple RST systems fail closed instead of silently picking SYS-1
+    assert path is None
+    assert selection == "ambiguous_rst_requires_system"
     assert set(candidates) == {str(sys1.resolve()), str(sys2.resolve())}
-    assert any("SYS-1" in warning and "候选" in warning for warning in warnings)
+    assert any("--system" in warning or "无法唯一确定" in warning for warning in warnings)
+
+    warnings.clear()
+    candidates.clear()
+    path, selection = peak_module._find_rst(
+        run_dir, None, warnings=warnings, candidates_out=candidates, system="SYS-1"
+    )
+    assert path == sys1.resolve()
+    assert selection == "explicit_system:SYS-1"
+    assert not warnings
+    path_numeric, selection_numeric = peak_module._find_rst(run_dir, None, system="2")
+    assert path_numeric == sys2.resolve()
+    assert selection_numeric == "explicit_system:SYS-2"
+    path_missing, selection_missing = peak_module._find_rst(run_dir, None, system="SYS-3")
+    assert path_missing is None
+    assert selection_missing == "explicit_system_not_found"
 
 
 def test_find_rst_without_sys1_multiple_warns_and_picks_sorted_first(
@@ -817,10 +833,15 @@ def test_find_rst_without_sys1_multiple_warns_and_picks_sorted_first(
     path, selection = peak_module._find_rst(
         run_dir, None, warnings=warnings, candidates_out=candidates
     )
-    assert path == min(sys2.resolve(), sys3.resolve())
-    assert selection == "proj_glob_first_of_multiple"
+    assert path is None
+    assert selection == "ambiguous_rst_requires_system"
     assert len(candidates) == 2
-    assert any("无 SYS-1" in warning and "排序" in warning for warning in warnings)
+    assert any("--system" in warning for warning in warnings)
+    explicit_path, explicit_selection = peak_module._find_rst(
+        run_dir, None, system="SYS-3"
+    )
+    assert explicit_path == sys3.resolve()
+    assert explicit_selection == "explicit_system:SYS-3"
 
 
 def test_locate_stress_peak_surfaces_candidates_and_selection_warning(
@@ -831,12 +852,18 @@ def test_locate_stress_peak_surfaces_candidates_and_selection_warning(
     run_dir = _write_location_run_dir(tmp_path, _inventory_fixture())
     sys2 = _make_system_rst(run_dir, "SYS-2")
     monkeypatch.setattr(peak_module, "locate_top_peak_nodes", _fake_peak_result)
-    result = locate_stress_peak(run_dir, kind="nodal", top_n=1)
+    ambiguous = locate_stress_peak(run_dir, kind="nodal", top_n=1)
+    assert ambiguous["status"] == "unavailable"
+    assert ambiguous["reason"] == "ambiguous_rst_requires_system"
+    assert len(ambiguous["rst_candidates"]) == 2
+    assert str(sys2.resolve()) in ambiguous["rst_candidates"]
+    assert any("--system" in warning for warning in ambiguous["warnings"])
+
+    result = locate_stress_peak(run_dir, kind="nodal", top_n=1, system="SYS-1")
     assert result["status"] == "ok"
-    assert result["rst_selection"] == "proj_glob_prefer_SYS-1"
+    assert result["rst_selection"] == "explicit_system:SYS-1"
     assert len(result["rst_candidates"]) == 2
     assert str(sys2.resolve()) in result["rst_candidates"]
-    assert any("候选" in warning for warning in result["warnings"])
 
 
 # ---------------------------------------------------------------------------

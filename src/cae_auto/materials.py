@@ -53,6 +53,48 @@ class MaterialIncompleteError(MaterialLibraryError):
     """材质库条目缺少当前路由需要的物性字段。"""
 
 
+class UnknownMaterialGradeError(MaterialLibraryError):
+    """材料牌号既不在材质库、也没有显式物性：不能静默回退到模型默认材料。"""
+
+
+MODEL_DEFAULT_GRADE = "MODEL_DEFAULT"
+
+
+def is_model_default_grade(grade: object) -> bool:
+    """Special grade label that explicitly requests the imported model default material."""
+    if not isinstance(grade, str):
+        return False
+    text = grade.strip().upper().replace("-", "_").replace(" ", "_")
+    return text == MODEL_DEFAULT_GRADE or text.startswith(MODEL_DEFAULT_GRADE + "_")
+
+
+def classify_material_input(material: MaterialSpec, *, has_grade=None) -> str:
+    """Classify material input as explicit / library / model_default / unknown.
+
+    Explicit properties always win (grade is only a label).  Without explicit
+    properties, the grade must either be the MODEL_DEFAULT sentinel or exist in
+    the material library; anything else is an unknown grade and must be fixed
+    as input instead of silently using the model default material.
+    """
+    if material.properties is not None:
+        return "explicit"
+    grade = material.grade
+    if is_model_default_grade(grade):
+        return "model_default"
+    lookup = has_grade or material_library_has_grade
+    if lookup(grade):
+        return "library"
+    return "unknown"
+
+
+def unknown_grade_message(grade: object, *, target: str = "材料") -> str:
+    return (
+        f"unknown_material_grade: {target} grade={grade!r} 不在材质库且未给显式 properties；"
+        "不会回退到模型默认材料。请修正拼写/登记牌号，"
+        "或显式把 grade 写成 MODEL_DEFAULT 表示允许使用导入模型默认材料"
+    )
+
+
 @dataclass(frozen=True)
 class LibraryMaterial:
     grade: str
@@ -349,6 +391,11 @@ __all__ = [
     "LibraryMaterial",
     "MAX_GRADE_CHARS",
     "MaterialIncompleteError",
+    "MODEL_DEFAULT_GRADE",
+    "UnknownMaterialGradeError",
+    "classify_material_input",
+    "is_model_default_grade",
+    "unknown_grade_message",
     "MaterialLibrary",
     "MaterialLibraryError",
     "MaterialNotFoundError",

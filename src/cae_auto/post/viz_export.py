@@ -46,6 +46,8 @@ from .rst_reader import (
 
 SCHEMA_VERSION = "1.0"
 DEFAULT_OUTPUT_NAME = "viz_export.json"
+DEFAULT_MAX_NODES = 500_000
+DEFAULT_MAX_TRIANGLES = 1_000_000
 # VTK 2-D / shell-like cells (SURF154=quad, triangle, polygon): not part of the
 # solid exterior surface and would duplicate solid faces if kept.
 _NON_SOLID_VTK_TYPES = (5, 7, 8, 9)
@@ -534,6 +536,7 @@ def build_viz_payload(
     top_n: int = 5,
     units: Mapping[str, str],
     source: Mapping[str, Any],
+    field_keys: set[str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Build the full viz payload from an opened RST result and a summary list."""
     try:
@@ -553,6 +556,14 @@ def build_viz_payload(
         units=units,
         warnings=warnings,
     )
+    if field_keys is not None:
+        available = {str(field.get("key")) for field in fields}
+        missing_fields = sorted(set(field_keys) - available)
+        if missing_fields:
+            warnings.append(
+                "请求的 fields 子集在 RST 中不可用: " + ", ".join(missing_fields)
+            )
+        fields = [field for field in fields if str(field.get("key")) in field_keys]
     peaks = _peak_entries(nodes, mesh_node_ids, seqv_mesh, top_n)
 
     summary_fields = [
@@ -646,6 +657,10 @@ def export_run_viz(
     set_index: int = 0,
     top_n: int = 5,
     rst_path: str | os.PathLike[str] | None = None,
+    system: str | None = None,
+    fields: list[str] | tuple[str, ...] | None = None,
+    max_nodes: int | None = None,
+    max_triangles: int | None = None,
 ) -> dict[str, Any]:
     """Export 3D viz data for a run directory; returns a compact summary payload."""
     directory = Path(run_dir).expanduser()
@@ -654,6 +669,11 @@ def export_run_viz(
     directory = directory.resolve()
     if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 0:
         raise VizExportError(f"top_n 必须是非负整数，收到 {top_n!r}")
+    for label, value in (("max_nodes", max_nodes), ("max_triangles", max_triangles)):
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int) or value < 0
+        ):
+            raise VizExportError(f"{label} 必须是非负整数或 None，收到 {value!r}")
 
     selection_warnings: list[str] = []
     if rst_path is not None:
@@ -665,9 +685,21 @@ def export_run_viz(
     else:
         results = _read_optional_json(directory / "results.json")
         rst, rst_source = _find_rst(
-            directory, results, warnings=selection_warnings
+            directory,
+            results,
+            warnings=selection_warnings,
+            system=system,
         )
         if rst is None:
+            if rst_source == "ambiguous_rst_requires_system":
+                raise FileNotFoundError(
+                    "发现多个系统 RST 候选，无法唯一确定；请用 --system <SYS-n> 或 --rst <path> 指定: "
+                    + "; ".join(selection_warnings)
+                )
+            if rst_source == "explicit_system_not_found":
+                raise FileNotFoundError(
+                    f"指定系统 {system!r} 未匹配到 RST: " + "; ".join(selection_warnings)
+                )
             raise FileNotFoundError(
                 f"run 目录内未找到 RST（已检查 results.json 路径与 proj/proj_files/dp0/*/MECH/file.rst）: {directory}"
             )
@@ -698,7 +730,28 @@ def export_run_viz(
                 "rst_source": rst_source,
                 "set_index": int(set_index),
             },
+            field_keys=set(fields) if fields is not None else None,
         )
+        node_limit = DEFAULT_MAX_NODES if max_nodes is None else max_nodes
+        triangle_limit = (
+            DEFAULT_MAX_TRIANGLES if max_triangles is None else max_triangles
+        )
+        point_count = int(payload["summary"]["point_count"])
+        triangle_count = int(payload["summary"]["triangle_count"])
+        exceeded = point_count > node_limit or triangle_count > triangle_limit
+        limits = {
+            "max_nodes": node_limit,
+            "max_triangles": triangle_limit,
+            "exceeded": exceeded,
+            "truncated": False,
+        }
+        payload["limits"] = limits
+        if exceeded:
+            payload["warnings"].append(
+                f"viz_soft_limit_exceeded: points={point_count} (max_nodes={node_limit}), "
+                f"triangles={triangle_count} (max_triangles={triangle_limit}); "
+                "数据未截断，但前端渲染可能卡顿；建议用 --fields/--max-nodes/--max-triangles 控制"
+            )
         if selection_warnings or unit_warnings:
             payload["warnings"] = (
                 selection_warnings + unit_warnings + payload["warnings"]
@@ -722,6 +775,7 @@ def export_run_viz(
         "units": units,
         "fields": summary_fields,
         "peaks": summary["peaks"],
+        "limits": payload["limits"],
         "warnings": payload["warnings"],
         "output_bytes": int(output_path.stat().st_size),
     }

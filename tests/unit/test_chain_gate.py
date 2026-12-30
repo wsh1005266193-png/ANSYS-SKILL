@@ -316,7 +316,7 @@ def test_preview_explicit_thermal_chain_allows_model_default_material(tmp_path: 
     case_path, raw = _copy_case(tmp_path, "thermal_case")
     raw["analysis_chain"] = "steady_thermal"
     raw["materials"][0].pop("properties", None)
-    raw["materials"][0]["grade"] = "UNKNOWN-GRADE"
+    raw["materials"][0]["grade"] = "MODEL_DEFAULT"
     _write(case_path, raw)
     preview = preview_case(
         case_path,

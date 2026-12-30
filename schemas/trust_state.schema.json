@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cae-auto.local/schemas/trust_state.schema.json",
+  "title": "TrustState",
+  "description": "Run trust state v1 computed by Core (cae_auto.trust_state). review_summary.json, pipeline_result.json and adoption.json all reference this object; UI must not re-derive eligibility.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "execution",
+    "numerical",
+    "mesh",
+    "convergence",
+    "acceptance_basis",
+    "engineering_checks",
+    "geometry_gate",
+    "contact_state",
+    "material_state",
+    "adoption_eligibility",
+    "fatal_flags",
+    "unresolved_flags",
+    "reasons"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "execution": {
+      "enum": ["not_started", "succeeded", "failed"]
+    },
+    "numerical": {
+      "enum": ["verified", "partial_unverified", "mismatch", "unavailable"]
+    },
+    "mesh": {
+      "enum": ["passed", "unverified", "not_enabled", "failed", "not_applicable"]
+    },
+    "convergence": {
+      "enum": ["passed", "unlinked", "not_required", "failed", "unverified"]
+    },
+    "acceptance_basis": {
+      "enum": ["provided", "missing", "not_applicable"]
+    },
+    "engineering_checks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EngineeringCheck"
+      }
+    },
+    "geometry_gate": {
+      "enum": ["passed", "standalone", "stale", "failed", "not_applicable"]
+    },
+    "contact_state": {
+      "enum": ["verified", "unconfirmed", "not_applicable"]
+    },
+    "material_state": {
+      "enum": [
+        "verified",
+        "model_default_confirmed",
+        "unverified",
+        "invalid",
+        "not_applicable"
+      ]
+    },
+    "adoption_eligibility": {
+      "enum": ["exploratory", "formal", "limited", "reject"]
+    },
+    "fatal_flags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "unresolved_flags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "$defs": {
+    "EngineeringCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "check_id",
+        "status",
+        "inputs",
+        "observed",
+        "threshold",
+        "evidence",
+        "message",
+        "blocks_adoption"
+      ],
+      "properties": {
+        "check_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": ["pass", "warn", "unverified", "fail"]
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "observed": {
+          "type": "object"
+        },
+        "threshold": {
+          "type": "object"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "message": {
+          "type": "string"
+        },
+        "blocks_adoption": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

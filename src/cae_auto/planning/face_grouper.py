@@ -212,7 +212,12 @@ def _group(
     **extra: Any,
 ) -> dict[str, Any]:
     face_ids = sorted({_face_id(face) for face in faces if _face_id(face) is not None})
-    area_total = sum(_area(face) or 0.0 for face in faces)
+    unique_faces: dict[int, Mapping[str, Any]] = {}
+    for face in faces:
+        face_id = _face_id(face)
+        if face_id is not None and face_id not in unique_faces:
+            unique_faces[face_id] = face
+    area_total = sum(_area(face) or 0.0 for face in unique_faces.values())
     payload: dict[str, Any] = {
         "group_id": group_id,
         "category": category,

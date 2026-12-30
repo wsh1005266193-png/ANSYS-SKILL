@@ -247,7 +247,7 @@ def test_chain_material_scope_accepts_multimaterial_and_rejects_missing_props() 
     )
     assert plan_workflow(multi).route == ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION
     no_props = case.materials[0].model_copy(update={"properties": None})
-    with pytest.raises(UnsupportedWorkflow, match="material.properties"):
+    with pytest.raises(UnsupportedWorkflow, match="unknown_material_grade"):
         plan_workflow(case.model_copy(update={"materials": [no_props]}))
     # Other chains remain single-material.
     static_modal = case.model_copy(

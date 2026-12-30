@@ -179,7 +179,15 @@ def test_dual_convergence_criteria_help_and_docs(capsys) -> None:
     assert "legacy" in help_text and "default" in help_text
 
     meshing_doc = (REPO / "docs" / "MESHING.md").read_text(encoding="utf-8")
-    skill_doc = (REPO / "SKILL.md").read_text(encoding="utf-8")
+    # B-07: SKILL.md is a concise entry; details live in references/ (legacy archived).
+    skill_parts = [(REPO / "SKILL.md").read_text(encoding="utf-8")]
+    references_dir = REPO / "references"
+    if references_dir.is_dir():
+        skill_parts.extend(
+            path.read_text(encoding="utf-8")
+            for path in sorted(references_dir.glob("*.md"))
+        )
+    skill_doc = "\n".join(skill_parts)
     for text in (meshing_doc, skill_doc):
         assert "legacy_converged" in text
         assert "gci_converged" in text

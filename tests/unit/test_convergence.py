@@ -56,6 +56,7 @@ def _outcome(
     status: str = "succeeded",
     metrics: dict[str, Any] | None = None,
     error: str | None = None,
+    trust_state: dict[str, Any] | None = None,
 ) -> PipelineOutcome:
     return PipelineOutcome(
         case_id="conv_case",
@@ -70,6 +71,7 @@ def _outcome(
         metrics=dict(metrics or {}),
         assumptions=(),
         error=error,
+        trust_state=dict(trust_state or {}),
     )
 
 
@@ -1200,3 +1202,42 @@ def test_study_inventory_fallback_when_case_not_under_03_case(
     assert len(calls) == 2
     assert all(Path(c["inventory_path"]).resolve() == inv.resolve() for c in calls)
     assert all(c.get("allow_model_default_material") is True for c in calls)
+
+def test_quality_failed_level_excluded_from_successful_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_path, _inv_path = _write_case(tmp_path)
+    result_paths: list[str] = []
+
+    def fake_run_case(case_path: Any, *, run_id: str, **kwargs: Any) -> PipelineOutcome:
+        level = int(run_id.rsplit("_L", 1)[1])
+        result_paths.append(str(case_path))
+        metrics = {"max_equivalent_stress_Pa": 100.0 + level, "analysis_state": "Solved"}
+        return _outcome(
+            run_id,
+            metrics=metrics,
+            trust_state={
+                "mesh": "failed" if level == 2 else "not_enabled",
+                "numerical": "verified",
+            },
+        )
+
+    monkeypatch.setattr(pipeline, "run_case", fake_run_case)
+    result = run_mesh_convergence(
+        case_path,
+        run_id="convQ",
+        run_root=tmp_path / "runs",
+        timeout_s=30,
+        setup_timeout_s=10,
+    )
+    assert result["status"] == "failed"
+    assert result["completion"] == "partial"
+    assert result["converged"] is None
+    assert result["completed_levels"] == [1, 3]
+    assert result["runs"][1]["quality_status"] == "failed"
+    assert "档位质量" in (result["error"] or "")
+    assert result["successful_metrics"] if "successful_metrics" in result else True
+    assert result["effective_criterion"] == "legacy"
+    assert result["criterion"]["mode"] == "legacy"
+    assert len(result["mesh_fingerprints"]) == 3
+

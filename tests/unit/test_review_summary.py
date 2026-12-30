@@ -12,6 +12,7 @@ import yaml
 
 from cae_auto import cli
 from cae_auto import review as review_module
+from cae_auto.mesh_fingerprint import mesh_settings_fingerprint
 from cae_auto.review import (
     build_review_summary,
     record_adoption,
@@ -96,6 +97,11 @@ def _make_r01_run(tmp_path: Path, *, case_extra: dict | None = None) -> Path:
         "warnings": [],
         "error": None,
         "timing": {"total_duration_s": 331.6},
+        "input_hashes": {
+            "case_sha256": "c" * 64,
+            "inventory_sha256": "d" * 64,
+            "model_sha256": "a" * 64,
+        },
     }
     (run_dir / "pipeline_result.json").write_text(json.dumps(outcome), encoding="utf-8")
     resolution = {
@@ -159,7 +165,7 @@ def test_r01_four_column_summary_and_mesh_reference(tmp_path: Path) -> None:
     assert "static_equivalent_stress_max_Pa" in execution["metrics_1x"]
 
     mesh = summary["mesh_quality"]
-    assert mesh["status"] == "not_enabled"
+    assert mesh["status"] == "unverified"
     assert mesh["advisory_only"] is True
     reference = mesh["reference_comparison"]
     assert reference["failed_count"] == 4
@@ -175,7 +181,7 @@ def test_r01_four_column_summary_and_mesh_reference(tmp_path: Path) -> None:
 
     numerical = summary["numerical_checks"]
     assert numerical["readback_consistency"]["ok"] is True
-    assert numerical["readback_consistency"]["status"] == "compared"
+    assert numerical["readback_consistency"]["status"] == "complete_verified"
     assert numerical["readback_consistency"]["compared_count"] == 5
     linearity = numerical["linearity_4x"]
     assert linearity["status"] == "ok"
@@ -230,7 +236,7 @@ def test_mesh_quality_gate_pass_and_fail_when_enabled(tmp_path: Path) -> None:
     (run_dir / "pipeline_result.json").write_text(json.dumps(outcome), encoding="utf-8")
     failed = build_review_summary(run_dir)
     assert failed["mesh_quality"]["status"] == "fail"
-    assert "mesh_quality_gate_failed" in failed["unresolved_flags"]
+    assert "mesh_quality_failed" in failed["unresolved_flags"]
 
 
 def test_validate_adoption_rejects_unresolved_without_scope_or_engineering_claim() -> None:
@@ -284,6 +290,7 @@ def test_record_adoption_validates_writes_and_preserves_existing_files(
         scope="Static peak at R1.7 hole edge; modal coverage limitation recorded",
         operator="tester",
         reviewer="reviewer-a",
+        standalone_confirmed=True,
     )
     assert payload["status"] == "recorded"
     adoption = json.loads((run_dir / "adoption.json").read_text(encoding="utf-8"))
@@ -303,11 +310,11 @@ def test_record_adoption_validates_writes_and_preserves_existing_files(
     [
         (
             {"ok": None, "compared_count": 0, "readback_only_count": 0, "mismatches": []},
-            "not_available",
+            "unavailable",
         ),
         (
             {"ok": True, "compared_count": 0, "readback_only_count": 2, "mismatches": []},
-            "readback_only",
+            "partial_unverified",
         ),
         (
             {
@@ -320,7 +327,7 @@ def test_record_adoption_validates_writes_and_preserves_existing_files(
         ),
         (
             {"ok": False, "compared_count": 0, "readback_only_count": 0, "mismatches": []},
-            "not_available",
+            "unavailable",
         ),
     ],
 )
@@ -349,7 +356,10 @@ def _with_run_identity(
     outcome = json.loads((run_dir / "pipeline_result.json").read_text(encoding="utf-8"))
     outcome["case_id"] = case_id
     outcome["run_id"] = run_id
-    outcome["input_hashes"] = {"model_sha256": model_sha256}
+    existing_hashes = outcome.get("input_hashes")
+    if not isinstance(existing_hashes, dict):
+        existing_hashes = {}
+    outcome["input_hashes"] = {**existing_hashes, "model_sha256": model_sha256}
     (run_dir / "pipeline_result.json").write_text(
         json.dumps(outcome), encoding="utf-8"
     )
@@ -366,6 +376,8 @@ def _linked_convergence(
         "case_id": case_id,
         "run_id": run_id,
         "model_sha256": model_sha256,
+        "case_sha256": "c" * 64,
+        "inventory_sha256": "d" * 64,
         "sizes_mm": [2.8, 2.0, 1.4],
         "tolerance": 0.05,
         "finest_pair": "L2-L3",
@@ -394,7 +406,7 @@ def test_linked_convergence_matches_current_run_evidence(tmp_path: Path) -> None
     assert convergence["linkage_verified"] is True
     assert convergence["linkage_issues"] == []
     assert convergence["converged"] is True
-    assert "convergence_linkage_mismatch" not in summary["unresolved_flags"]
+    assert "convergence_failed" not in summary["unresolved_flags"]
 
 
 def test_linked_convergence_mismatch_fails_closed(tmp_path: Path) -> None:
@@ -415,12 +427,12 @@ def test_linked_convergence_mismatch_fails_closed(tmp_path: Path) -> None:
     assert any(item.startswith("case_id_mismatch") for item in issues)
     assert any(item.startswith("run_id_mismatch") for item in issues)
     assert "model_sha256_mismatch" in issues
-    assert "convergence_linkage_mismatch" in summary["unresolved_flags"]
+    assert "convergence_failed" in summary["unresolved_flags"]
     assert "convergence_incomplete" not in summary["unresolved_flags"]
 
     linked_path = tmp_path / "other_convergence.json"
     linked_path.write_text(json.dumps(bad), encoding="utf-8")
-    with pytest.raises(ValueError, match="convergence_linkage_mismatch"):
+    with pytest.raises(ValueError, match="convergence_failed"):
         record_adoption(
             run_dir,
             decision="accepted_for_engineering",
@@ -455,7 +467,7 @@ def test_local_convergence_result_in_own_directory_is_self_verified(
     assert convergence["linked"] is True
     assert convergence["linkage_verified"] is True
     assert convergence["linkage_issues"] == []
-    assert "convergence_linkage_mismatch" not in summary["unresolved_flags"]
+    assert "convergence_failed" not in summary["unresolved_flags"]
 
 
 def test_mesh_quality_stored_gate_requires_actual_bool_true(tmp_path: Path) -> None:
@@ -482,7 +494,7 @@ def test_mesh_quality_stored_gate_requires_actual_bool_true(tmp_path: Path) -> N
     )
     summary = build_review_summary(run_dir)
     assert summary["mesh_quality"]["status"] == "fail"
-    assert "mesh_quality_gate_failed" in summary["unresolved_flags"]
+    assert "mesh_quality_failed" in summary["unresolved_flags"]
 
     outcome["metrics"]["mesh_quality_gates_passed"] = True
     (run_dir / "pipeline_result.json").write_text(
@@ -493,7 +505,7 @@ def test_mesh_quality_stored_gate_requires_actual_bool_true(tmp_path: Path) -> N
     )
     missing_quality = build_review_summary(run_dir)
     assert missing_quality["mesh_quality"]["status"] == "fail"
-    assert "mesh_quality_gate_failed" in missing_quality["unresolved_flags"]
+    assert "mesh_quality_failed" in missing_quality["unresolved_flags"]
 
 
 def test_unresolved_flags_has_no_dead_verification_param_and_uses_stored_checks(
@@ -522,7 +534,7 @@ def test_unresolved_flags_has_no_dead_verification_param_and_uses_stored_checks(
     )
     summary = build_review_summary(run_dir)
     flags = summary["unresolved_flags"]
-    assert "readback_unverified" in flags
+    assert "readback_unavailable" in flags
     assert "linearity_unverified" in flags
     assert "modal_coverage_unverified" in flags
 
@@ -770,6 +782,7 @@ def test_record_adoption_rolls_back_on_summary_failure_and_records_study_error(
         reason="modal coverage limitation accepted",
         scope="Modal coverage limited; static stress accepted locally",
         operator="tester",
+        standalone_confirmed=True,
     )
 
     def broken_summary(*args, **kwargs):
@@ -788,7 +801,19 @@ def test_record_adoption_rolls_back_on_summary_failure_and_records_study_error(
     assert json.loads(adoption_path.read_text(encoding="utf-8")) == previous_payload
 
     monkeypatch.undo()
-    (tmp_path / "study.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "study.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "study_id": "rollback_test",
+                "geometry_gate": {"decision": "skip"},
+                "model": {"final": {"sha256": "a" * 64}},
+                "inventory": {"sha256": "d" * 64, "model_sha256": "a" * 64},
+                "case": {"sha256": "c" * 64},
+            }
+        ),
+        encoding="utf-8",
+    )
     import cae_auto.study as study_module
 
     monkeypatch.setattr(study_module, "load_study", lambda path: {"adoptions": []})
@@ -884,7 +909,7 @@ def test_mesh_quality_reference_uses_actual_profile_and_balanced_mode(
     extra_path.write_text(json.dumps(extra), encoding="utf-8")
     failed_summary = build_review_summary(balanced_dir)
     assert failed_summary["mesh_quality"]["status"] == "fail"
-    assert "mesh_quality_gate_failed" in failed_summary["unresolved_flags"]
+    assert "mesh_quality_failed" in failed_summary["unresolved_flags"]
 
 
 def test_render_review_markdown_defends_against_non_mapping_checks_and_mismatches(
@@ -952,9 +977,237 @@ def test_cli_review_run_and_record_adoption(tmp_path: Path, capsys) -> None:
             "Modal coverage 6 modes; local R1.7 refinement planned",
             "--operator",
             "tester",
+            "--accept-standalone",
         ]
     )
     recorded = json.loads(capsys.readouterr().out)
     assert rc_ok == 0
     assert recorded["status"] == "recorded"
     assert (run_dir / "adoption.json").is_file()
+
+def test_partial_readback_missing_force_reaction_is_not_consistency_pass(
+    tmp_path: Path,
+) -> None:
+    run_dir = _make_r01_run(tmp_path)
+    after_path = run_dir / "results_after_update.json"
+    after = json.loads(after_path.read_text(encoding="utf-8"))
+    after.pop("static_result_ForceReaction_total")
+    after_path.write_text(json.dumps(after), encoding="utf-8")
+
+    summary = build_review_summary(run_dir)
+    readback = summary["numerical_checks"]["readback_consistency"]
+    assert readback["status"] == "partial_unverified"
+    assert readback["classification"] == "partial_unverified"
+    assert readback["ok"] is not True
+    assert "static_reaction_total_N" in readback["unverified_metrics"]
+    assert "readback_unverified" in summary["unresolved_flags"]
+    trust = summary["trust_state"]
+    assert trust["numerical"] == "partial_unverified"
+    assert trust["adoption_eligibility"] == "limited"
+    assert "readback_mismatch" not in trust["fatal_flags"]
+    markdown = render_review_markdown(summary)
+    assert "unverified_metrics" in markdown
+    assert "static_reaction_total_N" in markdown
+    assert "readback_only" in markdown
+    assert "## 5. trust_state" in markdown
+
+
+def test_default_mesh_and_explicit_without_gates_are_not_formal_evidence(
+    tmp_path: Path,
+) -> None:
+    default_dir = _make_r01_run(tmp_path / "default")
+    default_summary = build_review_summary(default_dir)
+    assert default_summary["mesh_quality"]["status"] == "unverified"
+    assert default_summary["trust_state"]["mesh"] == "unverified"
+    assert "mesh_quality_unverified" in default_summary["unresolved_flags"]
+
+    explicit_dir = _make_r01_run(
+        tmp_path / "explicit_no_gates",
+        case_extra={"mesh": {"decision": "explicit"}},
+    )
+    explicit_summary = build_review_summary(explicit_dir)
+    assert explicit_summary["mesh_quality"]["status"] == "not_enabled"
+    assert explicit_summary["trust_state"]["mesh"] == "not_enabled"
+    assert "mesh_quality_unverified" in explicit_summary["unresolved_flags"]
+
+    disabled_dir = _make_r01_run(
+        tmp_path / "explicit_disabled",
+        case_extra={"mesh": {"decision": "explicit", "quality_policy": "disabled"}},
+    )
+    disabled_summary = build_review_summary(disabled_dir)
+    assert disabled_summary["mesh_quality"]["status"] == "not_enabled"
+    assert disabled_summary["mesh_quality"]["quality_policy_disabled"] is True
+    assert disabled_summary["trust_state"]["mesh"] == "not_enabled"
+    assert disabled_summary["trust_state"]["adoption_eligibility"] == "limited"
+
+    passed_dir = _make_r01_run(
+        tmp_path / "explicit_pass",
+        case_extra={
+            "mesh": {
+                "decision": "explicit",
+                "quality_gates": {
+                    "min_element_quality": 0.1,
+                    "min_average_element_quality": 0.7,
+                    "max_skewness": 1.0,
+                    "max_aspect_ratio": 25.0,
+                    "max_jacobian_ratio": 40.0,
+                },
+            }
+        },
+    )
+    outcome_path = passed_dir / "pipeline_result.json"
+    outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
+    outcome["metrics"]["mesh_quality_gates_passed"] = True
+    outcome_path.write_text(json.dumps(outcome), encoding="utf-8")
+    passed_summary = build_review_summary(passed_dir)
+    assert passed_summary["mesh_quality"]["status"] == "pass"
+    assert passed_summary["trust_state"]["mesh"] == "passed"
+
+
+def test_acceptance_basis_and_standalone_confirmation(tmp_path: Path) -> None:
+    run_dir = _make_r01_run(tmp_path)
+    summary = build_review_summary(run_dir)
+    assert summary["trust_state"]["acceptance_basis"] == "missing"
+    assert summary["trust_state"]["geometry_gate"] == "standalone"
+    assert "acceptance_basis_missing" in summary["unresolved_flags"]
+    assert "standalone_geometry" in summary["unresolved_flags"]
+
+    accepted_dir = _make_r01_run(
+        tmp_path / "with_acceptance",
+        case_extra={"acceptance": {"limits": {"max_equivalent_stress_Pa": 5.0e8}}},
+    )
+    accepted_summary = build_review_summary(accepted_dir)
+    assert accepted_summary["trust_state"]["acceptance_basis"] == "provided"
+    assert "acceptance_basis_missing" not in accepted_summary["unresolved_flags"]
+
+    with pytest.raises(ValueError, match="standalone"):
+        record_adoption(
+            run_dir,
+            decision="accepted_with_limitations",
+            reason="limited scope",
+            scope="static only",
+            operator="tester",
+        )
+    payload = record_adoption(
+        run_dir,
+        decision="accepted_with_limitations",
+        reason="limited scope",
+        scope="static only",
+        operator="tester",
+        standalone_confirmed=True,
+    )
+    adoption = json.loads((run_dir / "adoption.json").read_text(encoding="utf-8"))
+    assert adoption["operator_source"] == "explicit"
+    assert adoption["standalone_confirmed"] is True
+    assert adoption["trust_state"]["schema_version"] == "1.0"
+    assert adoption["trust_state"]["adoption_eligibility"] == "limited"
+    assert payload["status"] == "recorded"
+    with pytest.raises(ValueError, match="operator 必须显式提供"):
+        record_adoption(
+            run_dir,
+            decision="rejected",
+            reason="no adoption",
+            operator=None,
+        )
+
+
+def test_review_material_and_contact_states_from_case_snapshot(tmp_path: Path) -> None:
+    material_dir = _make_r01_run(
+        tmp_path / "model_default",
+        case_extra={
+            "materials": [{"target": "body:beam", "grade": "MODEL_DEFAULT"}],
+            "selection_rules": {"body:beam": {"mode": "body_ids", "ids": [0]}},
+        },
+    )
+    summary = build_review_summary(material_dir)
+    assert summary["trust_state"]["material_state"] == "model_default_confirmed"
+    assert summary["trust_state"]["contact_state"] == "not_applicable"
+    assert "grade_unapplied" in summary["unresolved_flags"]
+
+    multi_dir = _make_r01_run(
+        tmp_path / "multi_body",
+        case_extra={
+            "materials": [
+                {"target": "body:a", "grade": "6061-T651"},
+                {"target": "body:b", "grade": "6061-T651"},
+            ],
+            "selection_rules": {
+                "body:a": {"mode": "body_ids", "ids": [0]},
+                "body:b": {"mode": "body_ids", "ids": [1]},
+            },
+        },
+    )
+    multi = build_review_summary(multi_dir)
+    assert multi["trust_state"]["contact_state"] == "unconfirmed"
+    assert "unsupported_or_unconfirmed_contact" in multi["trust_state"]["fatal_flags"]
+    assert multi["trust_state"]["adoption_eligibility"] == "reject"
+
+def test_convergence_mesh_fingerprint_and_case_inventory_binding(tmp_path: Path) -> None:
+    mesh = {
+        "decision": "explicit",
+        "global_size_mm": 2.0,
+        "growth_rate": 1.2,
+        "quality_gates": {"min_element_quality": 0.1},
+    }
+    run_dir = _make_r01_run(tmp_path / "mesh", case_extra={"mesh": mesh})
+    _with_run_identity(run_dir, case_id="dz097", run_id="convA_L1", model_sha256="a" * 64)
+    linked = _linked_convergence(case_id="dz097", run_id="convA", model_sha256="a" * 64)
+    linked["mesh_fingerprints"] = {"convA_L1": mesh_settings_fingerprint(mesh)}
+    summary = build_review_summary(run_dir, convergence_result=linked)
+    convergence = summary["numerical_checks"]["convergence"]
+    assert convergence["linked"] is True
+    assert convergence["linkage_verified"] is True
+    assert convergence["linkage_issues"] == []
+
+    # modify growth rate/refinement of the final run → mesh fingerprint mismatch
+    snapshot_path = run_dir / "input" / "case_snapshot.yaml"
+    snapshot = yaml.safe_load(snapshot_path.read_text(encoding="utf-8"))
+    snapshot["mesh"]["growth_rate"] = 1.5
+    snapshot_path.write_text(yaml.safe_dump(snapshot, allow_unicode=True), encoding="utf-8")
+    mismatch = build_review_summary(run_dir, convergence_result=linked)
+    convergence = mismatch["numerical_checks"]["convergence"]
+    assert convergence["linked"] is False
+    assert convergence["status"] == "linkage_mismatch"
+    assert "mesh_fingerprint_mismatch" in convergence["linkage_issues"]
+    assert "convergence_failed" in mismatch["unresolved_flags"]
+    assert mismatch["trust_state"]["convergence"] == "failed"
+    assert "convergence_failed" in mismatch["trust_state"]["fatal_flags"]
+
+    # case/inventory hash mismatch also fails closed
+    other = _make_r01_run(tmp_path / "case_mismatch")
+    _with_run_identity(other, case_id="dz097", run_id="convA_L1", model_sha256="a" * 64)
+    bad_case = _linked_convergence(case_id="dz097", run_id="convA", model_sha256="a" * 64)
+    bad_case["case_sha256"] = "e" * 64
+    bad_summary = build_review_summary(other, convergence_result=bad_case)
+    issues = bad_summary["numerical_checks"]["convergence"]["linkage_issues"]
+    assert "case_sha256_mismatch" in issues
+    assert bad_summary["numerical_checks"]["convergence"]["linked"] is False
+
+
+def test_convergence_effective_criterion_is_explicit(tmp_path: Path) -> None:
+    run_dir = _make_r01_run(tmp_path)
+    _with_run_identity(run_dir, case_id="dz097", run_id="convG_L1", model_sha256="a" * 64)
+    linked = _linked_convergence(case_id="dz097", run_id="convG", model_sha256="a" * 64)
+    linked.update(
+        {
+            "decision_mode": "gci",
+            "effective_criterion": "gci",
+            "legacy_converged": False,
+            "gci_converged": True,
+            "criterion": {
+                "mode": "gci",
+                "definition": "gci.grade == pass (Richardson/GCI)",
+                "converged": True,
+            },
+        }
+    )
+    summary = build_review_summary(run_dir, convergence_result=linked)
+    convergence = summary["numerical_checks"]["convergence"]
+    assert convergence["effective_criterion"] == "gci"
+    assert convergence["legacy_converged"] is False
+    assert convergence["gci_converged"] is True
+    assert convergence["criterion"]["mode"] == "gci"
+    markdown = render_review_markdown(summary)
+    assert "effective_criterion" in markdown
+    assert "legacy_converged" in markdown
+

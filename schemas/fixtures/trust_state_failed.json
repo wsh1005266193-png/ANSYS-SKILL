@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "execution": "failed",
+  "numerical": "unavailable",
+  "mesh": "not_applicable",
+  "convergence": "not_required",
+  "acceptance_basis": "not_applicable",
+  "engineering_checks": [],
+  "geometry_gate": "standalone",
+  "contact_state": "not_applicable",
+  "material_state": "not_applicable",
+  "adoption_eligibility": "reject",
+  "fatal_flags": ["solver_execution_failed"],
+  "unresolved_flags": [],
+  "reasons": ["求解执行失败，只能拒绝采用"]
+}

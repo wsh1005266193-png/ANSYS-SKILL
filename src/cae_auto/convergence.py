@@ -24,6 +24,7 @@ from typing import Any
 import yaml
 
 from cae_auto import pipeline
+from cae_auto.mesh_fingerprint import mesh_settings_fingerprint
 from cae_auto._utils import (
     fsync_directory as _fsync_directory,
     is_finite_number as _is_finite_number,
@@ -259,6 +260,7 @@ def _level_fingerprint(
         "base_quality_gates": base_mesh_map.get("quality_gates"),
         "base_gate_mode": base_mesh_map.get("gate_mode"),
         "base_decision": base_mesh_map.get("decision"),
+        "base_quality_policy": base_mesh_map.get("quality_policy"),
         "base_quality_profile": base_mesh_map.get("quality_profile"),
         "base_refinements": base_mesh_map.get("refinements"),
     }
@@ -329,6 +331,17 @@ def _write_level_fingerprint_marker(
         # authoritative, but the write failure is recorded by the caller.
         return f"{type(exc).__name__}: {exc}"
     return None
+
+
+def _trust_state_of_run_dir(run_dir: Any) -> dict[str, Any]:
+    if not isinstance(run_dir, (str, Path)):
+        return {}
+    path = Path(run_dir) / "pipeline_result.json"
+    loaded = _read_json_mapping(path)
+    if not isinstance(loaded, Mapping):
+        return {}
+    trust = loaded.get("trust_state")
+    return dict(trust) if isinstance(trust, Mapping) else {}
 
 
 def _read_json_mapping(path: Path) -> Mapping[str, Any] | None:
@@ -1412,6 +1425,7 @@ def run_mesh_convergence(
             base_element_size_mm=element_size_mm,
         )
         level_data["mesh"] = level_mesh
+        level_mesh_fp = mesh_settings_fingerprint(level_mesh)
         model_section = level_data.get("model")
         if isinstance(model_section, dict):
             model_file = model_section.get("file")
@@ -1439,6 +1453,7 @@ def run_mesh_convergence(
                 reuse_from_path, fingerprint
             )
             if reusable is not None:
+                reused_trust = _trust_state_of_run_dir(reusable.get("run_dir"))
                 runs.append(
                     {
                         "level": level,
@@ -1448,6 +1463,9 @@ def run_mesh_convergence(
                         "metrics": dict(reusable["metrics"]),
                         "error": None,
                         "mesh_settings": level_mesh_info,
+                        "mesh_fingerprint": level_mesh_fp,
+                        "quality_status": reused_trust.get("mesh", "unverified"),
+                        "numerical_status": reused_trust.get("numerical", "unverified"),
                         "fingerprint": fingerprint,
                         "run_dir": reusable["run_dir"],
                         "reused": True,
@@ -1486,6 +1504,9 @@ def run_mesh_convergence(
                 "metrics": {},
                 "error": detail,
                 "mesh_settings": level_mesh_info,
+                "mesh_fingerprint": level_mesh_fp,
+                "quality_status": "not_applicable",
+                "numerical_status": "unavailable",
                 "fingerprint": fingerprint,
                 "run_dir": str(expected_level_dir),
                 "reused": False,
@@ -1502,6 +1523,9 @@ def run_mesh_convergence(
             if outcome_run_dir
             else str(expected_level_dir)
         )
+        outcome_trust = getattr(outcome, "trust_state", None)
+        if not isinstance(outcome_trust, Mapping):
+            outcome_trust = {}
         entry: dict[str, Any] = {
             "level": level,
             "size_mm": size,
@@ -1510,6 +1534,9 @@ def run_mesh_convergence(
             "metrics": dict(outcome.metrics),
             "error": outcome.error,
             "mesh_settings": level_mesh_info,
+            "mesh_fingerprint": level_mesh_fp,
+            "quality_status": outcome_trust.get("mesh", "unknown"),
+            "numerical_status": outcome_trust.get("numerical", "unknown"),
             "fingerprint": fingerprint,
             "run_dir": level_dir_value,
             "reused": False,
@@ -1538,13 +1565,33 @@ def run_mesh_convergence(
             )
 
     expected_level_count = len(resolved_sizes)
-    complete = len(runs) == expected_level_count and all(
-        run["status"] == "succeeded" for run in runs
-    )
-    completed_levels = [
-        run["level"] for run in runs if run.get("status") == "succeeded"
+
+    def _level_quality_ok(run: Mapping[str, Any]) -> bool:
+        if run.get("status") != "succeeded":
+            return False
+        if run.get("quality_status") == "failed":
+            return False
+        if run.get("numerical_status") in ("mismatch", "unavailable"):
+            return False
+        return True
+
+    quality_failed_runs = [
+        run
+        for run in runs
+        if run.get("status") == "succeeded" and not _level_quality_ok(run)
     ]
-    successful_runs = [run for run in runs if run["status"] == "succeeded"]
+    complete = (
+        len(runs) == expected_level_count
+        and all(run["status"] == "succeeded" for run in runs)
+        and not quality_failed_runs
+    )
+    successful_runs = [run for run in runs if _level_quality_ok(run)]
+    completed_levels = [run["level"] for run in successful_runs]
+    if quality_failed_runs and not error:
+        error = "档位质量/证据状态未通过，不能作为成功数值证据: " + ", ".join(
+            f"L{run.get('level')}(mesh={run.get('quality_status')},numerical={run.get('numerical_status')})"
+            for run in quality_failed_runs
+        )
     metric_names = _common_numeric_metric_names(successful_runs)
     comparisons = _build_comparisons(successful_runs, metric_names)
     partial_pair, partial_relative = _finest_pair_summary(successful_runs, comparisons)
@@ -1616,6 +1663,18 @@ def run_mesh_convergence(
         "finest_pair_max_relative_change": finest_relative,
         "converged": converged,
         "decision_mode": decision_mode,
+        "effective_criterion": decision_mode,
+        "criterion": {
+            "mode": decision_mode,
+            "definition": (
+                "gci.grade == pass (Richardson/GCI)"
+                if decision_mode == "gci"
+                else "finest_pair_max_relative_change <= tolerance"
+            ),
+            "converged": converged,
+            "legacy_converged": legacy_converged,
+            "gci_converged": gci_summary.get("gci_converged") if complete else None,
+        },
         "legacy_converged": legacy_converged,
         "gci": gci,
         "gci_complete": complete,
@@ -1649,6 +1708,11 @@ def run_mesh_convergence(
             run["run_id"]: run["fingerprint"]
             for run in runs
             if isinstance(run.get("fingerprint"), str)
+        },
+        "mesh_fingerprints": {
+            run["run_id"]: run["mesh_fingerprint"]
+            for run in runs
+            if isinstance(run.get("mesh_fingerprint"), str)
         },
     }
     if reuse_from_path is not None:

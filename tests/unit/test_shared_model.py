@@ -496,7 +496,7 @@ def test_material_library_grade_resolves_shared_card(base_case, inventory) -> No
 
 
 def test_allow_model_default_material_opt_in(base_case, inventory) -> None:
-    material = MaterialSpec(target="body:beam", grade="UNKNOWN_GRADE")
+    material = MaterialSpec(target="body:beam", grade="MODEL_DEFAULT")
     case = _make_case(
         base_case,
         ["static_structural", "modal"],
@@ -517,6 +517,21 @@ def test_allow_model_default_material_opt_in(base_case, inventory) -> None:
     compile(rb, "shared_model_default_material_rb.py", "exec")
     assert "MATERIAL_ENABLED = False" in rb
     assert '"model_default_unmodified"' in rb
+
+
+def test_unknown_material_grade_rejected_even_with_model_default_flag(
+    base_case, inventory
+) -> None:
+    material = MaterialSpec(target="body:beam", grade="UNKNOWN_GRADE")
+    case = _make_case(
+        base_case,
+        ["static_structural", "modal"],
+        material=material,
+    )
+    with pytest.raises(UnsupportedSharedModelScope, match="unknown_material_grade"):
+        _resolve(case, inventory)
+    with pytest.raises(UnsupportedSharedModelScope, match="unknown_material_grade"):
+        _resolve(case, inventory, allow_model_default_material=True)
 
 
 def test_allow_model_default_material_with_thermal_group(

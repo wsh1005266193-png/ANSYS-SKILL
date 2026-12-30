@@ -127,13 +127,108 @@ def _implicit_study_inventory(case_yaml: str | Path) -> Path | None:
     return inventory_path
 
 
+def _register_failed_study_run(
+    study_dir: str | Path,
+    *,
+    case_yaml: str | Path,
+    run_id: str,
+    run_root: str | Path | None,
+    error: str,
+) -> dict[str, object]:
+    """Best-effort registration of an exception-failed run into study.json.
+
+    Only records when the run directory + run_manifest.json were established;
+    registration errors are returned (never raised) so the original failure is
+    preserved in CLI output.
+    """
+    from . import study as study_module
+
+    run_dir: Path | None = None
+    candidates: list[Path] = []
+    try:
+        from .contract import load_case_file
+
+        bundle = load_case_file(case_yaml)
+        base_root = Path(run_root).expanduser() if run_root else Path(study_dir) / "runs"
+        candidates.append(base_root / bundle.case.case_id / run_id)
+    except Exception:
+        pass
+    if run_root is not None:
+        root = Path(run_root).expanduser()
+        if root.is_dir():
+            candidates.extend(sorted(match.parent for match in root.glob(f"*/{run_id}/run_manifest.json")))
+    for candidate in candidates:
+        if (candidate / "run_manifest.json").is_file():
+            run_dir = candidate
+            break
+    if run_dir is None:
+        return {
+            "status": "not_applicable",
+            "reason": "run dir/run_manifest.json 未建立，无失败证据可登记",
+        }
+    try:
+        manifest = json.loads((run_dir / "run_manifest.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {"status": "failed", "error": f"manifest 读取失败: {exc}"}
+    if not isinstance(manifest, dict):
+        return {"status": "failed", "error": "manifest 不是 JSON 对象"}
+    hashes: dict[str, str | None] = {
+        "case_sha256": None,
+        "model_sha256": None,
+        "inventory_sha256": None,
+    }
+    for item in manifest.get("inputs") or []:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role", "")).lower()
+        sha = item.get("sha256")
+        if not isinstance(sha, str):
+            continue
+        if role in ("case", "case_yaml"):
+            hashes["case_sha256"] = sha
+        elif role in ("model", "geometry"):
+            hashes["model_sha256"] = sha
+        elif role == "inventory":
+            hashes["inventory_sha256"] = sha
+    try:
+        record = study_module.record_run(
+            study_dir,
+            run_id=run_id,
+            kind="run-case",
+            run_dir=run_dir,
+            status="failed",
+            case_sha256=hashes["case_sha256"],
+            model_sha256=hashes["model_sha256"],
+            inventory_sha256=hashes["inventory_sha256"],
+            error=error,
+            source_identity=(
+                manifest.get("source_revision")
+                if isinstance(manifest.get("source_revision"), dict)
+                else None
+            ),
+        )
+        return {
+            "status": "recorded",
+            "run_id": run_id,
+            "run_dir": str(run_dir),
+            "retryable": record.get("retryable"),
+        }
+    except Exception as exc:
+        return {
+            "status": "failed",
+            "error": f"{type(exc).__name__}: {exc}",
+            "run_id": run_id,
+            "run_dir": str(run_dir),
+        }
+
+
 def _main_impl(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cae-auto")
     sub = parser.add_subparsers(dest="command", required=True)
     p_inv = sub.add_parser("inventory", help="real Workbench geometry inventory for a case")
     p_inv.add_argument("case_yaml")
     p_inv.add_argument("--run-id", required=True)
-    p_inv.add_argument("--run-root", default=None, help="默认 CAE_AUTO_RUN_ROOT 或旧 G: 路径")
+    p_inv.add_argument("--run-root", default=None, help="默认 CAE_AUTO_RUN_ROOT 或 <repo>/ansys_work/cae_auto/cases")
     p_inv.add_argument("--output", default=None)
 
     p_doctor = sub.add_parser(
@@ -188,7 +283,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     p_run.add_argument("case_yaml")
     p_run.add_argument("--run-id", required=True)
     p_run.add_argument("--inventory", default=None)
-    p_run.add_argument("--run-root", default=None, help="默认 CAE_AUTO_RUN_ROOT 或旧 G: 路径")
+    p_run.add_argument("--run-root", default=None, help="默认 CAE_AUTO_RUN_ROOT 或 <repo>/ansys_work/cae_auto/cases")
     p_run.add_argument("--element-size-mm", type=float, default=None)
     p_run.add_argument("--allow-model-default-material", action="store_true")
     p_run.add_argument(
@@ -254,7 +349,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     )
     p_start.add_argument("--mode", default=None, choices=("structural", "thermal-steady", "thermal-transient", "icepak"))
     p_start.add_argument("--config", default=None, help="SIM-GEOM-OPT YAML config (fine-grained choice C)")
-    p_start.add_argument("--study-root", default=None, help="默认 CAE_AUTO_STUDY_ROOT 或旧 G: 路径")
+    p_start.add_argument("--study-root", default=None, help="默认 CAE_AUTO_STUDY_ROOT 或 <repo>/ansys_work/cae_auto/studies")
     p_start.add_argument("--timeout-s", type=int, default=300)
 
     p_study = sub.add_parser(
@@ -300,6 +395,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
     p_adopt.add_argument("--operator", default=None)
     p_adopt.add_argument("--reviewer", default=None)
     p_adopt.add_argument("--linked-convergence", default=None)
+    p_adopt.add_argument(
+        "--accept-standalone",
+        action="store_true",
+        help="standalone 运行显式确认几何方法/来源/适用范围，允许有限采用（仍不能正式采用）",
+    )
 
     p_peak = sub.add_parser(
         "locate-stress-peak",
@@ -310,6 +410,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
     p_peak.add_argument("--top-n", type=int, default=5)
     p_peak.add_argument("--set-index", type=int, default=0)
     p_peak.add_argument("--face-tol-mm", type=float, default=1e-3)
+    p_peak.add_argument("--system", default=None, help="多系统 RST 选择，如 SYS-1 / SYS-2")
+    p_peak.add_argument("--rst", default=None, help="显式指定 RST 文件路径")
 
     p_viz = sub.add_parser(
         "export-viz",
@@ -320,6 +422,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
     p_viz.add_argument("--set-index", type=int, default=0)
     p_viz.add_argument("--top-n", type=int, default=5)
     p_viz.add_argument("--rst", default=None, help="可选显式 RST 路径（默认从 run 目录定位）")
+    p_viz.add_argument("--system", default=None, help="多系统 RST 选择，如 SYS-1 / SYS-2")
+    p_viz.add_argument("--fields", default=None, help="逗号分隔的场子集（如 equivalent_stress,displacement_magnitude）")
+    p_viz.add_argument("--max-nodes", type=int, default=None, help="软上限：节点数超过时告警（不截断）")
+    p_viz.add_argument("--max-triangles", type=int, default=None, help="软上限：三角面数超过时告警（不截断）")
 
     p_cand = sub.add_parser(
         "bolt-candidates",
@@ -376,6 +482,24 @@ def _main_impl(argv: list[str] | None = None) -> int:
     review_target.add_argument("--review-dir", default=None, help="复核临时目录（含 review_manifest.json）")
     p_sync_review.add_argument("--study", default=None, help="study 目录（缺省：case 在 <study>/03_case 下时自动取 <study>）")
     p_sync_review.add_argument("--inventory", default=None)
+    p_sync_review.add_argument(
+        "--force",
+        action="store_true",
+        help="review_stale 时显式强制写回（必须同时提供 --force-reason）",
+    )
+    p_sync_review.add_argument("--force-reason", default=None)
+    p_sync_review.add_argument("--run-root", default=None)
+
+    p_clean_review = sub.add_parser(
+        "clean-selection-review",
+        help="discard a selection review project directory without writing back to case.yaml",
+    )
+    p_clean_review.add_argument("case_yaml")
+    clean_target = p_clean_review.add_mutually_exclusive_group(required=True)
+    clean_target.add_argument("--review-id", default=None)
+    clean_target.add_argument("--review-dir", default=None)
+    p_clean_review.add_argument("--study", default=None)
+    p_clean_review.add_argument("--run-root", default=None)
 
     p_conv = sub.add_parser(
         "mesh-convergence",
@@ -389,7 +513,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     )
     p_conv.add_argument("case_yaml")
     p_conv.add_argument("--run-id", required=True)
-    p_conv.add_argument("--run-root", default=None, help="默认 CAE_AUTO_RUN_ROOT 或旧 G: 路径")
+    p_conv.add_argument("--run-root", default=None, help="默认 CAE_AUTO_RUN_ROOT 或 <repo>/ansys_work/cae_auto/cases")
     p_conv.add_argument("--inventory", default=None)
     p_conv.add_argument("--sizes", default=None, help="comma-separated mm sizes, coarse -> fine")
     p_conv.add_argument("--levels", type=int, default=3)
@@ -816,8 +940,39 @@ def _main_impl(argv: list[str] | None = None) -> int:
             return 2
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
+    if args.command == "clean-selection-review":
+        from .ansys.selection_review import clean_selection_review
+
+        case_path = Path(args.case_yaml).expanduser().resolve()
+        study_arg = args.study
+        if study_arg is None:
+            if case_path.parent.name == "03_case" and (case_path.parent.parent / "study.json").is_file():
+                study_arg = str(case_path.parent.parent)
+        if not study_arg:
+            print(
+                json.dumps(
+                    {
+                        "status": "rejected",
+                        "error": "需要 --study <study目录>（或把工况放在 <study>/03_case/ 下）",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 2
+        try:
+            payload = clean_selection_review(
+                study_dir=study_arg,
+                review_id=args.review_id,
+                review_dir=args.review_dir,
+                run_root=args.run_root,
+            )
+        except (ValueError, FileNotFoundError, FileExistsError, RuntimeError, OSError) as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
     if args.command == "sync-selections-from-project":
-        from .ansys.selection_review import sync_selections_from_project
+        from .ansys.selection_review import ReviewStaleError, sync_selections_from_project
 
         case_path = Path(args.case_yaml).expanduser().resolve()
         study_arg = args.study
@@ -845,7 +1000,22 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 review_id=args.review_id,
                 review_dir=args.review_dir,
                 inventory_path=inventory_path,
+                run_root=args.run_root,
+                force=bool(args.force),
+                force_reason=args.force_reason,
             )
+        except ReviewStaleError as exc:
+            print(
+                json.dumps(
+                    {
+                        "status": "review_stale",
+                        "error": str(exc),
+                        "stale_reasons": list(getattr(exc, "reasons", []) or []),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 2
         except (ValueError, FileNotFoundError, FileExistsError, RuntimeError, OSError) as exc:
             print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
             return 2
@@ -1015,6 +1185,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 run_id=args.run_id,
                 linked_convergence=args.linked_convergence,
                 reviewer=args.reviewer,
+                standalone_confirmed=bool(args.accept_standalone),
+                operator_source="cli" if args.operator else None,
             )
         except (ValueError, FileNotFoundError, OSError) as exc:
             print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
@@ -1047,6 +1219,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 top_n=args.top_n,
                 set_index=args.set_index,
                 face_tol_mm=args.face_tol_mm,
+                system=args.system,
+                rst=args.rst,
             )
         except (ValueError, FileNotFoundError, OSError) as exc:
             print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
@@ -1064,6 +1238,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 set_index=args.set_index,
                 top_n=args.top_n,
                 rst_path=args.rst,
+                system=args.system,
+                fields=(
+                    [item.strip() for item in args.fields.split(",") if item.strip()]
+                    if args.fields
+                    else None
+                ),
+                max_nodes=args.max_nodes,
+                max_triangles=args.max_triangles,
             )
         except (
             RstReadError,
@@ -1145,6 +1327,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 allow_unverified_inventory=args.allow_unverified_inventory,
                 allow_model_default_material=args.allow_model_default_material,
                 element_size_mm=args.element_size_mm,
+                study_dir=args.study,
             )
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             next_action = payload.get("next_action")
@@ -1166,20 +1349,60 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 run_inventory = _study_inventory_path(study_dir)
             else:
                 run_inventory = _implicit_study_inventory(args.case_yaml)
-        outcome = run_case(
-            args.case_yaml,
-            run_id=args.run_id,
-            inventory_path=run_inventory,
-            run_root=run_root,
-            element_size_mm=args.element_size_mm,
-            allow_model_default_material=args.allow_model_default_material,
-            allow_unverified_inventory=args.allow_unverified_inventory,
-            timeout_s=args.timeout_s,
-            setup_timeout_s=args.setup_timeout_s,
-            readback_rel_tol=args.readback_rel_tol,
-            allow_readback_mismatch=args.allow_readback_mismatch,
-        )
+        try:
+            outcome = run_case(
+                args.case_yaml,
+                run_id=args.run_id,
+                inventory_path=run_inventory,
+                run_root=run_root,
+                element_size_mm=args.element_size_mm,
+                allow_model_default_material=args.allow_model_default_material,
+                allow_unverified_inventory=args.allow_unverified_inventory,
+                timeout_s=args.timeout_s,
+                setup_timeout_s=args.setup_timeout_s,
+                readback_rel_tol=args.readback_rel_tol,
+                allow_readback_mismatch=args.allow_readback_mismatch,
+                study_dir=study_dir,
+            )
+        except (ValueError, FileNotFoundError, FileExistsError):
+            raise
+        except Exception as exc:
+            payload: dict[str, object] = {
+                "status": "failed",
+                "command": args.command,
+                "error": str(exc),
+            }
+            if study_dir is not None:
+                payload["study_record"] = _register_failed_study_run(
+                    study_dir,
+                    case_yaml=args.case_yaml,
+                    run_id=args.run_id,
+                    run_root=run_root,
+                    error=str(exc),
+                )
+            print(json.dumps(payload, ensure_ascii=False))
+            return 1
         if study_dir is not None:
+            route_name = getattr(outcome, "analysis", None)
+            if route_name:
+                try:
+                    from .capability import write_capability_snapshot
+
+                    write_capability_snapshot(study_dir, route=route_name)
+                except Exception as exc:
+                    warning = (
+                        f"study_capability_snapshot_error: {type(exc).__name__}: {exc}"
+                    )
+                    try:
+                        if hasattr(outcome, "warnings"):
+                            outcome = replace(
+                                outcome,
+                                warnings=tuple(outcome.warnings) + (warning,),
+                            )
+                        else:
+                            setattr(outcome, "warnings", (warning,))
+                    except Exception:
+                        pass
             from . import study as study_module
 
             try:

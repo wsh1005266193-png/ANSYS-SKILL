@@ -103,6 +103,19 @@ class ChainEntry:
             return FEASIBILITY_SUPPORTED
         return FEASIBILITY_FEASIBLE_NOT_IMPLEMENTED
 
+    def _capability(self) -> dict[str, Any]:
+        if not self.implemented:
+            return {"status": "planned", "limitations": ["规划能力，不能执行"]}
+        try:
+            from cae_auto.capability import capability_for_route
+
+            return capability_for_route(self.route)
+        except Exception:
+            return {
+                "status": "implemented_unverified",
+                "limitations": ["capability 状态暂不可用"],
+            }
+
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["steps"] = list(self.steps)
@@ -111,9 +124,13 @@ class ChainEntry:
         data["link_type"] = self.link_type
         data["status"] = self.status
         data["feasibility"] = self.feasibility
+        capability = self._capability()
+        data["capability_status"] = capability.get("status")
+        data["capability_limitations"] = list(capability.get("limitations") or [])
         return data
 
     def to_option(self) -> dict[str, Any]:
+        capability = self._capability()
         return {
             "chain_id": self.chain_id,
             "title_zh": self.title_zh,
@@ -121,6 +138,7 @@ class ChainEntry:
             "link_type": self.link_type,
             "status": self.status,
             "feasibility": self.feasibility,
+            "capability_status": capability.get("status"),
             "required_inputs": list(self.required_inputs),
             "notes": self.notes,
         }

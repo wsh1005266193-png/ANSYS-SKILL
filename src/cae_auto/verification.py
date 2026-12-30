@@ -40,21 +40,37 @@ class ReadbackComparison:
     linearity_4x: dict[str, Any]
     readback_only_count: int = 0
 
+    def classification(self) -> str:
+        """Classify readback evidence as complete_verified/partial_unverified/mismatch/unavailable."""
+        if self.mismatches:
+            return "mismatch"
+        if self.compared_count == 0 and self.readback_only_count == 0:
+            return "unavailable"
+        if self.compared_count > 0 and not self.unverified and self.readback_only_count == 0:
+            return "complete_verified"
+        return "partial_unverified"
+
     def to_dict(self) -> dict[str, Any]:
-        if self.ok is True:
-            status = "compared" if self.compared_count > 0 else "readback_only"
-        elif self.ok is False:
-            status = "mismatch"
-        else:
-            status = "not_available"
+        status = self.classification()
         return {
             "status": status,
+            "classification": status,
             "route": self.route,
             "rel_tol": self.rel_tol,
             "abs_tol": self.abs_tol,
             "ok": self.ok,
+            "complete_verified": status == "complete_verified",
             "compared_count": self.compared_count,
             "readback_only_count": self.readback_only_count,
+            "unverified_count": len(self.unverified),
+            "unverified_metrics": [
+                item.get("metric") for item in self.unverified if isinstance(item, Mapping)
+            ],
+            "readback_only_metrics": [
+                key
+                for key, entry in self.metrics.items()
+                if entry.get("status") == "readback_only"
+            ],
             "metrics": self.metrics,
             "mismatches": list(self.mismatches),
             "unverified": list(self.unverified),
@@ -846,7 +862,10 @@ def normalize_readback_metrics(
                 entry["status"] = "unparsed_readback"
             else:
                 entry["status"] = "readback_only"
-                entry["verified"] = True
+                # A readback-only metric is evidence of readback presence, not an
+                # initial-vs-readback comparison pass.
+                entry["verified"] = None
+                entry["note"] = "readback_only_not_compared"
             normalized[spec.key] = entry
             continue
         if initial_raw is None and readback_raw is None:
@@ -923,16 +942,19 @@ def compare_initial_and_readback(
             mismatches.append(entry)
         elif entry["status"] == "readback_only":
             readback_only_count += 1
-        elif entry["status"] not in ("both_missing",):
+        else:
+            # both_missing / missing_* / unparsed_* all mean this metric was not verified.
             unverified.append(entry)
     if mismatches:
         ok: bool | None = False
-    elif compared > 0 or readback_only_count > 0:
-        # readback-only specs are declared explicitly by the route and still
-        # provide evidence; zero shared and zero readback-only metrics is unverified.
+    elif compared == 0 and readback_only_count == 0:
+        ok = False
+    elif compared > 0 and not unverified and readback_only_count == 0:
         ok = True
     else:
-        ok = False
+        # partial evidence (missing/unparsed metrics or readback-only entries)
+        # must never be reported as a full comparison pass.
+        ok = None
     linearity = analyze_linearity_4x(raw, route=route, rel_tol=rel_tol)
     return ReadbackComparison(
         route=route,

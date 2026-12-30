@@ -189,6 +189,30 @@ def test_run_case_transient_thermal_mock_success(tmp_path: Path, monkeypatch) ->
     assert outcome.manifest_verified is True
     assert outcome.metrics["max_temperature_C"] == pytest.approx(26.0)
     assert outcome.verification["numerical_checks"]["readback_consistency"]["ok"] is True
+    assert outcome.trust_state["schema_version"] == "1.0"
+    assert outcome.trust_state["numerical"] == "verified"
+    result_payload = json.loads(
+        (Path(outcome.run_dir) / "pipeline_result.json").read_text(encoding="utf-8")
+    )
+    assert result_payload["trust_state"]["execution"] == "succeeded"
+    run_dir = Path(outcome.run_dir)
+    snapshot_path = run_dir / "capability_snapshot.json"
+    assert snapshot_path.is_file()
+    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    assert snapshot["route"] == "transient_thermal"
+    assert snapshot["status"] in (
+        "verified",
+        "implemented_unverified",
+        "planned",
+        "blocked",
+    )
+    manifest = json.loads((run_dir / "run_manifest.json").read_text(encoding="utf-8"))
+    ref = manifest["capability_snapshot"]
+    assert ref["path"] == "capability_snapshot.json"
+    assert ref["route"] == snapshot["route"]
+    import hashlib
+
+    assert ref["sha256"] == hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
 
 
 def test_run_case_transient_thermal_readback_mismatch_fails(
@@ -256,7 +280,9 @@ def test_run_case_steady_transient_chain_mock_readback_only(
     assert outcome.metrics["transient_temperature_max_C"] == pytest.approx(53.0)
     comparison = outcome.verification["numerical_checks"]["readback_consistency"]
     assert comparison["readback_only_count"] == 6
-    assert comparison["ok"] is True
+    # readback_only evidence is not an initial-vs-readback comparison pass.
+    assert comparison["ok"] is None
+    assert comparison["status"] == "partial_unverified"
 
 
 def test_run_case_steady_transient_chain_mock_missing_readback_fails(

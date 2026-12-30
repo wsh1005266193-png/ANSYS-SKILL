@@ -232,6 +232,9 @@ def record_run(
     metrics: dict[str, Any] | None = None,
     error: str | None = None,
     mesh_decision: str | None = None,
+    source_identity: dict[str, Any] | None = None,
+    retryable: bool | None = None,
+    next_step: str | None = None,
 ) -> dict[str, Any]:
     """按 run_id 去重追加/更新一条运行记录并保存 study.json。
 
@@ -245,11 +248,18 @@ def record_run(
         ("model_sha256", model_sha256),
         ("inventory_sha256", inventory_sha256),
         ("error", error),
+        ("next_step", next_step),
     ):
         if value is not None and not isinstance(value, str):
             raise ValueError(f"{name} 必须为字符串或 None，收到 {value!r}")
     if metrics is not None and not isinstance(metrics, dict):
         raise ValueError(f"metrics 必须为 dict 或 None，收到 {type(metrics).__name__}")
+    if source_identity is not None and not isinstance(source_identity, dict):
+        raise ValueError(
+            f"source_identity 必须为 dict 或 None，收到 {type(source_identity).__name__}"
+        )
+    if retryable is not None and not isinstance(retryable, bool):
+        raise ValueError(f"retryable 必须为 bool 或 None，收到 {retryable!r}")
     if mesh_decision is not None and mesh_decision not in MESH_GATE_DECISIONS:
         raise ValueError(
             f"mesh_gate.decision 必须为 {', '.join(MESH_GATE_DECISIONS)} 之一，"
@@ -267,6 +277,18 @@ def record_run(
             raise ValueError("study.json 的 runs 必须是列表")
 
         now = utc_now()
+        error_lower = (error or "").lower()
+        resolved_retryable = retryable
+        if resolved_retryable is None and status == "failed":
+            resolved_retryable = any(
+                token in error_lower
+                for token in ("timeout", "timed out", "lease", "busy", "占用", "超时")
+            )
+        resolved_next_step = next_step
+        if resolved_next_step is None and status == "failed":
+            resolved_next_step = (
+                f"检查错误后使用新的 run-id 重试（run_id={run_id} 已失败，不可复用旧运行目录）"
+            )
         record: dict[str, Any] = {
             "run_id": run_id,
             "kind": kind,
@@ -277,6 +299,9 @@ def record_run(
             "inventory_sha256": inventory_sha256,
             "metrics": {} if metrics is None else dict(metrics),
             "error": error,
+            "source_identity": dict(source_identity) if isinstance(source_identity, dict) else None,
+            "retryable": resolved_retryable,
+            "next_step": resolved_next_step,
             "recorded_at": now,
             "updated_at": now,
         }
@@ -656,17 +681,25 @@ def study_status(study_dir: str | Path) -> dict[str, Any]:
             diff.append("inventory_changed")
         if not case_match:
             diff.append("case_changed")
-        stale = bool(
+        geometry_stale = bool(
             final_actual is None
             or not model_match
             or inventory_match is False
         )
+        case_stale = not case_match
+        stale = geometry_stale or case_stale
         run_status: dict[str, Any] = {
             "run_id": item.get("run_id"),
             "kind": item.get("kind"),
             "status": item.get("status"),
             "stale": stale,
+            "geometry_stale": geometry_stale,
+            "case_stale": case_stale,
+            "result_current": not stale,
             "error": item.get("error"),
+            "source_identity": item.get("source_identity"),
+            "retryable": item.get("retryable"),
+            "next_step": item.get("next_step"),
             "case_sha256": run_case_sha,
             "model_sha256": run_model_sha,
             "inventory_sha256": run_inventory_sha,
@@ -688,6 +721,54 @@ def study_status(study_dir: str | Path) -> dict[str, Any]:
                     run_status[key] = item.get(key)
         runs_status.append(run_status)
 
+    registered_run_ids = {
+        item.get("run_id")
+        for item in runs_list
+        if isinstance(item, dict) and isinstance(item.get("run_id"), str)
+    }
+    unregistered_runs: list[dict[str, Any]] = []
+    runs_root = directory / "runs"
+    if runs_root.is_dir():
+        for manifest_path in sorted(runs_root.rglob("run_manifest.json")):
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(manifest, dict):
+                continue
+            run_id = manifest.get("run_id")
+            if not isinstance(run_id, str) or not run_id.strip():
+                continue
+            if run_id in registered_run_ids:
+                continue
+            try:
+                relative_dir = manifest_path.parent.relative_to(directory).as_posix()
+            except ValueError:
+                relative_dir = str(manifest_path.parent)
+            entry: dict[str, Any] = {
+                "run_id": run_id,
+                "case_id": manifest.get("case_id"),
+                "run_dir": relative_dir,
+                "final_status": manifest.get("final_status"),
+                "tool_version": manifest.get("tool_version"),
+                "created_at": manifest.get("created_at"),
+                "updated_at": manifest.get("updated_at"),
+                "registered": False,
+                "error": None,
+            }
+            pipeline_result_path = manifest_path.parent / "pipeline_result.json"
+            if pipeline_result_path.is_file():
+                try:
+                    pipeline_result = json.loads(
+                        pipeline_result_path.read_text(encoding="utf-8")
+                    )
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    pipeline_result = None
+                if isinstance(pipeline_result, dict):
+                    entry["error"] = pipeline_result.get("error")
+                    entry["trust_state"] = pipeline_result.get("trust_state")
+            unregistered_runs.append(entry)
+
     if stale_reasons:
         next_step = (
             "检测到过期产物（"
@@ -706,11 +787,18 @@ def study_status(study_dir: str | Path) -> dict[str, Any]:
     else:
         next_step = "下一步：填写 03_case/case.yaml（materials/loads/supports/selection_rules），再运行 plan。"
 
+    if unregistered_runs:
+        next_step += (
+            f" 发现 {len(unregistered_runs)} 个未登记的 run manifest（runs/ 下存在但 study.json 无记录），"
+            "可用 study install-run 或对应 CLI 重新登记。"
+        )
     return {
         "study_id": data.get("study_id"),
         "study_dir": str(directory),
         "status": "stale" if stale_reasons else "ok",
         "stale_reasons": stale_reasons,
+        "geometry_stale": bool(final_changed or inventory_changed),
+        "case_stale": bool(case_changed),
         "draft_state": "case_changed" if case_changed else "clean",
         "model": {
             "final_path": str(final_path) if final_path is not None else None,
@@ -747,6 +835,7 @@ def study_status(study_dir: str | Path) -> dict[str, Any]:
             ),
         },
         "runs": runs_status,
+        "unregistered_runs": unregistered_runs,
         "convergence_studies": (
             list(data.get("convergence_studies") or [])
             if isinstance(data.get("convergence_studies"), list)

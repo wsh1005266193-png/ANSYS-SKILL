@@ -128,24 +128,46 @@ def _is_within_path(path: Path, root: Path) -> bool:
     return True
 
 
+def _normalize_system_token(value: str) -> str:
+    text = str(value).strip().upper()
+    if text.isdigit():
+        return f"SYS-{text}"
+    if not text.startswith("SYS-"):
+        return f"SYS-{text}"
+    return text
+
+
 def _find_rst(
     run_dir: Path,
     results: Mapping[str, Any] | None,
     *,
     warnings: list[str] | None = None,
     candidates_out: list[str] | None = None,
+    system: str | None = None,
+    explicit_rst: str | Path | None = None,
 ) -> tuple[Path | None, str]:
-    """Locate the run's RST under ``run_dir``.
+    """Locate the run's RST under ``run_dir`` (fail-closed on ambiguity).
 
     Relative ``results.json`` solver directories are resolved against
     ``run_dir`` (never the process CWD), and every candidate must resolve
-    inside ``run_dir``; out-of-tree paths are ignored with a warning.  When
-    multiple systems match, SYS-1 is preferred and every choice is recorded
-    in ``warnings``/``candidates_out``.
+    inside ``run_dir``; out-of-tree paths are ignored with a warning.
+    Multiple systems require an explicit ``system`` (e.g. SYS-1) or
+    ``explicit_rst`` — otherwise returns ``ambiguous_rst_requires_system``
+    instead of silently guessing SYS-1.
     """
     root = Path(run_dir).expanduser().resolve()
     if candidates_out is not None:
         candidates_out.clear()
+    if explicit_rst is not None:
+        candidate = Path(explicit_rst).expanduser()
+        if not candidate.is_file():
+            if warnings is not None:
+                warnings.append(f"显式指定的 RST 文件不存在: {explicit_rst}")
+            return None, "explicit_rst_missing"
+        resolved = candidate.resolve()
+        if candidates_out is not None:
+            candidates_out.append(str(resolved))
+        return resolved, "cli --rst"
     if isinstance(results, Mapping):
         for key in (
             "static_solver_files_directory",
@@ -187,25 +209,43 @@ def _find_rst(
     if len(candidates) == 1:
         return candidates[0], "proj_glob"
     if len(candidates) > 1:
-        selected = next(
-            (path for path in candidates if "SYS-1" in path.parts), None
-        )
-        if selected is not None:
-            selection = "proj_glob_prefer_SYS-1"
-            message = (
-                f"发现 {len(candidates)} 个系统 RST 候选，优先选择 SYS-1: {selected}；"
+        resolved_system = system
+        if not isinstance(resolved_system, str) or not resolved_system.strip():
+            # Prefer an explicit per-run mapping if recorded by the pipeline;
+            # otherwise fail closed and require --system/--rst.
+            pipeline_result = _read_json_mapping(root / "pipeline_result.json")
+            if isinstance(pipeline_result, Mapping):
+                for key in ("rst_system", "default_rst_system", "target_rst_system"):
+                    value = pipeline_result.get(key)
+                    if isinstance(value, str) and value.strip():
+                        resolved_system = value.strip()
+                        break
+        if isinstance(resolved_system, str) and resolved_system.strip():
+            token = _normalize_system_token(resolved_system)
+            matches = [
+                path
+                for path in candidates
+                if token in {part.upper() for part in path.parts}
+            ]
+            if not matches:
+                if warnings is not None:
+                    warnings.append(
+                        f"指定系统 {resolved_system!r}（归一化 {token}）在 {len(candidates)} 个 RST 候选中不存在；"
+                        f"全部候选: {', '.join(str(path) for path in candidates)}"
+                    )
+                return None, "explicit_system_not_found"
+            if len(matches) > 1 and warnings is not None:
+                warnings.append(
+                    f"指定系统 {token} 匹配到 {len(matches)} 个 RST，按路径排序选择第一个: {matches[0]}"
+                )
+            return matches[0], f"explicit_system:{token}"
+        if warnings is not None:
+            warnings.append(
+                f"发现 {len(candidates)} 个系统 RST 候选，无法唯一确定；"
+                "请用 --system <SYS-n> 或 --rst <path> 指定；"
                 f"全部候选: {', '.join(str(path) for path in candidates)}"
             )
-        else:
-            selected = candidates[0]
-            selection = "proj_glob_first_of_multiple"
-            message = (
-                f"发现 {len(candidates)} 个系统 RST 候选且无 SYS-1，按路径排序选择第一个: "
-                f"{selected}；全部候选: {', '.join(str(path) for path in candidates)}"
-            )
-        if warnings is not None:
-            warnings.append(message)
-        return selected, selection
+        return None, "ambiguous_rst_requires_system"
     return None, "no_rst_found"
 
 
@@ -735,6 +775,8 @@ def locate_stress_peak(
     top_n: int = 5,
     set_index: int = 0,
     face_tol_mm: float = 1e-3,
+    system: str | None = None,
+    rst: str | Path | None = None,
 ) -> dict[str, Any]:
     """Locate stress peaks for one run directory and suggest local refinements."""
 
@@ -756,7 +798,12 @@ def locate_stress_peak(
     unit_system = _read_unit_system(directory, warnings)
     rst_candidates: list[str] = []
     rst_path, rst_selection = _find_rst(
-        directory, results, warnings=warnings, candidates_out=rst_candidates
+        directory,
+        results,
+        warnings=warnings,
+        candidates_out=rst_candidates,
+        system=system,
+        explicit_rst=rst,
     )
 
     base: dict[str, Any] = {
@@ -790,7 +837,16 @@ def locate_stress_peak(
     }
     if rst_path is None:
         fallback = _result_peak_fallback(directory, results, outcome, warnings)
-        base["reason"] = "no_rst_found"
+        base["reason"] = (
+            rst_selection
+            if rst_selection
+            in (
+                "ambiguous_rst_requires_system",
+                "explicit_rst_missing",
+                "explicit_system_not_found",
+            )
+            else "no_rst_found"
+        )
         base["results_fallback"] = fallback
         return base
     length_unit, scale_to_mm, unit_error = _resolve_length_unit(unit_system, warnings)

@@ -30,7 +30,13 @@ from cae_auto.contract.models import (
     TransientThermalSpec,
     WorkflowStep,
 )
-from cae_auto.materials import MaterialLibraryError, resolve_structural_material
+from cae_auto.materials import (
+    MaterialLibraryError,
+    classify_material_input,
+    material_library_has_grade,
+    resolve_structural_material,
+    unknown_grade_message,
+)
 
 ROUTE_PRESTRESSED_MODAL_RANDOM_VIBRATION = "static_prestressed_modal_random_vibration"
 ROUTE_PRESTRESSED_MODAL = "static_prestressed_modal"
@@ -273,7 +279,16 @@ def plan_workflow(case: CaseSpec, *, allow_model_default_material: bool = False)
     for material in case.materials:
         material_props = material.properties
         if material_props is None and requires_explicit_properties:
-            if thermal_chain and allow_model_default_material:
+            material_input_kind = classify_material_input(material, has_grade=material_library_has_grade)
+            if material_input_kind == "unknown":
+                raise UnsupportedWorkflow(
+                    unknown_grade_message(material.grade, target=str(material.target))
+                )
+            if (
+                thermal_chain
+                and allow_model_default_material
+                and material_input_kind == "model_default"
+            ):
                 continue
             try:
                 resolved_material = resolve_structural_material(

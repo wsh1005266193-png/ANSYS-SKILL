@@ -57,8 +57,10 @@ from cae_auto.ansys.shared_model import (
 from cae_auto.contract.models import AnalysisChainSpec, CaseSpec
 from cae_auto.materials import (
     MaterialLibraryError,
+    classify_material_input,
     material_library_has_grade,
     resolve_structural_material,
+    unknown_grade_message,
 )
 from cae_auto.planning._common import (
     assert_faces_on_active,
@@ -310,7 +312,12 @@ def _resolve_material(
     required = required_material_fields(kinds)
     props = material.properties
     origin = "explicit"
-    if props is None and material_library_has_grade(material.grade):
+    material_input_kind = classify_material_input(material, has_grade=material_library_has_grade)
+    if material_input_kind == "unknown":
+        raise UnsupportedSharedModelScope(
+            unknown_grade_message(material.grade, target=str(material.target))
+        )
+    if props is None and material_input_kind == "library":
         try:
             resolved = resolve_structural_material(
                 material,

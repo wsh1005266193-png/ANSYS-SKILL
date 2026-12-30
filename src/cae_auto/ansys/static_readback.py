@@ -161,6 +161,45 @@ def verify_bolts(model, out):
     out["bolt_interface_contacts"] = contact_rows
 
 
+def record_contacts(model, out):
+    _beams, contacts = walk_connections(model)
+    rows = []
+    types = {}
+    unsuppressed = 0
+    for contact in contacts:
+        try:
+            kind = clean(getattr(contact, "ContactType", "")) or kind_of(contact)
+        except Exception:
+            kind = "Contact"
+        suppressed = clean(getattr(contact, "Suppressed", ""))
+        try:
+            source = clean(getattr(contact, "ContactBodies", ""))
+        except Exception:
+            source = ""
+        try:
+            target = clean(getattr(contact, "TargetBodies", ""))
+        except Exception:
+            target = ""
+        rows.append(
+            {
+                "name": clean(getattr(contact, "Name", "")),
+                "type": kind,
+                "source": source,
+                "target": target,
+                "suppressed": suppressed,
+            }
+        )
+        types[kind] = types.get(kind, 0) + 1
+        if suppressed != "True":
+            unsuppressed += 1
+    out["contacts"] = rows
+    out["contact_summary"] = {
+        "count": len(rows),
+        "types": types,
+        "unsuppressed_count": unsuppressed,
+    }
+
+
 def main(out):
     model = ExtAPI.DataModel.Project.Model
     analyses = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
@@ -195,6 +234,7 @@ def main(out):
     if clean(out.get("error", "")):
         raise RuntimeError(clean(out.get("error", "")))
     verify_bolts(model, out)
+    record_contacts(model, out)
     out["result_count"] = len(out["results"])
     if out["analysis_state"] != "Solved":
         raise RuntimeError("analysis ObjectState after update is %r, expected Solved" % (out["analysis_state"],))

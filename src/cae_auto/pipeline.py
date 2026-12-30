@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -13,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from cae_auto import __version__
+from cae_auto.capability import write_capability_snapshot
+from cae_auto.engineering_checks import evaluate_engineering_checks
 from cae_auto.ansys import (
     extract_modal_frequencies,
     mechanical_inventory_script,
@@ -78,7 +81,8 @@ from cae_auto.ansys.shared_model import (
 )
 from cae_auto.contract import load_case_file
 from cae_auto.contract.models import CaseSpec
-from cae_auto.materials import MaterialLibraryError
+from cae_auto.materials import MaterialLibraryError, UnknownMaterialGradeError
+from cae_auto.trust_state import build_trust_state
 from cae_auto.quantity import (
     QUANTITY_RE as _QUANTITY_RE,
     UNIT_FACTORS as _UNIT_FACTORS,
@@ -140,6 +144,7 @@ from cae_auto.run_manifest import (
 )
 from cae_auto.paths import get_run_root
 from cae_auto.staging import StagingError, stage_run_inputs
+from cae_auto.study_binding import evaluate_study_binding, standalone_binding
 from cae_auto.verification import compare_initial_and_readback
 
 # Legacy import-time alias for callers/tests; runtime defaults resolve
@@ -193,6 +198,7 @@ def _mesh_settings_summary(spec: Any) -> dict[str, Any]:
         "refinement_count": 0 if spec is None else len(spec.refinements),
         "quality_gates": {} if spec is None else dict(spec.quality_gates),
         "quality_profile": None if spec is None else getattr(spec, "quality_profile", None),
+        "quality_policy": None if spec is None else getattr(spec, "quality_policy", None),
         "method": None if spec is None else getattr(spec, "method", None),
         "methods": [] if spec is None else [
             {"method": m.method, "body_indices": list(m.body_indices)}
@@ -529,9 +535,14 @@ def _plan_workflow_with_confirm(
 
 def _needs_model_default_material(exc: Exception) -> bool:
     """判断 workflow 计划错误是否只是缺少材料物性（可用模型默认材料确认）。"""
-    if isinstance(getattr(exc, "__cause__", None), MaterialLibraryError):
-        return True
+    cause = getattr(exc, "__cause__", None)
+    if isinstance(cause, UnknownMaterialGradeError):
+        return False
     detail = str(exc)
+    if "unknown_material_grade" in detail:
+        return False
+    if isinstance(cause, MaterialLibraryError):
+        return True
     return (
         "allow_model_default_material" in detail
         or "缺少显式 material.properties" in detail
@@ -545,6 +556,7 @@ def preview_case(
     allow_unverified_inventory: bool = False,
     allow_model_default_material: bool = False,
     element_size_mm: float | None = None,
+    study_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Offline intake plan: list requested analyses, selectors and current blockers."""
     cli_element_size_mm = (
@@ -644,6 +656,65 @@ def preview_case(
                     blockers.append(binding_error or _INVENTORY_HASH_MISSING_MSG)
             else:
                 blockers.append("inventory 不是 JSON 对象")
+    study_binding: dict[str, Any] | None = None
+    if study_dir is not None:
+        if bundle.model_path.is_file() and inv_path.is_file():
+            try:
+                study_binding = evaluate_study_binding(
+                    study_dir,
+                    model_path=bundle.model_path,
+                    inventory_path=inv_path,
+                    case_path=bundle.source_path,
+                    model_sha256=sha256_file(bundle.model_path),
+                    inventory_sha256=sha256_file(inv_path),
+                    case_sha256=sha256_file(bundle.source_path),
+                    inventory_model_sha256=(
+                        inventory_data.get("model_sha256")
+                        if isinstance(inventory_data, dict)
+                        else None
+                    ),
+                )
+            except Exception as exc:
+                study_binding = {
+                    "mode": "study",
+                    "geometry_gate": "failed",
+                    "study_id": None,
+                    "study_dir": str(Path(study_dir).expanduser().resolve()),
+                    "stale_reasons": [str(exc)],
+                    "warnings": [],
+                    "required_confirmations": ["study_geometry_gate"],
+                }
+                blockers.append(f"study: {exc}")
+            else:
+                from cae_auto.geometry_guard import evaluate_study_geometry_review
+
+                geometry_review = evaluate_study_geometry_review(
+                    study_dir, case=case, inventory=inventory_data
+                )
+                if geometry_review is not None:
+                    study_binding["geometry_review"] = geometry_review
+                    if geometry_review["status"] == "blocked":
+                        blockers.append(
+                            f"geometry_protected_region_conflict: {geometry_review['message']}"
+                        )
+                    elif geometry_review["status"] == "needs_review":
+                        blockers.append(
+                            f"geometry_review_required: {geometry_review['message']}"
+                        )
+        else:
+            study_binding = {
+                "mode": "study",
+                "geometry_gate": "failed",
+                "study_id": None,
+                "study_dir": str(Path(study_dir).expanduser().resolve()),
+                "stale_reasons": ["model_or_inventory_missing"],
+                "warnings": [],
+                "required_confirmations": ["study_geometry_gate"],
+            }
+            blockers.append("study: 模型或盘点缺失，无法验证 study geometry_gate")
+    else:
+        study_binding = standalone_binding(bundle.model_path)
+        chain_warnings.extend(study_binding.get("warnings") or [])
     if workflow_error is not None:
         blockers.append(f"workflow: {workflow_error}")
     if workflow_confirm_needed and "allow_model_default_material" not in required_confirmations:
@@ -903,8 +974,26 @@ def preview_case(
                 )
         except Exception as exc:
             issues.append({"code": "modal_plan", "severity": "warning", "message": str(exc)})
+    capability_route = single_route or workflow_route or (
+        chain_gate.route if chain_gate is not None else None
+    )
+    try:
+        from cae_auto.capability import capability_for_route
+
+        capability_info = capability_for_route(capability_route)
+    except Exception as exc:  # pragma: no cover - defensive
+        capability_info = {
+            "route": capability_route,
+            "status": "blocked",
+            "verified_revision": None,
+            "verified_matrix_ref": None,
+            "limitations": [f"capability 计算失败: {type(exc).__name__}: {exc}"],
+            "required_confirmations": [],
+        }
     return {
         "case_id": case.case_id,
+        "capability": capability_info,
+        "study_binding": study_binding,
         "model_path": str(bundle.model_path),
         "model_exists": bundle.model_path.is_file(),
         "inventory_path": str(inv_path),
@@ -966,15 +1055,31 @@ class PipelineOutcome:
     mesh_decision: str | None = None
     timing: dict[str, Any] = field(default_factory=dict)
     verification: dict[str, Any] = field(default_factory=dict)
+    trust_state: dict[str, Any] = field(default_factory=dict)
+    capability_snapshot: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _validate_contact_policy(case: CaseSpec) -> None:
+    """Reject contact policies that are declared but not implemented yet."""
+    contacts = getattr(case, "contacts", None)
+    if contacts is None:
+        return
+    if contacts.policy in ("frictionless", "frictional"):
+        raise UnsupportedPipelineCase(
+            f"contacts.policy={contacts.policy!r} 尚未实现（当前仅支持 bonded / "
+            "user_review_required）；不能让 Mechanical 自动生成的接触默默决定语义，"
+            "请改为显式 bonded（需回读证据）或 user_review_required（未确认，禁止正式采用）"
+        )
 
 
 def classify_case(
     case: CaseSpec, *, allow_model_default_material: bool = False
 ) -> str:
     """Choose one verified route or reject mixed/unimplemented scopes explicitly."""
+    _validate_contact_policy(case)
     for bolt in case.bolts:
         if bolt.connection != "beam":
             raise UnsupportedPipelineCase(
@@ -2556,6 +2661,7 @@ def run_case(
     setup_timeout_s: int = 600,
     readback_rel_tol: float = 1e-4,
     allow_readback_mismatch: bool = False,
+    study_dir: str | Path | None = None,
 ) -> PipelineOutcome:
     """Run one supported case through the unified route and write a RunManifest.
 
@@ -2655,6 +2761,38 @@ def run_case(
     if not isinstance(inventory, Mapping):
         raise ValueError(f"inventory 不是 JSON 对象: {inv_path}")
     _validate_case_mesh_refinements(case, inventory)
+    case_sha_current = hashlib.sha256(case_bytes).hexdigest()
+    inventory_sha_current = hashlib.sha256(inv_bytes).hexdigest()
+    model_sha_current = sha256_file(bundle.model_path)
+    if study_dir is not None:
+        study_binding = evaluate_study_binding(
+            study_dir,
+            model_path=bundle.model_path,
+            inventory_path=inv_path,
+            case_path=bundle.source_path,
+            model_sha256=model_sha_current,
+            inventory_sha256=inventory_sha_current,
+            case_sha256=case_sha_current,
+            inventory_model_sha256=inventory.get("model_sha256"),
+        )
+    else:
+        study_binding = standalone_binding(bundle.model_path)
+    if study_dir is not None:
+        from cae_auto.geometry_guard import evaluate_study_geometry_review
+
+        geometry_review = evaluate_study_geometry_review(
+            study_dir, case=case, inventory=inventory
+        )
+        if geometry_review is not None:
+            study_binding["geometry_review"] = geometry_review
+            if geometry_review["status"] == "blocked":
+                raise ValueError(
+                    "geometry_protected_region_conflict: " + geometry_review["message"]
+                )
+            if geometry_review["status"] == "needs_review":
+                raise ValueError(
+                    "geometry_review_required: " + geometry_review["message"]
+                )
     route, template, setup_script, readback_script, assumptions, resolution, resolved_obj = _prepare_route(
         case,
         inventory,
@@ -2662,6 +2800,7 @@ def run_case(
         allow_model_default_material=allow_model_default_material,
         mesh_options=mesh_options,
     )
+    assumptions = tuple(assumptions) + tuple(study_binding.get("warnings") or ())
     if mesh_options is not None:
         from cae_auto.ansys.mesh_script import MESH_CONTROLS_MARKER
 
@@ -2676,7 +2815,9 @@ def run_case(
     if not str(run_dir).isascii():
         raise ValueError(f"run dir 必须为 ASCII: {run_dir}")
     if run_dir.exists():
-        raise FileExistsError(f"拒绝复用已有运行目录: {run_dir}")
+        raise FileExistsError(
+            f"拒绝复用已有运行目录: {run_dir}；该 run-id 已占用/已失败，不可复用，请使用新的 --run-id 重试"
+        )
 
     binding_state, binding_error = _inventory_binding_status(inventory, bundle.model_path)
     if binding_state == "mismatch":
@@ -2762,6 +2903,15 @@ def run_case(
         input_refs.append(make_input_ref(run_dir, "geometry", staged_geometry))
         for role, (path, _sha) in staged.extra_files.items():
             input_refs.append(make_input_ref(run_dir, role, path))
+        capability_snapshot, _capability_path, capability_sha = write_capability_snapshot(
+            run_dir, route=route
+        )
+        capability_ref = {
+            "path": "capability_snapshot.json",
+            "sha256": capability_sha,
+            "route": route,
+            "status": capability_snapshot["status"],
+        }
         manifest = create_manifest(
             case_id=case.case_id,
             run_id=run_id,
@@ -2771,6 +2921,8 @@ def run_case(
             stage_names=(route,),
             tool_name="cae-auto",
             tool_version=__version__,
+            capability_snapshot=capability_ref,
+            study_binding=study_binding,
         )
         manifest = begin_stage(
             manifest,
@@ -2939,7 +3091,8 @@ def run_case(
                             raw, after, route=route, rel_tol=readback_rel_tol
                         )
                         readback_comparison = comparison.to_dict()
-                        if comparison.ok is not True:
+                        readback_classification = comparison.classification()
+                        if readback_classification in ("mismatch", "unavailable"):
                             if comparison.mismatches:
                                 mismatch_detail = "; ".join(
                                     f"{item['metric']}: initial={item['initial_raw']!r} "
@@ -2967,6 +3120,28 @@ def run_case(
                                 validation_error = (
                                     f"{mismatch_kind}: {mismatch_detail}"
                                 )
+                        elif readback_classification == "partial_unverified":
+                            missing_metrics = [
+                                str(item.get("metric"))
+                                for item in comparison.unverified
+                                if isinstance(item, dict)
+                            ]
+                            readback_only_metrics = [
+                                key
+                                for key, entry in comparison.metrics.items()
+                                if entry.get("status") == "readback_only"
+                            ]
+                            partial_detail = (
+                                f"unverified={missing_metrics or '-'}; "
+                                f"readback_only={readback_only_metrics or '-'}"
+                            )
+                            outcome_warnings.append(
+                                "readback_partial_unverified: " + partial_detail
+                            )
+                            assumptions = tuple(assumptions) + (
+                                "readback_partial_unverified: 回读仅部分指标可验证，"
+                                "不等同于 initial/readback 全量比较通过: " + partial_detail,
+                            )
                     if validation_error is None:
                         metrics = _summarize_metrics(route, raw, after)
                         validation_error = _validate_metrics(
@@ -3048,6 +3223,7 @@ def run_case(
 
     # Pre-run snapshots and the running manifest were written before solver launch.
     evidence_candidates = [
+        "capability_snapshot.json",
         "input/case_snapshot.yaml",
         "input/inventory_snapshot.json",
         "journal.wbjn",
@@ -3200,6 +3376,53 @@ def run_case(
             "reason": auto_retry_note,
         }
         outcome_warnings.append("auto_retry_not_attempted: " + auto_retry_note)
+    trust_state: dict[str, Any] = {}
+    try:
+        trust_outcome = {
+            "status": outcome_status,
+            "transport_ok": transport_ok,
+            "manifest_verified": bool(manifest_verification.ok),
+            "metrics": metrics,
+            "input_hashes": staged.input_hashes(),
+        }
+        case_snapshot_for_trust = case.model_dump(mode="json")
+        engineering_checks = evaluate_engineering_checks(
+            case_snapshot=case_snapshot_for_trust,
+            outcome=trust_outcome,
+            route=route,
+            raw=raw,
+            after=after,
+            inventory=inventory,
+        )
+        trust_state = build_trust_state(
+            case_snapshot=case_snapshot_for_trust,
+            outcome=trust_outcome,
+            mesh_quality=None,
+            readback_summary=readback_comparison,
+            convergence_summary=None,
+            engineering_checks=engineering_checks,
+            run_dir=run_dir,
+            geometry_gate=study_binding.get("geometry_gate"),
+            raw=raw,
+            after=after,
+        )
+    except Exception as exc:  # pragma: no cover - defensive: never break run output
+        trust_state = {
+            "schema_version": "1.0",
+            "execution": "failed",
+            "numerical": "unavailable",
+            "mesh": "not_applicable",
+            "convergence": "not_required",
+            "acceptance_basis": "missing",
+            "engineering_checks": [],
+            "geometry_gate": "standalone",
+            "contact_state": "not_applicable",
+            "material_state": "not_applicable",
+            "adoption_eligibility": "reject",
+            "fatal_flags": ["solver_execution_failed"],
+            "unresolved_flags": [],
+            "reasons": [f"trust_state 计算异常: {type(exc).__name__}: {exc}"],
+        }
     audit_extra = {
         "route": route,
         "chain_gate": chain_gate.to_dict() if chain_gate is not None else None,
@@ -3232,6 +3455,8 @@ def run_case(
         mesh_decision=(case.mesh.decision if case.mesh is not None else "default"),
         timing=timing,
         verification=verification,
+        trust_state=trust_state,
+        capability_snapshot=capability_snapshot,
     )
     atomic_write_json(run_dir / "pipeline_result.json", outcome.to_dict())
     return outcome

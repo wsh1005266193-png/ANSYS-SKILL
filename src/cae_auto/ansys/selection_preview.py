@@ -38,7 +38,18 @@ PREVIEW_LEGEND: tuple[dict[str, str], ...] = (
 )
 
 _RUN_ID_PATTERN = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,47}\Z")
-_NS_PREFIX = {"supports": "PV_supports", "loads": "PV_loads", "excitation": "PV_excitation", "candidate": "PV_candidate"}
+_NS_PREFIX = {
+    "supports": "PV_supports",
+    "loads": "PV_loads",
+    "excitation": "PV_excitation",
+    "candidate": "PV_candidate",
+    "topology": "PV_topology",
+    "bolt": "PV_bolt",
+}
+_EXTRA_GROUPS: tuple[dict[str, str], ...] = (
+    {"key": "topology", "label": "拓扑设计/排除区", "color": "#8250df"},
+    {"key": "bolt", "label": "螺栓连接面", "color": "#8957e5"},
+)
 
 
 def _hex_to_rgb(color: str) -> tuple[int, int, int]:
@@ -60,39 +71,95 @@ def _resolve_rule_face_ids(case: Any, selector: str, inventory: Mapping[str, Any
         return None
 
 
-def collect_preview_groups(
+def collect_preview_groups_report(
     case_path: str | Path,
     inventory: Mapping[str, Any],
-) -> list[dict[str, Any]]:
-    """收集要上色的面组：已绑定用途（supports / loads / excitation）+ 预选候选（candidate）。"""
+) -> dict[str, Any]:
+    """Collect preview groups plus skipped selectors (parity with review targets).
+
+    Topology design/exclude regions and bolt face overrides are included.
+    Entity (body:) selectors are reported as entity_selector_unsupported instead
+    of being silently dropped; unresolvable face rules are face_rule_unresolved.
+    """
     from ..planning.selection_suggester import suggest_selections
 
     case = load_case_file(case_path).case
     faces_by_key: dict[str, list[int]] = {key: [] for key in _NS_PREFIX}
+    skipped: list[dict[str, str]] = []
+    seen_skipped: set[tuple[str, str]] = set()
 
-    def add(key: str, selector: Any) -> None:
+    def add(key: str, selector: Any, usage: str) -> None:
         if not isinstance(selector, str) or not selector.strip():
             return
-        ids = _resolve_rule_face_ids(case, selector.strip(), inventory)
+        text = selector.strip()
+        if text.startswith("body:"):
+            pair = (text, usage)
+            if pair not in seen_skipped:
+                seen_skipped.add(pair)
+                skipped.append(
+                    {
+                        "selector": text,
+                        "usage": usage,
+                        "reason": "entity_selector_unsupported: 实体选择器暂不支持面级预览",
+                    }
+                )
+            return
+        ids = _resolve_rule_face_ids(case, text, inventory)
         if ids:
             faces_by_key[key].extend(ids)
+        else:
+            pair = (text, usage)
+            if pair not in seen_skipped:
+                seen_skipped.add(pair)
+                skipped.append(
+                    {
+                        "selector": text,
+                        "usage": usage,
+                        "reason": "face_rule_unresolved: 无法从盘点解析这个选择器的面（缺少规则/body_extreme_centroid 或盘点缺失）",
+                    }
+                )
 
     for support in case.supports or []:
-        add("supports", getattr(support, "target", None))
+        add("supports", getattr(support, "target", None), "supports")
     for load in case.loads or []:
-        add("loads", getattr(load, "target", None))
+        add("loads", getattr(load, "target", None), "loads")
     thermal = getattr(case, "thermal", None)
     if thermal is not None:
         for source in getattr(thermal, "sources", []) or []:
-            add("excitation", getattr(source, "target", None))
+            add("excitation", getattr(source, "target", None), "thermal_source")
         for selector in getattr(thermal, "convection_targets", []) or []:
-            add("excitation", selector)
+            add("excitation", selector, "thermal_convection")
     harmonic = getattr(case, "harmonic_response", None)
     if harmonic is not None:
-        add("excitation", getattr(getattr(harmonic, "excitation", None), "target", None))
+        add(
+            "excitation",
+            getattr(getattr(harmonic, "excitation", None), "target", None),
+            "harmonic_excitation",
+        )
     transient = getattr(case, "transient_structural", None)
     if transient is not None:
-        add("excitation", getattr(getattr(transient, "excitation", None), "target", None))
+        add(
+            "excitation",
+            getattr(getattr(transient, "excitation", None), "target", None),
+            "transient_excitation",
+        )
+    topology = getattr(case, "topology_optimization", None)
+    if topology is not None:
+        add("topology", getattr(topology, "design_region", None), "topology_design_region")
+        for selector in getattr(topology, "exclude_regions", []) or []:
+            add("topology", selector, "topology_exclude")
+    for bolt in getattr(case, "bolts", None) or []:
+        for field_name, usage in (
+            ("reference_face_ids", "bolt_reference_face"),
+            ("mobile_face_ids", "bolt_mobile_face"),
+        ):
+            raw_ids = getattr(bolt, field_name, None)
+            if isinstance(raw_ids, (list, tuple)):
+                faces_by_key["bolt"].extend(
+                    int(item)
+                    for item in raw_ids
+                    if isinstance(item, int) and not isinstance(item, bool) and item > 0
+                )
 
     try:
         suggested = suggest_selections(
@@ -105,10 +172,17 @@ def collect_preview_groups(
     except Exception:
         pass
 
+    group_specs = [*PREVIEW_LEGEND, *_EXTRA_GROUPS]
     groups: list[dict[str, Any]] = []
-    for legend in PREVIEW_LEGEND:
+    for legend in group_specs:
         key = legend["key"]
-        face_ids = sorted({item for item in faces_by_key.get(key, []) if isinstance(item, int) and item > 0})
+        face_ids = sorted(
+            {
+                item
+                for item in faces_by_key.get(key, [])
+                if isinstance(item, int) and not isinstance(item, bool) and item > 0
+            }
+        )
         if not face_ids:
             continue
         groups.append(
@@ -120,7 +194,15 @@ def collect_preview_groups(
                 "face_ids": face_ids,
             }
         )
-    return groups
+    return {"groups": groups, "skipped": skipped}
+
+
+def collect_preview_groups(
+    case_path: str | Path,
+    inventory: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Backward-compatible wrapper returning only the preview groups."""
+    return collect_preview_groups_report(case_path, inventory)["groups"]
 
 
 _SCRIPT_TEMPLATE = r'''"""CAE-AUTO selection preview: highlight face groups and export PNGs (IronPython 2.7)."""
@@ -264,9 +346,10 @@ def _compose_preview_image(
     base_arr = np.asarray(base_img).astype(np.float32)
     height, width = base_arr.shape[:2]
     composed = base_arr.copy()
-    # 左上角是 Mechanical 自动绘制的命名选择图例文字区，不算高亮面
-    cut_h = int(height * 0.22)
-    cut_w = int(width * 0.25)
+    # Mechanical 自动绘制的命名选择图例文字区位于左上角；缩小排除区以减少
+    # 误裁靠近左上角的真实高亮面（B-08 P2）。
+    cut_h = int(height * 0.18)
+    cut_w = int(width * 0.20)
     drawn: list[str] = []
     notes: list[str] = []
     # 绘制顺序：预选候选先画（底色），已绑定的用途（固定 / 载荷 / 激励）后画；
@@ -297,6 +380,23 @@ def _compose_preview_image(
         composed[mask] = base_arr[mask] * 0.35 + color * 0.65
         drawn.append(key)
     image = Image.fromarray(np.clip(composed, 0, 255).astype(np.uint8), mode="RGB")
+    if drawn:
+        from PIL import ImageDraw
+
+        draw = ImageDraw.Draw(image)
+        by_key = {str(group.get("key")): group for group in groups}
+        bar_h = min(18, max(12, height // 8))
+        y0 = max(0, height - bar_h)
+        x = 4
+        draw.rectangle([0, y0, width, height], fill=(255, 255, 255))
+        for key in drawn:
+            group = by_key.get(key) or {}
+            r, g, b = _hex_to_rgb(str(group.get("color") or "#888888"))
+            draw.rectangle([x, y0 + 3, x + 10, y0 + bar_h - 3], fill=(r, g, b))
+            draw.text((x + 14, y0 + 3), key[:18], fill=(30, 30, 30))
+            x += 24 + 7 * min(len(key), 18)
+            if x > width - 30:
+                break
     return image, drawn, notes
 
 
@@ -329,9 +429,13 @@ def run_selection_preview(
     if not isinstance(inventory, dict):
         raise ValueError("inventory 必须是 JSON 对象")
 
-    groups = collect_preview_groups(case_file, inventory)
+    preview_report = collect_preview_groups_report(case_file, inventory)
+    groups = preview_report["groups"]
+    skipped = preview_report["skipped"]
     if not groups:
-        raise ValueError("没有可预览的面：工况里没有绑定面组（约束 / 载荷 / 激励），也没有预选候选")
+        raise ValueError(
+            "没有可预览的面：工况里没有绑定面组（约束 / 载荷 / 激励 / 拓扑 / 螺栓），也没有预选候选"
+        )
 
     preview_dir = study / "04_preview" / run_id
     if preview_dir.exists():
@@ -411,6 +515,7 @@ def run_selection_preview(
                 "result_path": str(preview_dir / "preview_result.json"),
                 "legend": legend,
                 "groups": group_summary,
+                "skipped": skipped,
                 "notes": notes,
             }
             (preview_dir / "preview_result.json").write_text(

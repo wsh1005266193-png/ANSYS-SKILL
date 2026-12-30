@@ -58,6 +58,14 @@ _LOCKED_MESSAGE = (
 _BC_CATEGORIES = ("FixedSupport", "Force", "Pressure", "Moment", "Displacement")
 
 
+class ReviewStaleError(ValueError):
+    """Review project is stale relative to current case/model/inventory."""
+
+    def __init__(self, message: str, *, reasons: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.reasons = list(reasons or [])
+
+
 # ---------------------------------------------------------------------------
 # 路径与盘点
 # ---------------------------------------------------------------------------
@@ -103,6 +111,66 @@ def _inventory_face_ids(inventory: Mapping[str, Any]) -> set[int]:
                     if isinstance(face_id, int) and not isinstance(face_id, bool):
                         ids.add(face_id)
     return ids
+
+
+def _inventory_faces_by_id(inventory: Mapping[str, Any]) -> dict[int, Mapping[str, Any]]:
+    faces: dict[int, Mapping[str, Any]] = {}
+    bodies = inventory.get("bodies") if isinstance(inventory, Mapping) else None
+    if isinstance(bodies, list):
+        for body in bodies:
+            if not isinstance(body, Mapping):
+                continue
+            raw_faces = body.get("faces")
+            if not isinstance(raw_faces, list):
+                continue
+            for face in raw_faces:
+                if not isinstance(face, Mapping):
+                    continue
+                face_id = face.get("id")
+                if isinstance(face_id, int) and not isinstance(face_id, bool):
+                    faces[face_id] = face
+    return faces
+
+
+def target_geometry_signature(
+    inventory: Mapping[str, Any], face_ids: list[int] | tuple[int, ...]
+) -> dict[str, Any]:
+    """Geometric fingerprint of a reviewed face set (area/centroid/surface type)."""
+    faces = _inventory_faces_by_id(inventory)
+    ids = sorted({int(item) for item in face_ids if isinstance(item, int) and not isinstance(item, bool)})
+    area_sum = 0.0
+    centroid_sum = [0.0, 0.0, 0.0]
+    surface_types: set[str] = set()
+    missing: list[int] = []
+    for face_id in ids:
+        face = faces.get(face_id)
+        if face is None:
+            missing.append(face_id)
+            continue
+        area = face.get("area_raw")
+        if isinstance(area, (int, float)) and not isinstance(area, bool):
+            area_sum += float(area)
+        centroid = face.get("centroid_raw")
+        if (
+            isinstance(centroid, (list, tuple))
+            and len(centroid) == 3
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in centroid)
+        ):
+            for axis in range(3):
+                centroid_sum[axis] += float(centroid[axis])
+        surface = face.get("surface") or face.get("surface_type") or face.get("type")
+        if isinstance(surface, str) and surface.strip():
+            surface_types.add(surface.strip())
+    centroid = [
+        round(value / len(ids), 6) if ids else None for value in centroid_sum
+    ]
+    return {
+        "face_count": len(ids),
+        "area_sum_raw": round(area_sum, 6),
+        "centroid_mean_raw": centroid,
+        "surface_types": sorted(surface_types),
+        "missing_face_ids": missing,
+    }
 
 
 def _lock_file_for(project_path: Path) -> Path:
@@ -234,10 +302,22 @@ def collect_review_targets(case: Any, inventory: Mapping[str, Any]) -> tuple[lis
         if rule is None:
             skipped.append({"selector": selector, "reason": "工况里没有这个选择器的规则"})
             continue
+        rule_mode = str(getattr(rule, "mode", "face_ids"))
+        if selector.startswith("body:"):
+            skipped.append(
+                {
+                    "selector": selector,
+                    "reason": "entity_selector_unsupported: 实体选择器暂不支持面级复核",
+                }
+            )
+            continue
         face_ids = _resolve_rule_face_ids(case, selector, inventory)
         if not face_ids:
             skipped.append(
-                {"selector": selector, "reason": "无法从盘点解析这个选择器的面（body_extreme_centroid 或盘点缺失）"}
+                {
+                    "selector": selector,
+                    "reason": "face_rule_unresolved: 无法从盘点解析这个选择器的面（body_extreme_centroid 或盘点缺失）",
+                }
             )
             continue
         face_ids = sorted({int(item) for item in face_ids})
@@ -246,9 +326,10 @@ def collect_review_targets(case: Any, inventory: Mapping[str, Any]) -> tuple[lis
                 "selector": selector,
                 "usages": list(usage_map[selector]["usages"]),
                 "usage_labels": list(usage_map[selector]["usage_labels"]),
-                "mode": str(getattr(rule, "mode", "face_ids")),
+                "mode": rule_mode,
                 "original_face_ids": face_ids,
                 "face_count": len(face_ids),
+                "geometry_signature": target_geometry_signature(inventory, face_ids),
                 "ns_name": ns_name_for_selector(selector, taken),
             }
         )
@@ -574,11 +655,16 @@ def compute_review_changes(
         before = sorted({int(item) for item in (target.get("original_face_ids") or [])})
         if current_rule_ids is not None and selector in current_rule_ids:
             before = sorted({int(item) for item in current_rule_ids[selector]})
+        before_mode = target.get("mode")
+        if not isinstance(before_mode, str) or not before_mode.strip():
+            before_mode = "face_ids"
         base = {
             "selector": selector,
             "ns_name": ns_name,
             "usage_labels": usage_labels,
             "label": label,
+            "before_mode": before_mode,
+            "rule_mode_changed": before_mode != "face_ids",
         }
         entry = ns_by_name.get(ns_name)
         if entry is None:
@@ -684,6 +770,22 @@ def apply_review_changes(case_path: str | Path, changes: list[Mapping[str, Any]]
         if not ids:
             raise ValueError(f"变更项 {selector} 的面编号为空")
         rules[selector] = {"mode": "face_ids", "ids": ids}
+    # Zero new dependency: keep a .bak copy before rewriting YAML (comments are
+    # not preserved by safe_dump; callers surface comment_loss_risk).
+    backup_path = target.with_name(target.name + ".bak")
+    fd_bak, tmp_bak_name = tempfile.mkstemp(
+        prefix=".case.bak.", suffix=".tmp", dir=str(target.parent)
+    )
+    tmp_bak = Path(tmp_bak_name)
+    try:
+        with os.fdopen(fd_bak, "wb") as handle:
+            handle.write(original_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_bak, backup_path)
+    except BaseException:
+        tmp_bak.unlink(missing_ok=True)
+        raise
     text = yaml.safe_dump(
         data,
         allow_unicode=True,
@@ -900,7 +1002,9 @@ def open_selection_review(
             "study_dir": str(study),
             "case_path": str(case_file),
             "case_sha256": sha256_file(case_file),
+            "model_sha256": sha256_file(bundle.model_path),
             "inventory_path": str(inventory_file),
+            "inventory_sha256": sha256_file(inventory_file),
             "project_path": str(project_path),
             "review_dir": str(review_dir),
             "evidence_dir": str(evidence_dir),
@@ -949,6 +1053,41 @@ def open_selection_review(
     return payload
 
 
+def clean_selection_review(
+    *,
+    study_dir: str | Path,
+    review_id: str | None = None,
+    review_dir: str | Path | None = None,
+    run_root: str | Path | None = None,
+) -> dict[str, Any]:
+    """Discard a review project directory without writing back to case.yaml."""
+    if (review_id is None) == (review_dir is None):
+        raise ValueError("需要 review_id 或 review_dir 之一")
+    study = Path(study_dir).expanduser().resolve()
+    study_id = _study_id_of(study)
+    root = Path(run_root).expanduser() if run_root else get_run_root()
+    if review_dir is not None:
+        rdir = Path(review_dir).expanduser().resolve()
+    else:
+        if not isinstance(review_id, str) or not _REVIEW_ID_PATTERN.match(review_id):
+            raise ValueError("review_id 格式非法（字母数字开头，仅字母数字 _ . -，最长 48）")
+        rdir = (root / "reviews" / study_id / review_id).resolve()
+    if not rdir.is_dir():
+        raise FileNotFoundError(f"复核临时目录不存在: {rdir}")
+    project_path = rdir / "proj" / "proj.wbpj"
+    if project_path.is_file() and project_lock_state(project_path) == "active":
+        raise RuntimeError(_LOCKED_MESSAGE)
+    if not (rdir / "review_manifest.json").is_file() and not project_path.is_file():
+        raise ValueError(f"目录不像复核临时目录（缺 review_manifest.json/proj.wbpj），拒绝删除: {rdir}")
+    shutil.rmtree(rdir)
+    return {
+        "status": "cleaned",
+        "review_dir": str(rdir),
+        "cleaned": True,
+        "existed": True,
+    }
+
+
 def sync_selections_from_project(
     case_path: str | Path,
     *,
@@ -960,6 +1099,8 @@ def sync_selections_from_project(
     timeout_s: int = 300,
     setup_timeout_s: int = 120,
     version: str = "252",
+    force: bool = False,
+    force_reason: str | None = None,
 ) -> dict[str, Any]:
     """读取复核工程里的 NamedSelection 面编号，diff 后原子写回 case.yaml 并清理重型目录。"""
     if (review_id is None) == (review_dir is None):
@@ -1002,7 +1143,11 @@ def sync_selections_from_project(
     if not manifest_case_raw:
         raise ValueError("复核清单缺少 case_path，拒绝同步（保留复核工程）")
     manifest_case = Path(manifest_case_raw).expanduser()
-    if not manifest_case.is_file() or manifest_case.resolve() != case_file:
+    try:
+        manifest_case_resolved = manifest_case.resolve()
+    except OSError:
+        manifest_case_resolved = manifest_case
+    if manifest_case_resolved != case_file:
         raise ValueError("复核清单对应的不是这个 case.yaml")
     resolved_review_id = str(manifest.get("review_id") or review_id or rdir.name)
     if not _REVIEW_ID_PATTERN.match(resolved_review_id):
@@ -1029,8 +1174,49 @@ def sync_selections_from_project(
             raise RuntimeError(f"复核工程有残留锁文件且无法清理: {exc}") from exc
 
     inventory_file = _resolve_inventory(study, inventory_path)
-    inventory = json.loads(inventory_file.read_text(encoding="utf-8"))
+    inventory_bytes = inventory_file.read_bytes()
+    inventory = json.loads(inventory_bytes.decode("utf-8"))
     inventory_face_ids = _inventory_face_ids(inventory)
+
+    # Fail-closed stale detection: case/model/inventory/target geometry must
+    # match the snapshot recorded when the review project was created.
+    stale_reasons: list[str] = []
+    current_case_sha = sha256_file(case_file)
+    manifest_case_sha = manifest.get("case_sha256")
+    if not isinstance(manifest_case_sha, str) or manifest_case_sha.strip().lower() != current_case_sha:
+        stale_reasons.append("case_changed")
+    current_model_sha = sha256_file(bundle.model_path)
+    manifest_model_sha = manifest.get("model_sha256")
+    if not isinstance(manifest_model_sha, str) or manifest_model_sha.strip().lower() != current_model_sha:
+        stale_reasons.append("model_changed")
+    current_inventory_sha = sha256_file(inventory_file)
+    manifest_inventory_sha = manifest.get("inventory_sha256")
+    if (
+        not isinstance(manifest_inventory_sha, str)
+        or manifest_inventory_sha.strip().lower() != current_inventory_sha
+    ):
+        stale_reasons.append("inventory_changed")
+    for target in manifest.get("targets") or []:
+        if not isinstance(target, Mapping):
+            continue
+        selector = str(target.get("selector") or "")
+        recorded_sig = target.get("geometry_signature")
+        original_ids = target.get("original_face_ids") or []
+        current_sig = target_geometry_signature(inventory, list(original_ids))
+        if not isinstance(recorded_sig, dict):
+            stale_reasons.append(f"target_geometry_signature_missing:{selector}")
+        elif recorded_sig != current_sig:
+            stale_reasons.append(f"target_geometry_changed:{selector}")
+    stale_reasons = list(dict.fromkeys(stale_reasons))
+    if stale_reasons and not force:
+        raise ReviewStaleError(
+            "review_stale: " + ", ".join(stale_reasons)
+            + "；请重新生成复核工程或显式确认 --force 强制写回",
+            reasons=stale_reasons,
+        )
+    force_reason_text = str(force_reason).strip() if force_reason is not None else ""
+    if force and stale_reasons and not force_reason_text:
+        raise ValueError("--force 必须同时提供 --force-reason 说明强制写回原因")
 
     readback = _run_existing_project_readback(
         project_path,
@@ -1063,6 +1249,19 @@ def sync_selections_from_project(
     sha_before, sha_after = apply_review_changes(case_file, changes)
     applied = any(item.get("status") == "changed" for item in changes)
     summary = [format_change_summary(item) for item in changes]
+    rule_mode_changed = [
+        str(item.get("selector"))
+        for item in changes
+        if item.get("status") == "changed" and item.get("rule_mode_changed")
+    ]
+    for item in changes:
+        if item.get("status") == "changed" and item.get("rule_mode_changed"):
+            summary.append(
+                f"{item.get('label')}：原规则模式 {item.get('before_mode')} 已固化为 face_ids"
+                "（后续几何重盘点不再自动跟踪极值面）"
+            )
+    backup_path = case_file.with_name(case_file.name + ".bak")
+    backup_record = str(backup_path) if applied and backup_path.is_file() else None
 
     evidence_dir = study / "04_preview" / resolved_review_id
     evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -1078,6 +1277,12 @@ def sync_selections_from_project(
         "case_sha256_after": sha_after,
         "changes": changes,
         "summary": summary,
+        "rule_mode_changed": rule_mode_changed,
+        "backup_path": backup_record,
+        "comment_loss_risk": bool(applied),
+        "stale_reasons": stale_reasons,
+        "force_used": bool(force and stale_reasons),
+        "force_reason": force_reason_text or None,
         "stale_lock_cleaned": stale_lock_cleaned,
     }
     sync_path = evidence_dir / "sync_result.json"
@@ -1101,6 +1306,12 @@ def sync_selections_from_project(
         "applied": applied,
         "changes": changes,
         "summary": summary,
+        "rule_mode_changed": rule_mode_changed,
+        "backup_path": backup_record,
+        "comment_loss_risk": bool(applied),
+        "stale_reasons": stale_reasons,
+        "force_used": bool(force and stale_reasons),
+        "force_reason": force_reason_text or None,
         "case_sha256_before": sha_before,
         "case_sha256_after": sha_after,
         "sync_result_path": str(sync_path),

@@ -55,8 +55,10 @@ from cae_auto.ansys.thermal_static_chain import (
 from cae_auto.contract.models import CaseSpec
 from cae_auto.materials import (
     MaterialLibraryError,
+    classify_material_input,
     material_library_has_grade,
     resolve_structural_material,
+    unknown_grade_message,
 )
 from cae_auto.planning._common import (
     assert_faces_on_active,
@@ -267,7 +269,12 @@ def build_thermal_static_chain_setup_from_case(
     material = case.materials[0]
     props = material.properties
     material_origin = "explicit"
-    if props is None and material_library_has_grade(material.grade):
+    material_input_kind = classify_material_input(material, has_grade=material_library_has_grade)
+    if material_input_kind == "unknown":
+        raise UnsupportedThermalChainScope(
+            unknown_grade_message(material.grade, target=str(material.target))
+        )
+    if props is None and material_input_kind == "library":
         try:
             resolved_material = resolve_structural_material(
                 material,
@@ -459,6 +466,11 @@ def build_thermal_static_chain_setup_from_case(
         material_assumption = (
             "材料：模型默认材料未修改（E/ν/ρ/k/cp/α 均以真实求解回读为准），"
             f"已显式 allow_model_default_material=True；grade={material.grade!r} 仅作标签。"
+            + (
+                " [model_default_material grade_unapplied material_unverified]"
+                if material_input_kind == "model_default"
+                else ""
+            )
         )
 
     # thermal_resolved.assumptions[0] is the single-physics material assumption;

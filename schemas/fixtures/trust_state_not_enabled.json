@@ -1,0 +1,19 @@
+{
+  "schema_version": "1.0",
+  "execution": "succeeded",
+  "numerical": "verified",
+  "mesh": "not_enabled",
+  "convergence": "not_required",
+  "acceptance_basis": "provided",
+  "engineering_checks": [],
+  "geometry_gate": "standalone",
+  "contact_state": "not_applicable",
+  "material_state": "verified",
+  "adoption_eligibility": "limited",
+  "fatal_flags": [],
+  "unresolved_flags": ["mesh_quality_unverified"],
+  "reasons": [
+    "显式网格设置未启用 quality_gates，质量状态 not_enabled",
+    "standalone 模式不能正式采用；显式确认几何方法/来源/适用范围后最多有限采用"
+  ]
+}

@@ -650,3 +650,44 @@ def test_export_run_viz_rejects_symlink_output(
     assert real.read_text(encoding="utf-8") == "old"
     assert link.read_text(encoding="utf-8") == ("old" if is_real_link else "placeholder")
     assert not (run_dir / "viz_export.json").exists()
+
+def test_export_viz_requires_system_when_multiple_rst(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = _write_fake_run(tmp_path)
+    extra = run_dir / "proj" / "proj_files" / "dp0" / "SYS-2" / "MECH"
+    extra.mkdir(parents=True)
+    (extra / "file.rst").write_bytes(b"fake-rst-2")
+    monkeypatch.setattr(
+        viz_export, "_open_result", lambda p, read_mesh, parse_vtk: (Path(p), _FakeRst())
+    )
+    with pytest.raises(FileNotFoundError, match="--system"):
+        export_run_viz(run_dir)
+    summary = export_run_viz(run_dir, system="2")
+    assert summary["status"] == "succeeded"
+    assert "SYS-2" in summary["rst"]
+    with pytest.raises(FileNotFoundError, match="未匹配"):
+        export_run_viz(run_dir, system="SYS-1")
+
+
+def test_export_viz_fields_subset_and_soft_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = _write_fake_run(tmp_path)
+    monkeypatch.setattr(
+        viz_export, "_open_result", lambda p, read_mesh, parse_vtk: (Path(p), _FakeRst())
+    )
+    summary = export_run_viz(
+        run_dir,
+        fields=["displacement_magnitude"],
+        max_nodes=1,
+        max_triangles=1,
+    )
+    assert [field["key"] for field in summary["fields"]] == ["displacement_magnitude"]
+    assert summary["limits"]["exceeded"] is True
+    assert summary["limits"]["truncated"] is False
+    assert any("viz_soft_limit_exceeded" in item for item in summary["warnings"])
+    written = json.loads((run_dir / "viz_export.json").read_text(encoding="utf-8"))
+    assert [field["key"] for field in written["fields"]] == ["displacement_magnitude"]
+    assert written["limits"]["max_nodes"] == 1
+
