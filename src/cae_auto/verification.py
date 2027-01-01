@@ -45,6 +45,18 @@ class ReadbackComparison:
         if self.mismatches:
             return "mismatch"
         if self.compared_count == 0 and self.readback_only_count == 0:
+            # Setup-only initial readback (e.g. thermal_structural_one_way where the
+            # initial results.json is captured before solution): post-solve metrics
+            # exist but no initial solution values are available to cross-check.
+            # Report partial_unverified (limited adoption), never complete_verified
+            # and never a fatal "unavailable" that discards a valid solved run.
+            if any(
+                isinstance(item, Mapping)
+                and item.get("status") == "missing_initial"
+                and item.get("readback_value_si") is not None
+                for item in self.unverified
+            ):
+                return "partial_unverified"
             return "unavailable"
         if self.compared_count > 0 and not self.unverified and self.readback_only_count == 0:
             return "complete_verified"
@@ -945,10 +957,15 @@ def compare_initial_and_readback(
         else:
             # both_missing / missing_* / unparsed_* all mean this metric was not verified.
             unverified.append(entry)
+    setup_only_initial = any(
+        entry["status"] == "missing_initial"
+        and entry.get("readback_value_si") is not None
+        for entry in metrics.values()
+    )
     if mismatches:
         ok: bool | None = False
     elif compared == 0 and readback_only_count == 0:
-        ok = False
+        ok = None if setup_only_initial else False
     elif compared > 0 and not unverified and readback_only_count == 0:
         ok = True
     else:

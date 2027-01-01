@@ -298,3 +298,28 @@ def test_readback_without_shared_metrics_is_unverified_and_fails() -> None:
     assert result.ok is False
     assert result.compared_count == 0
     assert result.mismatches == ()
+
+
+def test_setup_only_initial_readback_is_partial_unverified_not_fatal() -> None:
+    """耦合热-结构初始回读为 setup-only 时：后处理指标有效但没有可比初值，
+    应为 partial_unverified（允许求解成功+有限采用），不得伪称 complete_verified，
+    也不得按 unavailable 直接判 solve 失败。"""
+    raw = {"readback_status": "OK", "setup_complete": True}
+    after = {
+        "readback_status": "OK",
+        "thermal_result_TemperatureResult_maximum": "80 [C]",
+        "thermal_result_TemperatureResult_minimum": "20 [C]",
+        "structural_result_DirectionalDeformation_maximum": "0.1 [mm]",
+        "structural_result_EquivalentStress_maximum": "50 [MPa]",
+    }
+    result = compare_initial_and_readback(
+        raw, after, route="thermal_structural_one_way"
+    )
+    assert result.classification() == "partial_unverified"
+    assert result.ok is None
+    assert result.compared_count == 0
+    assert result.mismatches == ()
+    assert all(
+        item["status"] == "missing_initial" and item["readback_value_si"] is not None
+        for item in result.unverified
+    )

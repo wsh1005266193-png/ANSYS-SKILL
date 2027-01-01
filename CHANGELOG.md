@@ -8,7 +8,7 @@ All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
 ### Fixed — 真机启动根因（2027-01-01 第三轮，实测）
 
-- **修复 v1.3.10 引入的真机回归阻断**：`workbench_batch_launch()` 曾额外注入 `ANS_CLR_HOST=Mono` / `ANSYS_USE_QT=1` / `KMP_WARNINGS=0`，其中 `ANS_CLR_HOST=Mono` 在装有 .NET Framework 4.7.2 的本机上强制 Workbench 框架走 Mono，导致 Mechanical 编辑器 IPC 回连 `Invalid port number 0`（`Ans.IPC.Remoting`）→ 全部 flow 卡在 `target.Update()`。现与官方 `runwb2.bat` 环境完全一致并主动清除外壳残留 `ANS_CLR_HOST`；**直启 `AnsysFW.exe` + `CREATE_NO_WINDOW` 防黑窗保持不变**（A/B 10 轮实证：`evidence/diag_ab_20270101/diag_report.md`；修复后 `static_bolts` 110.5s、`static_modal_harmonic` 112.8s 真机通过）。`test_runtime.py` 新增防回归断言。
+- **修复 v1.3.10 引入的真机回归阻断**：`workbench_batch_launch()` 曾额外注入 `ANS_CLR_HOST=Mono` / `ANSYS_USE_QT=1` / `KMP_WARNINGS=0`，其中 `ANS_CLR_HOST=Mono` 在装有 .NET Framework 4.7.2 的本机上强制 Workbench 框架走 Mono，导致 Mechanical 编辑器 IPC 回连 `Invalid port number 0`（`Ans.IPC.Remoting`）→ 全部 flow 卡在 `target.Update()`。现与官方 `runwb2.bat` 环境完全一致并主动清除外壳残留 `ANS_CLR_HOST`；**直启 `AnsysFW.exe` + `CREATE_NO_WINDOW` 防黑窗保持不变**；`verification.py` 另修 setup-only 初始回读误判 fatal（含回归测试）（A/B 10 轮实证：`evidence/diag_ab_20270101/diag_report.md`；修复后 `static_bolts` 110.5s、`static_modal_harmonic` 112.8s 真机通过）。`test_runtime.py` 新增防回归断言。
 
 ### Changed — 外部调研正向改进落地（第三轮）
 
