@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 from ._iron_helpers import check_face_ids as _check_face_ids
 from .mesh_script import MeshOptions, render_mesh_block
+from .templates.template_engine import expand_snippets
 
 
 def _check_finite(name: str, value: float) -> None:
@@ -188,13 +189,7 @@ RESULT_PATH = os.path.join(RD, "results.json")
 ERROR_PATH = os.path.join(RD, "mechanical_error.txt")
 
 
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
-
+@SNIPPET_WRITE_TEXT@
 
 def clean_text(text):
     try:
@@ -222,26 +217,11 @@ def require_metric(obj, attr, label):
     return text
 
 
-def make_selection(ids, selection_enum):
-    selection = ExtAPI.SelectionManager.CreateSelectionInfo(selection_enum)
-    selection.Ids = [int(item) for item in ids]
-    return selection
+@SNIPPET_MAKE_SELECTION_ENUM@
 
+@SNIPPET_SELECTION_IDS@
 
-def selection_ids(selection):
-    try:
-        return [int(item) for item in selection.Ids]
-    except Exception as exc:
-        return "ERR " + repr(exc)
-
-
-def set_field_output(field, quantity):
-    if field is None:
-        raise RuntimeError("load field is None")
-    if field.Output is None:
-        raise RuntimeError("load field has no Output variable")
-    field.Output.DiscreteValues = [quantity]
-
+@SNIPPET_SET_FIELD_OUTPUT@
 
 def field_readback(field):
     try:
@@ -260,13 +240,7 @@ def parse_first_number(text):
     return None
 
 
-def check_number(text, expected, label, rel_tol=1e-6):
-    got = parse_first_number(text)
-    if got is None:
-        raise RuntimeError("%s readback unparseable: %r" % (label, text))
-    if abs(got - expected) > rel_tol * max(1.0, abs(expected)):
-        raise RuntimeError("%s readback mismatch: got %r expected %r (text=%r)" % (label, got, expected, text))
-
+@SNIPPET_CHECK_NUMBER@
 
 def heat_generation_unit_scale(unit_text):
     unit = clean_text(unit_text)
@@ -328,36 +302,9 @@ def select_analysis(model):
 _LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
 
 
-def parse_length_mm(raw):
-    try:
-        text = unicode(raw)
-    except Exception:
-        text = str(raw)
-    match = _LENGTH_RE.match(text)
-    if not match:
-        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
-    value = float(match.group(1))
-    if value != value or value == float("inf") or value == float("-inf"):
-        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
-    unit = (match.group(2) or "mm").strip().lower()
-    factors = {
-        "m": 1000.0,
-        "mm": 1.0,
-        "cm": 10.0,
-        "um": 0.001,
-        "micron": 0.001,
-        "in": 25.4,
-        "ft": 304.8,
-    }
-    if unit not in factors:
-        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
-    return value * factors[unit]
+@SNIPPET_PARSE_LENGTH_MM@
 
-
-def apply_mesh(mesh):
-    # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
-    # ElementSize; disable adaptive sizing before assigning ElementSize last.
-@MESH_GENERATE_BLOCK@
+@SNIPPET_APPLY_MESH@@MESH_GENERATE_BLOCK@
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
         raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
@@ -606,12 +553,7 @@ OUT = {
 }
 
 
-def clean(text):
-    try:
-        return unicode(text).replace(u"\x00", u"").strip()
-    except Exception:
-        return str(text)
-
+@SNIPPET_CLEAN_TEXT@
 
 def result_record(kind, child):
     record = {
@@ -725,7 +667,7 @@ def render_mechanical_thermal_setup(
         "@RESULT_PREFIX@": json.dumps(config.result_prefix),
         "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
-    script = _SETUP_TEMPLATE
+    script = expand_snippets(_SETUP_TEMPLATE)
     for token, value in replacements.items():
         script = script.replace(token, value)
     # @ROUND_DIR@ is intentionally resolved later by workbench_batch at staging time.
@@ -738,6 +680,7 @@ def render_mechanical_thermal_setup(
 
 
 def render_mechanical_thermal_readback() -> str:
-    if not _READBACK_TEMPLATE.isascii():
+    script = expand_snippets(_READBACK_TEMPLATE)
+    if not script.isascii():
         raise RuntimeError("生成的 Mechanical 热分析回读脚本不是 ASCII")
-    return _READBACK_TEMPLATE
+    return script

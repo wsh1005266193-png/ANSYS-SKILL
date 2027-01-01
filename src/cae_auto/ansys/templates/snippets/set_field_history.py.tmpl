@@ -1,0 +1,14 @@
+def set_field_history(field, times, values):
+    if field is None:
+        raise RuntimeError("load field is None")
+    inputs = list(field.Inputs)
+    if len(inputs) != 1:
+        raise RuntimeError("expected 1 field input (Time), got %d" % len(inputs))
+    inp = inputs[0]
+    inp.DefinitionType = VariableDefinitionType.Discrete
+    inp.DiscreteValues = times
+    out = field.Output
+    if out is None:
+        raise RuntimeError("load field has no Output variable")
+    out.DefinitionType = VariableDefinitionType.Discrete
+    out.DiscreteValues = values

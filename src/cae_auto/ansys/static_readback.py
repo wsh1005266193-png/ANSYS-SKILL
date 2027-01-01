@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .templates.template_engine import expand_snippets
+
 _SCRIPT = r'''"""Read back a saved static Mechanical model (IronPython 2.7)."""
 import json
 import os
@@ -18,12 +20,7 @@ def clean(value):
         return str(value)
 
 
-def kind_of(obj):
-    try:
-        return obj.GetType().Name
-    except Exception:
-        return "Object"
-
+@SNIPPET_KIND_OF_RAW@
 
 def read_json_file(path):
     fh = open(path, "rb")
@@ -287,4 +284,4 @@ finally:
 
 
 def render_mechanical_static_readback() -> str:
-    return _SCRIPT
+    return expand_snippets(_SCRIPT)

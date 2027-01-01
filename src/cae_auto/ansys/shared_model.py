@@ -50,11 +50,11 @@ from ._iron_helpers import (
     iron_number as _iron_number,
     is_finite_number as _is_finite_number,
     python_literal,
-    render_template,
 )
 from .mechanical_static_loads import MechanicalStaticLoadsSetup
 from .mechanical_thermal import MechanicalThermalSetup
 from .mesh_script import MeshOptions, render_mesh_block
+from .templates.template_engine import render_with_snippets
 from .transient_thermal import TransientThermalSetup
 
 SHARED_MODEL_ALLOWED_KINDS: tuple[str, ...] = (
@@ -465,50 +465,17 @@ DATA = {}
 ANALYSES = {}
 
 
-def clean(value):
-    try:
-        text = unicode(value)
-    except Exception:
-        try:
-            text = str(value)
-        except Exception:
-            text = repr(value)
-    return text.replace(u"\x00", u"").strip()
+@SNIPPET_CLEAN_NESTED@
 
+@SNIPPET_KIND_OF@
 
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
+@SNIPPET_STATE_OF_ATTR@
 
+@SNIPPET_WRITE_TEXT@
 
-def state_of(obj, attr="ObjectState"):
-    try:
-        return clean(getattr(obj, attr))
-    except Exception:
-        return "?"
+@SNIPPET_WRITE_JSON_COMPACT@
 
-
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
-
-
-def write_json(name, data):
-    write_text(os.path.join(RD, name), json.dumps(data, ensure_ascii=True, sort_keys=True))
-
-
-def mlog(text):
-    fh = open(MLOG_PATH, "a")
-    try:
-        fh.write((clean(text) + u"\n").encode("utf-8"))
-    finally:
-        fh.close()
-
+@SNIPPET_MLOG@
 
 def require_solved(obj, label):
     state = state_of(obj)
@@ -556,15 +523,7 @@ def parse_quantity(text):
     return value, unit
 
 
-def parse_first_number(text):
-    cleaned = clean(text).replace("[", " ").replace("]", " ").replace(",", " ")
-    for token in cleaned.split():
-        try:
-            return float(token)
-        except Exception:
-            pass
-    return None
-
+@SNIPPET_PARSE_FIRST_NUMBER@
 
 def check_number(text, expected, label, rel_tol=1e-6):
     got = parse_first_number(text)
@@ -605,95 +564,21 @@ def verify_temperature_value(raw, expected_c, label):
     return clean(raw)
 
 
-def heat_generation_unit_scale(unit_text):
-    unit = clean(unit_text)
-    if "W mm^-1 mm^-1 mm^-1" in unit or "W/mm^3" in unit:
-        return 1e-9
-    if "W m^-1 m^-1 m^-1" in unit or "W/m^3" in unit:
-        return 1.0
-    raise RuntimeError("unexpected heat generation unit: %r" % unit)
+@SNIPPET_HEAT_GENERATION_UNIT_SCALE@
 
+@SNIPPET_FILM_UNIT_SCALE@
 
-def film_unit_scale(unit_text):
-    unit = clean(unit_text)
-    if not ("C^-1" in unit or "K^-1" in unit):
-        raise RuntimeError("unexpected film coefficient unit: %r" % unit)
-    if "W mm^-1 mm^-1" in unit or "W mm^-2" in unit:
-        return 1e-6
-    if "W m^-1 m^-1" in unit or "W m^-2" in unit:
-        return 1.0
-    raise RuntimeError("unexpected film coefficient unit: %r" % unit)
+@SNIPPET_PARSE_LENGTH_MM@
 
+@SNIPPET_MAKE_SELECTION_ENUM@
 
-def parse_length_mm(raw):
-    try:
-        text = unicode(raw)
-    except Exception:
-        text = str(raw)
-    match = _LENGTH_RE.match(text)
-    if not match:
-        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
-    value = float(match.group(1))
-    if value != value or value == float("inf") or value == float("-inf"):
-        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
-    unit = (match.group(2) or "mm").strip().lower()
-    factors = {
-        "m": 1000.0,
-        "mm": 1.0,
-        "cm": 10.0,
-        "um": 0.001,
-        "micron": 0.001,
-        "in": 25.4,
-        "ft": 304.8,
-    }
-    if unit not in factors:
-        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
-    return value * factors[unit]
+@SNIPPET_SELECTION_IDS@
 
+@SNIPPET_SET_FIELD_OUTPUT@
 
-def make_selection(ids, selection_enum):
-    selection = ExtAPI.SelectionManager.CreateSelectionInfo(selection_enum)
-    selection.Ids = [int(item) for item in ids]
-    return selection
+@SNIPPET_FIELD_READBACK@
 
-
-def selection_ids(selection):
-    try:
-        return [int(item) for item in selection.Ids]
-    except Exception as exc:
-        return "ERR " + repr(exc)
-
-
-def set_field_output(field, quantity):
-    if field is None:
-        raise RuntimeError("load field is None")
-    if field.Output is None:
-        raise RuntimeError("load field has no Output variable")
-    field.Output.DiscreteValues = [quantity]
-
-
-def field_readback(field):
-    try:
-        return clean(field.Output.ToString())
-    except Exception as exc:
-        return "ERR " + repr(exc)
-
-
-def set_field_history(field, times, values):
-    if field is None:
-        raise RuntimeError("load field is None")
-    inputs = list(field.Inputs)
-    if len(inputs) != 1:
-        raise RuntimeError("expected 1 field input (Time), got %d" % len(inputs))
-    inp = inputs[0]
-    inp.DefinitionType = VariableDefinitionType.Discrete
-    inp.DiscreteValues = times
-    out = field.Output
-    if out is None:
-        raise RuntimeError("load field has no Output variable")
-    out.DefinitionType = VariableDefinitionType.Discrete
-    out.DiscreteValues = values
-
+@SNIPPET_SET_FIELD_HISTORY@
 
 def verify_field_history(label, field, expected_times, expected_values):
     inputs = list(field.Inputs)
@@ -1399,16 +1284,7 @@ def set_force_components(obj, vector):
         variable.DiscreteValues = [Quantity(float(vector[index]), "N")]
 
 
-def read_load_components(obj, names):
-    out = {}
-    for name in names:
-        try:
-            variable = getattr(obj, name).Output
-            out[name] = [clean(v) for v in list(variable.DiscreteValues)]
-        except Exception as exc:
-            out[name] = "ERR " + repr(exc)
-    return out
-
+@SNIPPET_READ_LOAD_COMPONENTS_CLEAN@
 
 def apply_gravity_load(analysis):
     gravity = analysis.AddEarthGravity()
@@ -2535,30 +2411,11 @@ _LENGTH_RE = re.compile(
 )
 
 
-def clean(value):
-    try:
-        text = unicode(value)
-    except Exception:
-        try:
-            text = str(value)
-        except Exception:
-            text = repr(value)
-    return text.replace(u"\x00", u"").strip()
+@SNIPPET_CLEAN_NESTED@
 
+@SNIPPET_KIND_OF@
 
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
-
-
-def state_of(obj):
-    try:
-        return clean(obj.ObjectState)
-    except Exception:
-        return "?"
-
+@SNIPPET_STATE_OF@
 
 def write_json(name, data):
     path = os.path.join(RD, name)
@@ -2610,12 +2467,7 @@ def parse_length_mm(raw):
     return value * factors[unit]
 
 
-def field_readback(field):
-    try:
-        return clean(field.Output.ToString())
-    except Exception as exc:
-        return "ERR " + repr(exc)
-
+@SNIPPET_FIELD_READBACK@
 
 def classify_analysis(analysis):
     physics = clean(getattr(analysis, "PhysicsType", "")).lower()
@@ -3757,7 +3609,7 @@ def _render_template(
     replacements: dict[str, str],
     allowed_leftover: tuple[str, ...] = ("@ROUND_DIR@",),
 ) -> str:
-    return render_template(
+    return render_with_snippets(
         template,
         replacements,
         allowed_leftover,

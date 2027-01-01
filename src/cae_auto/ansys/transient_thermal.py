@@ -34,6 +34,7 @@ from ._iron_helpers import (
     is_finite_number as _is_finite_number,
 )
 from .mesh_script import MeshOptions, render_mesh_block
+from .templates.template_engine import expand_snippets
 
 
 @dataclass(frozen=True)
@@ -392,17 +393,9 @@ ERROR_PATH = os.path.join(RD, "mechanical_error.txt")
 RES = {}
 
 
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
+@SNIPPET_WRITE_TEXT@
 
-
-def write_json(name, data):
-    write_text(os.path.join(RD, name), json.dumps(data, ensure_ascii=True, sort_keys=True))
-
+@SNIPPET_WRITE_JSON_COMPACT@
 
 def clean_text(value):
     try:
@@ -530,52 +523,13 @@ _QUANTITY_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^
 _LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
 
 
-def parse_length_mm(raw):
-    try:
-        text = unicode(raw)
-    except Exception:
-        text = str(raw)
-    match = _LENGTH_RE.match(text)
-    if not match:
-        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
-    value = float(match.group(1))
-    if value != value or value == float("inf") or value == float("-inf"):
-        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
-    unit = (match.group(2) or "mm").strip().lower()
-    factors = {
-        "m": 1000.0,
-        "mm": 1.0,
-        "cm": 10.0,
-        "um": 0.001,
-        "micron": 0.001,
-        "in": 25.4,
-        "ft": 304.8,
-    }
-    if unit not in factors:
-        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
-    return value * factors[unit]
+@SNIPPET_PARSE_LENGTH_MM@
 
+@SNIPPET_MAKE_SELECTION_ENUM@
 
-def make_selection(ids, selection_enum):
-    selection = ExtAPI.SelectionManager.CreateSelectionInfo(selection_enum)
-    selection.Ids = [int(item) for item in ids]
-    return selection
+@SNIPPET_SELECTION_IDS@
 
-
-def selection_ids(selection):
-    try:
-        return [int(item) for item in selection.Ids]
-    except Exception as exc:
-        return "ERR " + repr(exc)
-
-
-def set_field_output(field, quantity):
-    if field is None:
-        raise RuntimeError("load field is None")
-    if field.Output is None:
-        raise RuntimeError("load field has no Output variable")
-    field.Output.DiscreteValues = [quantity]
-
+@SNIPPET_SET_FIELD_OUTPUT@
 
 def field_readback(field):
     try:
@@ -584,21 +538,7 @@ def field_readback(field):
         return "ERR " + repr(exc)
 
 
-def set_field_history(field, times, values):
-    if field is None:
-        raise RuntimeError("load field is None")
-    inputs = list(field.Inputs)
-    if len(inputs) != 1:
-        raise RuntimeError("expected 1 field input (Time), got %d" % len(inputs))
-    inp = inputs[0]
-    inp.DefinitionType = VariableDefinitionType.Discrete
-    inp.DiscreteValues = times
-    out = field.Output
-    if out is None:
-        raise RuntimeError("load field has no Output variable")
-    out.DefinitionType = VariableDefinitionType.Discrete
-    out.DiscreteValues = values
-
+@SNIPPET_SET_FIELD_HISTORY@
 
 def verify_field_history(label, field, expected_times, expected_values):
     inputs = list(field.Inputs)
@@ -1283,10 +1223,7 @@ def configure_thermal(analysis, bodies, selection_enum):
     return record
 
 
-def apply_mesh(mesh):
-    # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
-    # ElementSize; disable adaptive sizing before assigning ElementSize last.
-@MESH_GENERATE_BLOCK@
+@SNIPPET_APPLY_MESH@@MESH_GENERATE_BLOCK@
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
         raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
@@ -1535,26 +1472,11 @@ def history_record_matches(expected, actual):
 
 
 
-def clean(text):
-    try:
-        return unicode(text).replace(u"\x00", u"").strip()
-    except Exception:
-        return str(text)
+@SNIPPET_CLEAN_TEXT@
 
+@SNIPPET_KIND_OF@
 
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
-
-
-def state_of(obj):
-    try:
-        return clean(obj.ObjectState)
-    except Exception:
-        return "?"
-
+@SNIPPET_STATE_OF@
 
 def classify_thermal_analysis(analysis):
     physics = clean(getattr(analysis, "PhysicsType", "")).lower()
@@ -2062,7 +1984,7 @@ def render_transient_thermal_setup(
         "@MATERIAL_CP@": repr(float(material.specific_heat_J_kgK)) if material is not None else "0.0",
         "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
-    script = _SETUP_TEMPLATE
+    script = expand_snippets(_SETUP_TEMPLATE)
     for token, value in replacements.items():
         script = script.replace(token, value)
     left = [token for token in _TOKEN_PATTERN.findall(script) if token != "@ROUND_DIR@"]
@@ -2114,7 +2036,7 @@ def render_transient_thermal_readback(
         "@TIME_STEP_S@": expected_time_step,
         "@INITIAL_TEMPERATURE_C@": expected_initial_temperature,
     }
-    script = _READBACK_TEMPLATE
+    script = expand_snippets(_READBACK_TEMPLATE)
     for token, value in replacements.items():
         script = script.replace(token, value)
     left = [token for token in _TOKEN_PATTERN.findall(script) if token != "@ROUND_DIR@"]

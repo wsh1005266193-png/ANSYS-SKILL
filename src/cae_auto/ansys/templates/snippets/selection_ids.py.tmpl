@@ -1,0 +1,5 @@
+def selection_ids(selection):
+    try:
+        return [int(item) for item in selection.Ids]
+    except Exception as exc:
+        return "ERR " + repr(exc)

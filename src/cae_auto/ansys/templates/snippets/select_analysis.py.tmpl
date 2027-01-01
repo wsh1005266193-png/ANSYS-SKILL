@@ -1,0 +1,7 @@
+def select_analysis(model):
+    analyses = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
+    if not analyses:
+        analyses = [model.AddStaticStructuralAnalysis()]
+    if len(analyses) != 1:
+        raise RuntimeError("expected exactly one analysis, got %d" % len(analyses))
+    return analyses[0]

@@ -1,0 +1,6 @@
+def mlog(text):
+    fh = open(MLOG_PATH, "a")
+    try:
+        fh.write((clean(text) + u"\n").encode("utf-8"))
+    finally:
+        fh.close()

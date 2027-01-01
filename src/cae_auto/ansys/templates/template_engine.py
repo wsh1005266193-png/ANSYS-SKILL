@@ -22,6 +22,31 @@ def load_snippet(name: str) -> str:
     return path.read_bytes().decode("utf-8")
 
 
+def expand_snippets(template: str) -> str:
+    """把模板中的 ``@SNIPPET_<NAME>@`` 占位符展开为对应片段内容。
+
+    未知片段名（缺少 ``snippets/<name>.py.tmpl``）直接抛 ``ValueError``，
+    并列出当前可用片段，便于定位拼写错误。
+    """
+
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        name = match.group(1).lower()
+        path = SNIPPET_DIR / f"{name}.py.tmpl"
+        if not path.is_file():
+            available = sorted(
+                item.name[: -len(".py.tmpl")]
+                for item in SNIPPET_DIR.glob("*.py.tmpl")
+            )
+            raise ValueError(
+                f"未知的 IronPython 模板片段占位符 {token}：缺少 snippets/{name}.py.tmpl"
+                f"（可用片段: {available!r}）"
+            )
+        return load_snippet(name)
+
+    return _SNIPPET_TOKEN_RE.sub(_replace, template)
+
+
 def snippet_replacements(template: str) -> dict[str, str]:
     """按模板中出现的 ``@SNIPPET_XXX@`` 占位符加载对应片段（小写文件名）。"""
     names = sorted(set(_SNIPPET_TOKEN_RE.findall(template)))
@@ -37,10 +62,9 @@ def render_with_snippets(
     ascii_message: str = "生成的 Mechanical 脚本不是 ASCII",
 ) -> str:
     """展开模板片段后执行与 ``_iron_helpers.render_template`` 相同的 fail-closed 渲染。"""
-    combined = {**snippet_replacements(template), **dict(replacements)}
     return render_template(
-        template,
-        combined,
+        expand_snippets(template),
+        dict(replacements),
         allowed_leftover,
         missing_message=missing_message,
         ascii_message=ascii_message,

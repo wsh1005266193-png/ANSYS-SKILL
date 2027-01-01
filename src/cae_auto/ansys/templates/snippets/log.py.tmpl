@@ -1,0 +1,7 @@
+def log(text):
+    try:
+        fh = open(LOG, "a")
+        fh.write((unicode(text) + u"\n").encode("utf-8"))
+        fh.close()
+    except Exception:
+        pass

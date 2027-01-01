@@ -1,0 +1,9 @@
+def read_load_components(obj, names):
+    out = {}
+    for name in names:
+        try:
+            variable = getattr(obj, name).Output
+            out[name] = [to_text(v) for v in list(variable.DiscreteValues)]
+        except Exception as exc:
+            out[name] = "ERR " + repr(exc)
+    return out

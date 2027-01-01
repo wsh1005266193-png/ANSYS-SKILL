@@ -43,6 +43,7 @@ from ..paths import get_run_root
 from ..study import sha256_file, utc_now, validate_study_id, write_json_atomic
 from .runtime import SolverLease, launch_workbench_interactive, workbench_batch_launch, workbench_executable
 from .selection_preview import _resolve_rule_face_ids
+from .templates.template_engine import expand_snippets
 from .workbench_batch import _terminate_process_tree, run_workbench_mechanical_batch
 
 SCHEMA_VERSION = "1.0"
@@ -487,31 +488,11 @@ LOG = os.path.join(RD, "journal_log.txt")
 SETUP_TIMEOUT_S = __SETUP_TIMEOUT_S__
 
 
-def log(text):
-    try:
-        fh = open(LOG, "a")
-        fh.write((unicode(text) + u"\n").encode("utf-8"))
-        fh.close()
-    except Exception:
-        pass
+@SNIPPET_LOG@
 
+@SNIPPET_READ_TEXT@
 
-def read_text(path):
-    fh = open(path, "r")
-    try:
-        return fh.read()
-    finally:
-        fh.close()
-
-
-def wait_for(path, timeout_s):
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        if os.path.isfile(path):
-            return True
-        time.sleep(0.5)
-    return os.path.isfile(path)
-
+@SNIPPET_WAIT_FOR@
 
 def main():
     t0 = time.time()
@@ -617,7 +598,7 @@ def render_reopen_journal(
     if not proj_text.isascii() or not sync_text.isascii():
         raise ValueError("复核工程与日志目录必须为 ASCII 路径")
     journal = (
-        _REOPEN_JOURNAL_TEMPLATE.replace("__PROJ__", json.dumps(proj_text))
+        expand_snippets(_REOPEN_JOURNAL_TEMPLATE).replace("__PROJ__", json.dumps(proj_text))
         .replace("__RD__", json.dumps(sync_text))
         .replace("__SETUP_TIMEOUT_S__", str(int(setup_timeout_s)))
     )

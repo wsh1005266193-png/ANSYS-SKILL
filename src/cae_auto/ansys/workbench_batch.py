@@ -25,6 +25,7 @@ from .run_staging import (
     render_unit_sync_script as _render_unit_sync_script,
     write_runner_scripts,
 )
+from .templates.template_engine import expand_snippets
 
 
 @dataclass(frozen=True)
@@ -112,7 +113,7 @@ def render_workbench_journal(
     setup_name = _iron_string(setup_script_name)
     readback_name = _iron_string(readback_script_name) if readback_script_name else "None"
     finalize_literal = "True" if finalize_update else "False"
-    return f'''# CAE-AUTO generated Workbench journal. ASCII only for IronPython 2.7.
+    journal = f'''# CAE-AUTO generated Workbench journal. ASCII only for IronPython 2.7.
 import json
 import os
 import time
@@ -129,39 +130,13 @@ READBACK_NAME = {readback_name}
 SETUP_TIMEOUT_S = {int(setup_timeout_s)}
 
 
-def log(text):
-    try:
-        fh = open(LOG, "a")
-        fh.write((unicode(text) + u"\\n").encode("utf-8"))
-        fh.close()
-    except Exception:
-        pass
+@SNIPPET_LOG@
 
+@SNIPPET_READ_TEXT@
 
-def read_text(path):
-    fh = open(path, "r")
-    try:
-        return fh.read()
-    finally:
-        fh.close()
+@SNIPPET_WRITE_TEXT@
 
-
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
-
-
-def wait_for(path, timeout_s):
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        if os.path.isfile(path):
-            return True
-        time.sleep(0.5)
-    return os.path.isfile(path)
-
+@SNIPPET_WAIT_FOR@
 
 def main():
     t0 = time.time()
@@ -276,6 +251,7 @@ except Exception as exc:
         pass
     write_text(os.path.join(ROUND_DIR, "FAILED"), repr(exc))
 '''
+    return expand_snippets(journal)
 
 
 def run_workbench_mechanical_batch(

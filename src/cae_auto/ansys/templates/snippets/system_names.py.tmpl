@@ -1,0 +1,5 @@
+def system_names():
+    names = []
+    for item in GetAllSystems():
+        names.append(unicode(getattr(item, "Name", item)))
+    return names

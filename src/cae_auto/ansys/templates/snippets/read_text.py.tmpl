@@ -1,0 +1,6 @@
+def read_text(path):
+    fh = open(path, "r")
+    try:
+        return fh.read()
+    finally:
+        fh.close()

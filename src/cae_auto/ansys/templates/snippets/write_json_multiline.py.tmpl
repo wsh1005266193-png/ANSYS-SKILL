@@ -1,0 +1,5 @@
+def write_json(name, data):
+    write_text(
+        os.path.join(RD, name),
+        json.dumps(data, ensure_ascii=True, sort_keys=True),
+    )

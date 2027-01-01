@@ -1,0 +1,5 @@
+def find_ic(analysis):
+    for child in analysis.Children:
+        if kind_of(child) == "InitialCondition":
+            return child
+    return None

@@ -53,6 +53,7 @@ from ._iron_helpers import is_finite_number as _finite_number
 from .mechanical_static import SingleMaterialOverride
 from .mechanical_static_loads import MechanicalStaticLoadsSetup
 from .mesh_script import MeshOptions, render_mesh_block
+from .templates.template_engine import expand_snippets
 
 STRESS_UNIT_TO_PA: dict[str, float] = {
     "pa": 1.0,
@@ -237,15 +238,7 @@ FREQUENCY_SELECTION_ENUMS = @FREQUENCY_SELECTION_ENUMS@
 SPECTRAL_METHOD_ENUMS = @SPECTRAL_METHOD_ENUMS@
 
 
-def to_text(value):
-    try:
-        return unicode(value)
-    except Exception:
-        try:
-            return str(value)
-        except Exception:
-            return "<unprintable>"
-
+@SNIPPET_TO_TEXT@
 
 def safe_text(obj, name):
     try:
@@ -482,7 +475,7 @@ def _render_template_payload(config: StaticFatigueSetup) -> dict[str, str]:
             {k: list(v) for k, v in FATIGUE_SPECTRAL_METHOD_ENUMS.items()}, sort_keys=True
         ),
     }
-    helpers = IRONPYTHON_FATIGUE_HELPERS
+    helpers = expand_snippets(IRONPYTHON_FATIGUE_HELPERS)
     for token, value in enums.items():
         helpers = helpers.replace(token, value)
     return {"helpers": helpers}
@@ -530,47 +523,7 @@ MATERIAL_DENSITY = @MATERIAL_DENSITY@
 MATERIAL_XML = @MATERIAL_XML@
 
 
-def _prefer_engineering_data_material(model):
-    if not MATERIAL_ENABLED:
-        return
-    name = MATERIAL_LABEL
-    if not name:
-        return
-    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-    matches = [m for m in materials if unicode(m.Name) == name]
-    if len(matches) == 0:
-        xml_path = os.path.join(RD, "engineering_data_material.xml")
-        fh = open(xml_path, "wb")
-        try:
-            fh.write(unicode(MATERIAL_XML).encode("utf-8"))
-        finally:
-            fh.close()
-        model.Materials.Import(xml_path)
-        try:
-            model.Materials.RefreshMaterials()
-        except Exception:
-            pass
-        materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-        matches = [m for m in materials if unicode(m.Name) == name]
-    if len(matches) != 1:
-        raise Exception(
-            "cannot resolve Engineering Data named material %r (matches=%d)"
-            % (name, len(matches))
-        )
-    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
-    for body in bodies:
-        body.Material = name
-    try:
-        model.Materials.RefreshMaterials()
-    except Exception:
-        pass
-    assigned = sorted(set([unicode(b.Material) for b in bodies]))
-    if assigned != [name]:
-        raise Exception(
-            "Engineering Data named material assignment mismatch: %r (expected %r)"
-            % (assigned, [name])
-        )
-GRAVITY_ENABLED = @GRAVITY_ENABLED@
+@SNIPPET_PREFER_ENGINEERING_DATA_MATERIAL@GRAVITY_ENABLED = @GRAVITY_ENABLED@
 GRAVITY_ACCEL_VECTOR_M_S2 = @GRAVITY_ACCEL_VECTOR_M_S2@
 FORCE_LOADS = @FORCE_LOADS@
 PRESSURE_LOADS = @PRESSURE_LOADS@
@@ -580,13 +533,7 @@ RESULT_PATH = os.path.join(RD, "results.json")
 ERROR_PATH = os.path.join(RD, "mechanical_error.txt")
 
 
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
-
+@SNIPPET_WRITE_TEXT@
 
 def set_field_components(obj, vector):
     try:
@@ -606,31 +553,11 @@ def set_field_components(obj, vector):
         variable.DiscreteValues = [Quantity(float(vector[index]), "N")]
 
 
-def read_load_components(obj, names):
-    out = {}
-    for name in names:
-        try:
-            variable = getattr(obj, name).Output
-            out[name] = [to_text(v) for v in list(variable.DiscreteValues)]
-        except Exception as exc:
-            out[name] = "ERR " + repr(exc)
-    return out
+@SNIPPET_READ_LOAD_COMPONENTS_TEXT@
 
+@SNIPPET_MAKE_SELECTION_ENUM@
 
-def make_selection(ids, selection_enum):
-    selection = ExtAPI.SelectionManager.CreateSelectionInfo(selection_enum)
-    selection.Ids = [int(item) for item in ids]
-    return selection
-
-
-def select_analysis(model):
-    analyses = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
-    if not analyses:
-        analyses = [model.AddStaticStructuralAnalysis()]
-    if len(analyses) != 1:
-        raise RuntimeError("expected exactly one analysis, got %d" % len(analyses))
-    return analyses[0]
-
+@SNIPPET_SELECT_ANALYSIS@
 
 _LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
 
@@ -658,10 +585,7 @@ def parse_length_mm(raw):
     return value * factors[unit]
 
 
-def apply_mesh(mesh):
-    # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
-    # ElementSize; disable adaptive sizing before assigning ElementSize last.
-@MESH_GENERATE_BLOCK@
+@SNIPPET_APPLY_MESH@@MESH_GENERATE_BLOCK@
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
         raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
@@ -1055,15 +979,7 @@ OUT = {
 }
 
 
-def to_text(value):
-    try:
-        return unicode(value)
-    except Exception:
-        try:
-            return str(value)
-        except Exception:
-            return "<unprintable>"
-
+@SNIPPET_TO_TEXT@
 
 def safe_text(obj, name):
     try:
@@ -1072,12 +988,7 @@ def safe_text(obj, name):
         return "ERR " + repr(exc)
 
 
-def kind_of(obj):
-    try:
-        return obj.GetType().Name
-    except Exception:
-        return "Object"
-
+@SNIPPET_KIND_OF_RAW@
 
 def is_finite_number(value):
     return value == value and value != float("inf") and value != float("-inf")
@@ -1397,7 +1308,7 @@ def render_mechanical_static_fatigue_setup(
         ),
         "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
-    main_script = _SETUP_MAIN_TEMPLATE
+    main_script = expand_snippets(_SETUP_MAIN_TEMPLATE)
     for token, value in replacements.items():
         main_script = main_script.replace(token, value)
     script = (
@@ -1441,7 +1352,7 @@ def render_mechanical_static_fatigue_readback(config: StaticFatigueSetup) -> str
         "@EXPECTED_SN_ROW_COUNT@": str(len(sn_pairs)),
         "@STRESS_UNIT_TO_PA@": json.dumps(STRESS_UNIT_TO_PA, sort_keys=True),
     }
-    script = _READBACK_TEMPLATE
+    script = expand_snippets(_READBACK_TEMPLATE)
     for token, value in replacements.items():
         script = script.replace(token, value)
     remaining = _remaining_tokens(script)

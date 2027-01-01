@@ -1,0 +1,6 @@
+def set_field_output(field, quantity):
+    if field is None:
+        raise RuntimeError("load field is None")
+    if field.Output is None:
+        raise RuntimeError("load field has no Output variable")
+    field.Output.DiscreteValues = [quantity]

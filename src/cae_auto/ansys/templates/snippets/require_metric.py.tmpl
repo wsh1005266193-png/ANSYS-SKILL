@@ -1,0 +1,8 @@
+def require_metric(obj, attr, label):
+    try:
+        text = unicode(getattr(obj, attr)).replace(u"\x00", u"").strip()
+    except Exception as exc:
+        raise RuntimeError("%s.%s readback failed: %r" % (label, attr, exc))
+    if not text:
+        raise RuntimeError("%s.%s readback is empty" % (label, attr))
+    return text

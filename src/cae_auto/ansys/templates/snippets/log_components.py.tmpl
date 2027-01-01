@@ -1,0 +1,12 @@
+def log_components(sys_obj, label):
+    for nm in ("Engineering Data", "Geometry", "Model", "Setup", "Solution", "Results", "Parameters"):
+        try:
+            comp = sys_obj.GetComponent(Name=nm)
+            shared = "?"
+            try:
+                shared = unicode(IsComponentShared(Component=comp))
+            except Exception as exc:
+                shared = "ERR " + repr(exc)[:120]
+            log("component %s / %s found shared=%s" % (label, nm, shared))
+        except Exception as exc:
+            log("component %s / %s absent: %s" % (label, nm, repr(exc)[:140]))

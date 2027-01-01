@@ -1,0 +1,4 @@
+def make_selection(ids):
+    selection = ExtAPI.SelectionManager.CreateSelectionInfo(SelectionTypeEnum.GeometryEntities)
+    selection.Ids = [int(item) for item in ids]
+    return selection

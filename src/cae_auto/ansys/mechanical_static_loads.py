@@ -40,6 +40,7 @@ from .materials_import import LinearElasticMaterial, build_matml_library
 from .mechanical_bolts import BeamBoltEquivalent
 from .mechanical_static import SingleMaterialOverride
 from .mesh_script import MeshOptions, render_mesh_block
+from .templates.template_engine import expand_snippets
 
 _STANDARD_GRAVITY_M_S2 = 9.80665
 
@@ -215,168 +216,34 @@ BOLT_MATERIALS_XML = @BOLT_MATERIALS_XML@
 MATERIAL_XML = @MATERIAL_XML@
 
 
-def _prefer_engineering_data_material(model):
-    if not MATERIAL_ENABLED:
-        return
-    name = MATERIAL_LABEL
-    if not name:
-        return
-    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-    matches = [m for m in materials if unicode(m.Name) == name]
-    if len(matches) == 0:
-        xml_path = os.path.join(RD, "engineering_data_material.xml")
-        fh = open(xml_path, "wb")
-        try:
-            fh.write(unicode(MATERIAL_XML).encode("utf-8"))
-        finally:
-            fh.close()
-        model.Materials.Import(xml_path)
-        try:
-            model.Materials.RefreshMaterials()
-        except Exception:
-            pass
-        materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-        matches = [m for m in materials if unicode(m.Name) == name]
-    if len(matches) != 1:
-        raise Exception(
-            "cannot resolve Engineering Data named material %r (matches=%d)"
-            % (name, len(matches))
-        )
-    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
-    for body in bodies:
-        body.Material = name
-    try:
-        model.Materials.RefreshMaterials()
-    except Exception:
-        pass
-    assigned = sorted(set([unicode(b.Material) for b in bodies]))
-    if assigned != [name]:
-        raise Exception(
-            "Engineering Data named material assignment mismatch: %r (expected %r)"
-            % (assigned, [name])
-        )
-
+@SNIPPET_PREFER_ENGINEERING_DATA_MATERIAL@
 STATUS_PATH = os.path.join(RD, "mech_status.txt")
 RESULT_PATH = os.path.join(RD, "results.json")
 ERROR_PATH = os.path.join(RD, "mechanical_error.txt")
 
 
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
+@SNIPPET_WRITE_TEXT@
 
+@SNIPPET_TO_TEXT@
 
-def to_text(value):
-    try:
-        return unicode(value)
-    except Exception:
-        try:
-            return str(value)
-        except Exception:
-            return "<unprintable>"
+@SNIPPET_REQUIRE_SOLVED_OBJECT_STATE@
 
+@SNIPPET_REQUIRE_METRIC@
 
-def require_solved(obj, label):
-    try:
-        state = unicode(obj.ObjectState).strip()
-    except Exception as exc:
-        raise RuntimeError("%s ObjectState unreadable: %r" % (label, exc))
-    if state != "Solved":
-        raise RuntimeError("%s ObjectState is %r, expected Solved" % (label, state))
+@SNIPPET_SET_FIELD_COMPONENTS_EVAL@
 
+@SNIPPET_READ_LOAD_COMPONENTS_TEXT@
 
-def require_metric(obj, attr, label):
-    try:
-        text = unicode(getattr(obj, attr)).replace(u"\x00", u"").strip()
-    except Exception as exc:
-        raise RuntimeError("%s.%s readback failed: %r" % (label, attr, exc))
-    if not text:
-        raise RuntimeError("%s.%s readback is empty" % (label, attr))
-    return text
+@SNIPPET_MAKE_SELECTION_ENUM@
 
-
-def set_field_components(obj, vector):
-    try:
-        obj.DefineBy = LoadDefineBy.Components
-    except Exception:
-        pass
-    names = ("XComponent", "YComponent", "ZComponent")
-    for index in range(3):
-        field = getattr(obj, names[index])
-        variable = field.Output
-        if variable is None:
-            raise RuntimeError("%s has no output variable" % names[index])
-        for expr in ("VariableDefinitionType.Discrete",):
-            try:
-                variable.DefinitionType = eval(expr)
-                break
-            except Exception:
-                pass
-        variable.DiscreteValues = [Quantity(float(vector[index]), "N")]
-
-
-def read_load_components(obj, names):
-    out = {}
-    for name in names:
-        try:
-            variable = getattr(obj, name).Output
-            out[name] = [to_text(v) for v in list(variable.DiscreteValues)]
-        except Exception as exc:
-            out[name] = "ERR " + repr(exc)
-    return out
-
-
-def make_selection(ids, selection_enum):
-    selection = ExtAPI.SelectionManager.CreateSelectionInfo(selection_enum)
-    selection.Ids = [int(item) for item in ids]
-    return selection
-
-
-def select_analysis(model):
-    analyses = list(model.GetChildren(DataModelObjectCategory.Analysis, True))
-    if not analyses:
-        analyses = [model.AddStaticStructuralAnalysis()]
-    if len(analyses) != 1:
-        raise RuntimeError("expected exactly one analysis, got %d" % len(analyses))
-    return analyses[0]
-
+@SNIPPET_SELECT_ANALYSIS@
 
 _LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
 
 
-def parse_length_mm(raw):
-    try:
-        text = unicode(raw)
-    except Exception:
-        text = str(raw)
-    match = _LENGTH_RE.match(text)
-    if not match:
-        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
-    value = float(match.group(1))
-    if value != value or value == float("inf") or value == float("-inf"):
-        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
-    unit = (match.group(2) or "mm").strip().lower()
-    factors = {
-        "m": 1000.0,
-        "mm": 1.0,
-        "cm": 10.0,
-        "um": 0.001,
-        "micron": 0.001,
-        "in": 25.4,
-        "ft": 304.8,
-    }
-    if unit not in factors:
-        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
-    return value * factors[unit]
+@SNIPPET_PARSE_LENGTH_MM@
 
-
-def apply_mesh(mesh):
-    # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
-    # ElementSize; disable adaptive sizing before assigning ElementSize last.
-@MESH_GENERATE_BLOCK@
+@SNIPPET_APPLY_MESH@@MESH_GENERATE_BLOCK@
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
         raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
@@ -394,52 +261,7 @@ def apply_mesh(mesh):
     }
 
 
-def apply_material_override(model, bodies):
-    material_names = sorted(set([unicode(b.Material) for b in bodies]))
-    if len(material_names) != 1:
-        raise RuntimeError("single-material override requires one pre-existing material, got %r" % material_names)
-    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-    matches = [m for m in materials if unicode(m.Name) == material_names[0]]
-    if len(matches) != 1:
-        raise RuntimeError("cannot uniquely resolve material %r (matches=%d)" % (material_names[0], len(matches)))
-    material = matches[0]
-    eda = material.GetEngineeringDataMaterial()
-    mp = eda.MaterialProperties
-    hit_density = False
-    hit_elasticity = False
-    for index in range(int(mp.Count)):
-        prop = mp.Item[index]
-        pname = str(prop.Name)
-        if pname == "Density":
-            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_DENSITY))
-            hit_density = True
-        elif pname == "Elasticity":
-            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_E_PA))
-            prop.MaterialPropertyDatas.Item[0].Variables.Item[1].SetDoubleData(0, float(MATERIAL_NU))
-            hit_elasticity = True
-    if not hit_density or not hit_elasticity:
-        raise RuntimeError("material property objects missing: density=%s elasticity=%s" % (hit_density, hit_elasticity))
-    model.Materials.RefreshMaterials()
-    as_dict = material.GetAsDictionary()
-    rho = float(as_dict["Density"]["Density"][1][0])
-    ee = as_dict["Isotropic Elasticity"]
-    e_read = float(ee["Young's Modulus"][1][0])
-    nu_read = float(ee["Poisson's Ratio"][1][0])
-    if abs(rho - MATERIAL_DENSITY) > 1e-9 * max(1.0, abs(MATERIAL_DENSITY)):
-        raise RuntimeError("density verification failed: %r vs %r" % (rho, MATERIAL_DENSITY))
-    if abs(e_read - MATERIAL_E_PA) > 1e-9 * max(1.0, abs(MATERIAL_E_PA)):
-        raise RuntimeError("Young modulus verification failed: %r vs %r" % (e_read, MATERIAL_E_PA))
-    if abs(nu_read - MATERIAL_NU) > 1e-9:
-        raise RuntimeError("Poisson ratio verification failed: %r vs %r" % (nu_read, MATERIAL_NU))
-    return {
-        "mode": "modified_single_material_in_place",
-        "requested_label": MATERIAL_LABEL,
-        "workbench_material": unicode(material.Name),
-        "youngs_modulus_Pa": e_read,
-        "poisson_ratio": nu_read,
-        "density_kg_m3": rho,
-    }
-
+@SNIPPET_APPLY_MATERIAL_OVERRIDE@
 
 def apply_gravity_load(analysis):
     gravity = analysis.AddEarthGravity()
@@ -504,35 +326,7 @@ def apply_force_loads(analysis, selection_enum):
     return records
 
 
-def apply_pressure_loads(analysis, selection_enum):
-    records = []
-    for index in range(len(PRESSURE_LOADS)):
-        item = PRESSURE_LOADS[index]
-        face_ids = [int(x) for x in item["face_ids"]]
-        magnitude = float(item["magnitude_Pa"])
-        pressure = analysis.AddPressure()
-        pressure.Location = make_selection(face_ids, selection_enum)
-        pressure.Magnitude = Quantity(magnitude, "Pa")
-        record = {
-            "load_index": index,
-            "load_type": "pressure",
-            "act_constructor": "AddPressure",
-            "face_ids": face_ids,
-            "requested_magnitude_Pa": magnitude,
-            "field_output_readback": read_load_components(pressure, ("Magnitude",)),
-        }
-        for prop in ("DefineBy", "AppliedBy", "LoadedArea"):
-            try:
-                record[prop] = to_text(getattr(pressure, prop))
-            except Exception as exc:
-                record[prop] = "ERR " + repr(exc)
-        try:
-            record["visible_magnitude_readback"] = to_text(pressure.GetPropertyValue("Magnitude"))
-        except Exception as exc:
-            record["visible_magnitude_readback"] = "ERR " + repr(exc)
-        records.append(record)
-    return records
-
+@SNIPPET_APPLY_PRESSURE_LOADS@
 
 def object_type_name(obj):
     try:
@@ -541,12 +335,7 @@ def object_type_name(obj):
         return ""
 
 
-def selection_ids(sel):
-    try:
-        return [int(x) for x in list(sel.Ids)]
-    except Exception as exc:
-        return "ERR " + repr(exc)[:120]
-
+@SNIPPET_SELECTION_IDS_SAFE@
 
 def body_display_name(body):
     try:
@@ -932,7 +721,7 @@ def render_mechanical_static_loads_setup(
         "@BOLT_MATERIALS_XML@": json.dumps(bolt_materials_xml),
         "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
-    script = _TEMPLATE
+    script = expand_snippets(_TEMPLATE)
     for token, value in replacements.items():
         script = script.replace(token, value)
     if not script.isascii():

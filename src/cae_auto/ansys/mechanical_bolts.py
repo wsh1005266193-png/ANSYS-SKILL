@@ -47,6 +47,7 @@ from dataclasses import dataclass
 
 from ._iron_helpers import is_finite_number as _finite_number, validate_face_ids
 from .mesh_script import MeshOptions, render_mesh_block
+from .templates.template_engine import expand_snippets
 
 ALLOWED_SCOPING = ("direct", "remote_deformable", "remote_rigid")
 _IDENT_RE = re.compile(r"[A-Za-z0-9_]+")
@@ -212,13 +213,7 @@ def logline(text):
         fh.close()
 
 
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
-
+@SNIPPET_WRITE_TEXT@
 
 def to_text(value, limit=2000):
     try:
@@ -236,24 +231,9 @@ def to_text(value, limit=2000):
     return text
 
 
-def require_solved(obj, label):
-    try:
-        state = unicode(obj.ObjectState).strip()
-    except Exception as exc:
-        raise RuntimeError("%s ObjectState unreadable: %r" % (label, exc))
-    if state != "Solved":
-        raise RuntimeError("%s ObjectState is %r, expected Solved" % (label, state))
+@SNIPPET_REQUIRE_SOLVED_OBJECT_STATE@
 
-
-def require_metric(obj, attr, label):
-    try:
-        text = unicode(getattr(obj, attr)).replace(u"\x00", u"").strip()
-    except Exception as exc:
-        raise RuntimeError("%s.%s readback failed: %r" % (label, attr, exc))
-    if not text:
-        raise RuntimeError("%s.%s readback is empty" % (label, attr))
-    return text
-
+@SNIPPET_REQUIRE_METRIC@
 
 def obj_type(obj):
     try:
@@ -269,11 +249,7 @@ def try_attr(obj, name):
         return "ERR " + repr(exc)
 
 
-def make_selection(ids, selection_enum):
-    selection = ExtAPI.SelectionManager.CreateSelectionInfo(selection_enum)
-    selection.Ids = [int(item) for item in ids]
-    return selection
-
+@SNIPPET_MAKE_SELECTION_ENUM@
 
 def sel_ids(sel):
     try:
@@ -285,36 +261,9 @@ def sel_ids(sel):
 _LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
 
 
-def parse_length_mm(raw):
-    try:
-        text = unicode(raw)
-    except Exception:
-        text = str(raw)
-    match = _LENGTH_RE.match(text)
-    if not match:
-        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
-    value = float(match.group(1))
-    if value != value or value == float("inf") or value == float("-inf"):
-        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
-    unit = (match.group(2) or "mm").strip().lower()
-    factors = {
-        "m": 1000.0,
-        "mm": 1.0,
-        "cm": 10.0,
-        "um": 0.001,
-        "micron": 0.001,
-        "in": 25.4,
-        "ft": 304.8,
-    }
-    if unit not in factors:
-        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
-    return value * factors[unit]
+@SNIPPET_PARSE_LENGTH_MM@
 
-
-def apply_mesh(mesh):
-    # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
-    # ElementSize; disable adaptive sizing before assigning ElementSize last.
-@MESH_GENERATE_BLOCK@
+@SNIPPET_APPLY_MESH@@MESH_GENERATE_BLOCK@
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
         raise Exception("mesh.UseAdaptiveSizing readback after GenerateMesh is %r, expected False" % (adaptive,))
@@ -350,16 +299,7 @@ def set_field_components(obj, vector):
         variable.DiscreteValues = [Quantity(float(vector[index]), "N")]
 
 
-def read_load_components(obj, names):
-    out = {}
-    for name in names:
-        try:
-            variable = getattr(obj, name).Output
-            out[name] = [to_text(v) for v in list(variable.DiscreteValues)]
-        except Exception as exc:
-            out[name] = "ERR " + repr(exc)
-    return out
-
+@SNIPPET_READ_LOAD_COMPONENTS_TEXT@
 
 def beam_snapshot(beam, bolt_id, scoping, rp_ref, rp_mob):
     record = {
@@ -553,12 +493,7 @@ def clean(text):
             return "<unprintable>"
 
 
-def kind_of(obj):
-    try:
-        return obj.GetType().Name
-    except Exception:
-        return "Object"
-
+@SNIPPET_KIND_OF_RAW@
 
 def ids_of(sel):
     try:
@@ -687,7 +622,7 @@ def render_mechanical_bolts_static_setup(
         "@BOLTS_JSON@": json.dumps(json.dumps([bolt.to_payload() for bolt in config.bolts])),
         "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
-    script = _SETUP_TEMPLATE
+    script = expand_snippets(_SETUP_TEMPLATE)
     for token, value in replacements.items():
         script = script.replace(token, value)
     if not script.isascii():
@@ -697,6 +632,7 @@ def render_mechanical_bolts_static_setup(
 
 def render_mechanical_bolts_readback() -> str:
     """Return ASCII readback script; keeps ``@ROUND_DIR@`` for the batch runner."""
-    if not _READBACK_TEMPLATE.isascii():
+    script = expand_snippets(_READBACK_TEMPLATE)
+    if not script.isascii():
         raise RuntimeError("Mechanical bolt readback template is not ASCII")
-    return _READBACK_TEMPLATE
+    return script

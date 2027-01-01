@@ -1,0 +1,4 @@
+def make_selection(ids, selection_enum):
+    selection = ExtAPI.SelectionManager.CreateSelectionInfo(selection_enum)
+    selection.Ids = [int(item) for item in ids]
+    return selection

@@ -44,10 +44,10 @@ from pathlib import Path
 from ._iron_helpers import (
     check_int_ids as _check_int_ids,
     is_finite_number as _finite,
-    render_template,
 )
 from .mechanical_static_loads import ForceLoad, GravityLoad, PressureLoad
 from .mesh_script import MeshOptions, render_mesh_block
+from .templates.template_engine import render_with_snippets
 from .runtime import SolverLease, workbench_batch_launch, workbench_executable
 from .thermal_structural import render_thermal_structural_journal
 from .workbench_batch import WorkbenchBatchResult, render_unit_sync_script
@@ -302,76 +302,22 @@ RES = {}
 DIAG_ERRORS = []
 
 
-def clean(value):
-    try:
-        text = unicode(value)
-    except Exception:
-        text = repr(value)
-    return text.replace(u"\x00", u"").strip()
+@SNIPPET_CLEAN@
 
+@SNIPPET_KIND_OF@
 
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
+@SNIPPET_STATE_OF_ATTR@
 
+@SNIPPET_WRITE_TEXT@
 
-def state_of(obj, attr="ObjectState"):
-    try:
-        return clean(getattr(obj, attr))
-    except Exception:
-        return "?"
+@SNIPPET_WRITE_JSON_COMPACT@
 
-
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
-
-
-def write_json(name, data):
-    write_text(os.path.join(RD, name), json.dumps(data, ensure_ascii=True, sort_keys=True))
-
-
-def mlog(text):
-    fh = open(MLOG_PATH, "a")
-    try:
-        fh.write((clean(text) + u"\n").encode("utf-8"))
-    finally:
-        fh.close()
-
+@SNIPPET_MLOG@
 
 _LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
 
 
-def parse_length_mm(raw):
-    try:
-        text = unicode(raw)
-    except Exception:
-        text = str(raw)
-    match = _LENGTH_RE.match(text)
-    if not match:
-        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
-    value = float(match.group(1))
-    if value != value or value == float("inf") or value == float("-inf"):
-        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
-    unit = (match.group(2) or "mm").strip().lower()
-    factors = {
-        "m": 1000.0,
-        "mm": 1.0,
-        "cm": 10.0,
-        "um": 0.001,
-        "micron": 0.001,
-        "in": 25.4,
-        "ft": 304.8,
-    }
-    if unit not in factors:
-        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
-    return value * factors[unit]
-
+@SNIPPET_PARSE_LENGTH_MM@
 
 def diag_step(label, fn):
     try:
@@ -385,71 +331,21 @@ def diag_step(label, fn):
         return None
 
 
-def make_selection(ids, selection_enum):
-    selection = ExtAPI.SelectionManager.CreateSelectionInfo(selection_enum)
-    selection.Ids = [int(item) for item in ids]
-    return selection
+@SNIPPET_MAKE_SELECTION_ENUM@
 
+@SNIPPET_SELECTION_IDS@
 
-def selection_ids(selection):
-    try:
-        return [int(item) for item in selection.Ids]
-    except Exception as exc:
-        return "ERR " + repr(exc)
+@SNIPPET_SET_FIELD_OUTPUT@
 
+@SNIPPET_FIELD_READBACK@
 
-def set_field_output(field, quantity):
-    if field is None:
-        raise RuntimeError("load field is None")
-    if field.Output is None:
-        raise RuntimeError("load field has no Output variable")
-    field.Output.DiscreteValues = [quantity]
+@SNIPPET_PARSE_FIRST_NUMBER@
 
+@SNIPPET_CHECK_NUMBER@
 
-def field_readback(field):
-    try:
-        return clean(field.Output.ToString())
-    except Exception as exc:
-        return "ERR " + repr(exc)
+@SNIPPET_HEAT_GENERATION_UNIT_SCALE@
 
-
-def parse_first_number(text):
-    cleaned = clean(text).replace("[", " ").replace("]", " ").replace(",", " ")
-    for token in cleaned.split():
-        try:
-            return float(token)
-        except Exception:
-            pass
-    return None
-
-
-def check_number(text, expected, label, rel_tol=1e-6):
-    got = parse_first_number(text)
-    if got is None:
-        raise RuntimeError("%s readback unparseable: %r" % (label, text))
-    if abs(got - expected) > rel_tol * max(1.0, abs(expected)):
-        raise RuntimeError("%s readback mismatch: got %r expected %r (text=%r)" % (label, got, expected, text))
-
-
-def heat_generation_unit_scale(unit_text):
-    unit = clean(unit_text)
-    if "W mm^-1 mm^-1 mm^-1" in unit or "W/mm^3" in unit:
-        return 1e-9
-    if "W m^-1 m^-1 m^-1" in unit or "W/m^3" in unit:
-        return 1.0
-    raise RuntimeError("unexpected heat generation unit: %r" % unit)
-
-
-def film_unit_scale(unit_text):
-    unit = clean(unit_text)
-    if not ("C^-1" in unit or "K^-1" in unit):
-        raise RuntimeError("unexpected film coefficient unit: %r" % unit)
-    if "W mm^-1 mm^-1" in unit or "W mm^-2" in unit:
-        return 1e-6
-    if "W m^-1 m^-1" in unit or "W m^-2" in unit:
-        return 1.0
-    raise RuntimeError("unexpected film coefficient unit: %r" % unit)
-
+@SNIPPET_FILM_UNIT_SCALE@
 
 def input_temperature_expected(unit_text, celsius):
     unit = clean(unit_text).strip()
@@ -460,19 +356,7 @@ def input_temperature_expected(unit_text, celsius):
     raise RuntimeError("unsupported active temperature unit: %r" % unit)
 
 
-def probe_props(obj, names):
-    out = {}
-    for name in names:
-        try:
-            value = getattr(obj, name)
-            if value is None:
-                out[name] = None
-            else:
-                out[name] = clean(value)
-        except Exception as exc:
-            out[name] = "ERR " + repr(exc)
-    return out
-
+@SNIPPET_PROBE_PROPS@
 
 def probe_all_properties(obj, limit=60):
     out = {}
@@ -865,16 +749,7 @@ def configure_thermal(thermal, bodies, selection_enum):
     return record
 
 
-def read_load_components(obj, names):
-    out = {}
-    for name in names:
-        try:
-            variable = getattr(obj, name).Output
-            out[name] = [clean(v) for v in list(variable.DiscreteValues)]
-        except Exception as exc:
-            out[name] = "ERR " + repr(exc)
-    return out
-
+@SNIPPET_READ_LOAD_COMPONENTS_CLEAN@
 
 def set_force_components(obj, vector):
     try:
@@ -1203,53 +1078,19 @@ RESULT_PREFIX = @RESULT_PREFIX@
 OUT = {}
 
 
-def clean(value):
-    try:
-        text = unicode(value)
-    except Exception:
-        text = repr(value)
-    return text.replace(u"\x00", u"").strip()
+@SNIPPET_CLEAN@
 
+@SNIPPET_KIND_OF@
 
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
+@SNIPPET_STATE_OF@
 
-
-def state_of(obj):
-    try:
-        return clean(obj.ObjectState)
-    except Exception:
-        return "?"
-
-
-def write_bytes(path, payload):
-    fh = open(path, "wb")
-    try:
-        fh.write(payload)
-    finally:
-        fh.close()
-
+@SNIPPET_WRITE_BYTES@
 
 def write_json(name, data):
     write_bytes(os.path.join(RD, name), json.dumps(data, ensure_ascii=True, sort_keys=True, indent=2).encode("utf-8"))
 
 
-def probe_props(obj, names):
-    out = {}
-    for name in names:
-        try:
-            value = getattr(obj, name)
-            if value is None:
-                out[name] = None
-            else:
-                out[name] = clean(value)
-        except Exception as exc:
-            out[name] = "ERR " + repr(exc)
-    return out
-
+@SNIPPET_PROBE_PROPS@
 
 def all_props(obj, limit=60):
     out = {}
@@ -1361,25 +1202,7 @@ def snapshot_children(analysis):
     return rows
 
 
-def copy_solver_log(analysis, filename, res):
-    try:
-        folder = clean(analysis.SolverFilesDirectory)
-        source = os.path.join(folder, "solve.out")
-        res["solver_files_directory"] = folder
-        if not os.path.isfile(source):
-            res["solve_out_missing"] = source
-            return
-        fh = open(source, "rb")
-        try:
-            payload = fh.read()
-        finally:
-            fh.close()
-        write_bytes(os.path.join(RD, filename), payload)
-        res["solve_out_snapshot"] = filename
-        res["solve_out_bytes"] = len(payload)
-    except Exception as exc:
-        res["solve_out_copy_error"] = repr(exc)
-
+@SNIPPET_COPY_SOLVER_LOG_RESULT@
 
 _LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
 
@@ -1647,7 +1470,7 @@ _TOKEN_PATTERN = re.compile(r"@[A-Z0-9_]+@")
 
 
 def _render_template(template: str, replacements: dict[str, str], allowed_leftover: tuple[str, ...]) -> str:
-    return render_template(template, replacements, allowed_leftover)
+    return render_with_snippets(template, replacements, allowed_leftover)
 
 
 def render_thermal_static_chain_setup(

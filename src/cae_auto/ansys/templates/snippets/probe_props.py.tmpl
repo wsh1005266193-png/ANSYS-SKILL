@@ -1,0 +1,12 @@
+def probe_props(obj, names):
+    out = {}
+    for name in names:
+        try:
+            value = getattr(obj, name)
+            if value is None:
+                out[name] = None
+            else:
+                out[name] = clean(value)
+        except Exception as exc:
+            out[name] = "ERR " + repr(exc)
+    return out

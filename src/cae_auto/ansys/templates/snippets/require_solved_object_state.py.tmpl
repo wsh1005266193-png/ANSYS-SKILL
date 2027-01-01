@@ -1,0 +1,7 @@
+def require_solved(obj, label):
+    try:
+        state = unicode(obj.ObjectState).strip()
+    except Exception as exc:
+        raise RuntimeError("%s ObjectState unreadable: %r" % (label, exc))
+    if state != "Solved":
+        raise RuntimeError("%s ObjectState is %r, expected Solved" % (label, state))

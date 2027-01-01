@@ -63,6 +63,7 @@ from ._iron_helpers import (
 )
 from .mechanical_static import SingleMaterialOverride
 from .mesh_script import MeshOptions, render_mesh_block
+from .templates.template_engine import expand_snippets
 
 METHOD_MSUP = "msup"
 METHOD_DIRECT = "direct"
@@ -284,47 +285,7 @@ MATERIAL_DENSITY = @MATERIAL_DENSITY@
 MATERIAL_XML = @MATERIAL_XML@
 
 
-def _prefer_engineering_data_material(model):
-    if not MATERIAL_ENABLED:
-        return
-    name = MATERIAL_LABEL
-    if not name:
-        return
-    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-    matches = [m for m in materials if unicode(m.Name) == name]
-    if len(matches) == 0:
-        xml_path = os.path.join(RD, "engineering_data_material.xml")
-        fh = open(xml_path, "wb")
-        try:
-            fh.write(unicode(MATERIAL_XML).encode("utf-8"))
-        finally:
-            fh.close()
-        model.Materials.Import(xml_path)
-        try:
-            model.Materials.RefreshMaterials()
-        except Exception:
-            pass
-        materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-        matches = [m for m in materials if unicode(m.Name) == name]
-    if len(matches) != 1:
-        raise Exception(
-            "cannot resolve Engineering Data named material %r (matches=%d)"
-            % (name, len(matches))
-        )
-    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
-    for body in bodies:
-        body.Material = name
-    try:
-        model.Materials.RefreshMaterials()
-    except Exception:
-        pass
-    assigned = sorted(set([unicode(b.Material) for b in bodies]))
-    if assigned != [name]:
-        raise Exception(
-            "Engineering Data named material assignment mismatch: %r (expected %r)"
-            % (assigned, [name])
-        )
-RESULT_PREFIX = @RESULT_PREFIX@
+@SNIPPET_PREFER_ENGINEERING_DATA_MATERIAL@RESULT_PREFIX = @RESULT_PREFIX@
 
 STATUS_PATH = os.path.join(RD, "mech_status.txt")
 ERROR_PATH = os.path.join(RD, "mechanical_error.txt")
@@ -336,59 +297,19 @@ MODAL = None
 TRANS = None
 
 
-def clean(value):
-    try:
-        text = unicode(value)
-    except Exception:
-        try:
-            text = str(value)
-        except Exception:
-            text = repr(value)
-    return text.replace(u"\x00", u"").strip()
+@SNIPPET_CLEAN_NESTED@
 
+@SNIPPET_KIND_OF@
 
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
+@SNIPPET_STATE_OF_ATTR@
 
+@SNIPPET_WRITE_TEXT_CLEAN@
 
-def state_of(obj, attr="ObjectState"):
-    try:
-        return clean(getattr(obj, attr))
-    except Exception:
-        return "?"
+@SNIPPET_WRITE_JSON_MULTILINE@
 
+@SNIPPET_MLOG@
 
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(clean(text).encode("utf-8"))
-    finally:
-        fh.close()
-
-
-def write_json(name, data):
-    write_text(
-        os.path.join(RD, name),
-        json.dumps(data, ensure_ascii=True, sort_keys=True),
-    )
-
-
-def mlog(text):
-    fh = open(MLOG_PATH, "a")
-    try:
-        fh.write((clean(text) + u"\n").encode("utf-8"))
-    finally:
-        fh.close()
-
-
-def require_solved(obj, label):
-    state = state_of(obj)
-    if state != "Solved":
-        raise Exception("%s is not Solved: %s" % (label, state))
-
+@SNIPPET_REQUIRE_SOLVED_STATE@
 
 _QUANTITY_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
 
@@ -453,24 +374,9 @@ def parse_length_mm(raw):
     return value * factors[unit]
 
 
-def make_selection(ids):
-    selection = ExtAPI.SelectionManager.CreateSelectionInfo(
-        SelectionTypeEnum.GeometryEntities
-    )
-    selection.Ids = [int(item) for item in ids]
-    return selection
+@SNIPPET_MAKE_SELECTION_GEOMETRY@
 
-
-def material_state(material):
-    data = material.GetAsDictionary()
-    iso = data["Isotropic Elasticity"]
-    return {
-        "workbench_material": clean(material.Name),
-        "youngs_modulus_Pa": float(iso["Young's Modulus"][1][0]),
-        "poisson_ratio": float(iso["Poisson's Ratio"][1][0]),
-        "density_kg_m3": float(data["Density"]["Density"][1][0]),
-    }
-
+@SNIPPET_MATERIAL_STATE@
 
 def configure_material(model):
     bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
@@ -1016,30 +922,11 @@ RD = os.path.normpath(r"@ROUND_DIR@")
 OUT = {}
 
 
-def clean(value):
-    try:
-        text = unicode(value)
-    except Exception:
-        try:
-            text = str(value)
-        except Exception:
-            text = repr(value)
-    return text.replace(u"\x00", u"").strip()
+@SNIPPET_CLEAN_NESTED@
 
+@SNIPPET_KIND_OF@
 
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
-
-
-def state_of(obj):
-    try:
-        return clean(obj.ObjectState)
-    except Exception:
-        return "?"
-
+@SNIPPET_STATE_OF@
 
 def write_json(name, data):
     fh = open(os.path.join(RD, name), "wb")
@@ -1306,7 +1193,7 @@ def render_transient_structural_setup(
             mesh_options, indent="    ", result_var="result"
         ),
     }
-    script = _SETUP_TEMPLATE
+    script = expand_snippets(_SETUP_TEMPLATE)
     for token, value in replacements.items():
         script = script.replace(token, value)
     leftover = sorted(set(re.findall(r"@[A-Z0-9_]+@", script)))
@@ -1321,7 +1208,7 @@ def render_transient_structural_setup(
 def render_transient_structural_readback() -> str:
     """Render the ASCII IronPython 2.7 readback script."""
 
-    script = _READBACK_TEMPLATE
+    script = expand_snippets(_READBACK_TEMPLATE)
     leftover = sorted(set(re.findall(r"@[A-Z0-9_]+@", script)))
     unexpected = [token for token in leftover if token != "@ROUND_DIR@"]
     if unexpected:

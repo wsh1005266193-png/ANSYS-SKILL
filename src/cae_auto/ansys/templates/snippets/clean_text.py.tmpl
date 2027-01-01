@@ -1,0 +1,5 @@
+def clean(text):
+    try:
+        return unicode(text).replace(u"\x00", u"").strip()
+    except Exception:
+        return str(text)

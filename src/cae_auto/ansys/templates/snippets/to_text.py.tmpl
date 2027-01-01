@@ -1,0 +1,8 @@
+def to_text(value):
+    try:
+        return unicode(value)
+    except Exception:
+        try:
+            return str(value)
+        except Exception:
+            return "<unprintable>"

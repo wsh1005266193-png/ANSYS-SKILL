@@ -1,0 +1,45 @@
+def apply_material_override(model, bodies):
+    material_names = sorted(set([unicode(b.Material) for b in bodies]))
+    if len(material_names) != 1:
+        raise RuntimeError("single-material override requires one pre-existing material, got %r" % material_names)
+    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+    matches = [m for m in materials if unicode(m.Name) == material_names[0]]
+    if len(matches) != 1:
+        raise RuntimeError("cannot uniquely resolve material %r (matches=%d)" % (material_names[0], len(matches)))
+    material = matches[0]
+    eda = material.GetEngineeringDataMaterial()
+    mp = eda.MaterialProperties
+    hit_density = False
+    hit_elasticity = False
+    for index in range(int(mp.Count)):
+        prop = mp.Item[index]
+        pname = str(prop.Name)
+        if pname == "Density":
+            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_DENSITY))
+            hit_density = True
+        elif pname == "Elasticity":
+            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_E_PA))
+            prop.MaterialPropertyDatas.Item[0].Variables.Item[1].SetDoubleData(0, float(MATERIAL_NU))
+            hit_elasticity = True
+    if not hit_density or not hit_elasticity:
+        raise RuntimeError("material property objects missing: density=%s elasticity=%s" % (hit_density, hit_elasticity))
+    model.Materials.RefreshMaterials()
+    as_dict = material.GetAsDictionary()
+    rho = float(as_dict["Density"]["Density"][1][0])
+    ee = as_dict["Isotropic Elasticity"]
+    e_read = float(ee["Young's Modulus"][1][0])
+    nu_read = float(ee["Poisson's Ratio"][1][0])
+    if abs(rho - MATERIAL_DENSITY) > 1e-9 * max(1.0, abs(MATERIAL_DENSITY)):
+        raise RuntimeError("density verification failed: %r vs %r" % (rho, MATERIAL_DENSITY))
+    if abs(e_read - MATERIAL_E_PA) > 1e-9 * max(1.0, abs(MATERIAL_E_PA)):
+        raise RuntimeError("Young modulus verification failed: %r vs %r" % (e_read, MATERIAL_E_PA))
+    if abs(nu_read - MATERIAL_NU) > 1e-9:
+        raise RuntimeError("Poisson ratio verification failed: %r vs %r" % (nu_read, MATERIAL_NU))
+    return {
+        "mode": "modified_single_material_in_place",
+        "requested_label": MATERIAL_LABEL,
+        "workbench_material": unicode(material.Name),
+        "youngs_modulus_Pa": e_read,
+        "poisson_ratio": nu_read,
+        "density_kg_m3": rho,
+    }

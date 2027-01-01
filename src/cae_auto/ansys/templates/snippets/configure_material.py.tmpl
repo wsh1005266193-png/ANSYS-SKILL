@@ -1,0 +1,48 @@
+def configure_material(model):
+    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
+    active_bodies = []
+    for index in ACTIVE_BODY_INDICES:
+        if index < 0 or index >= len(bodies):
+            raise Exception("active body index %d out of range (body count %d)" % (index, len(bodies)))
+        active_bodies.append(bodies[index])
+    material_names = sorted(set([clean(body.Material) for body in active_bodies]))
+    if len(material_names) != 1:
+        raise Exception("material scope requires one pre-existing material on active bodies, got %r" % material_names)
+    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
+    matches = [m for m in materials if clean(m.Name) == material_names[0]]
+    if len(matches) != 1:
+        raise Exception("cannot uniquely resolve material %r (matches=%d)" % (material_names[0], len(matches)))
+    material = matches[0]
+    before = material_state(material)
+    RES["material_before_override"] = json.dumps(before, ensure_ascii=True, sort_keys=True)
+    if not MATERIAL_ENABLED:
+        RES["material_mode"] = "model_default_unmodified"
+        RES["material_applied"] = json.dumps(before, ensure_ascii=True, sort_keys=True)
+        return
+    eda = material.GetEngineeringDataMaterial()
+    mp = eda.MaterialProperties
+    hit_density = False
+    hit_elasticity = False
+    for index in range(int(mp.Count)):
+        prop = mp.Item[index]
+        pname = clean(prop.Name)
+        if pname == "Density":
+            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_DENSITY))
+            hit_density = True
+        elif pname == "Elasticity":
+            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_E_PA))
+            prop.MaterialPropertyDatas.Item[0].Variables.Item[1].SetDoubleData(0, float(MATERIAL_NU))
+            hit_elasticity = True
+    if not hit_density or not hit_elasticity:
+        raise Exception("material property objects missing: density=%s elasticity=%s" % (hit_density, hit_elasticity))
+    model.Materials.RefreshMaterials()
+    after = material_state(material)
+    if abs(after["density_kg_m3"] - float(MATERIAL_DENSITY)) > 1e-9 * max(1.0, abs(float(MATERIAL_DENSITY))):
+        raise Exception("density verification failed: %r vs %r" % (after["density_kg_m3"], MATERIAL_DENSITY))
+    if abs(after["youngs_modulus_Pa"] - float(MATERIAL_E_PA)) > 1e-9 * max(1.0, abs(float(MATERIAL_E_PA))):
+        raise Exception("Young modulus verification failed: %r vs %r" % (after["youngs_modulus_Pa"], MATERIAL_E_PA))
+    if abs(after["poisson_ratio"] - float(MATERIAL_NU)) > 1e-9:
+        raise Exception("Poisson ratio verification failed: %r vs %r" % (after["poisson_ratio"], MATERIAL_NU))
+    RES["material_mode"] = "modified_single_material_in_place"
+    RES["material_requested_label"] = MATERIAL_LABEL
+    RES["material_applied"] = json.dumps(after, ensure_ascii=True, sort_keys=True)

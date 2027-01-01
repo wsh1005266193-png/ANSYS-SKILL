@@ -1,0 +1,15 @@
+def set_field_components(obj, vector):
+    try:
+        obj.DefineBy = LoadDefineBy.Components
+    except Exception:
+        pass
+    names = ("XComponent", "YComponent", "ZComponent")
+    for index in range(3):
+        variable = getattr(obj, names[index]).Output
+        if variable is None:
+            raise RuntimeError("%s has no output variable" % names[index])
+        try:
+            variable.DefinitionType = VariableDefinitionType.Discrete
+        except Exception:
+            pass
+        variable.DiscreteValues = [Quantity(float(vector[index]), "N")]

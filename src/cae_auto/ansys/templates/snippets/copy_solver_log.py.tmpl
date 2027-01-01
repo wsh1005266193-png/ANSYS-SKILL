@@ -1,0 +1,17 @@
+def copy_solver_log(analysis, filename):
+    folder = clean(analysis.SolverFilesDirectory)
+    source = os.path.join(folder, "solve.out")
+    if not os.path.isfile(source):
+        raise Exception("solver log missing: %s" % source)
+    fin = open(source, "rb")
+    try:
+        payload = fin.read()
+    finally:
+        fin.close()
+    target = os.path.join(RD, filename)
+    fout = open(target, "wb")
+    try:
+        fout.write(payload)
+    finally:
+        fout.close()
+    RES["copied_" + filename] = str(len(payload))

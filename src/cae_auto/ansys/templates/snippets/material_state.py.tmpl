@@ -1,0 +1,9 @@
+def material_state(material):
+    data = material.GetAsDictionary()
+    iso = data["Isotropic Elasticity"]
+    return {
+        "workbench_material": clean(material.Name),
+        "youngs_modulus_Pa": float(iso["Young's Modulus"][1][0]),
+        "poisson_ratio": float(iso["Poisson's Ratio"][1][0]),
+        "density_kg_m3": float(data["Density"]["Density"][1][0]),
+    }

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .templates.template_engine import expand_snippets
+
 _SCRIPT = r'''"""CAE-AUTO read-only Mechanical geometry inventory (IronPython 2.7 compatible)."""
 import json
 import math
@@ -16,12 +18,7 @@ STATUS_PATH = os.path.join(RD, "mech_status.txt")
 ERROR_PATH = os.path.join(RD, "inventory_error.txt")
 
 
-def clean(text):
-    try:
-        return unicode(text).replace(u"\x00", u"").strip()
-    except Exception:
-        return str(text)
-
+@SNIPPET_CLEAN_TEXT@
 
 def as_float(value):
     try:
@@ -194,7 +191,7 @@ finally:
 
 
 def mechanical_inventory_script() -> str:
-    return _SCRIPT
+    return expand_snippets(_SCRIPT)
 
 
 def read_inventory(round_dir: str | Path) -> dict:

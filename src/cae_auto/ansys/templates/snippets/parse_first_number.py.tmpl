@@ -1,0 +1,8 @@
+def parse_first_number(text):
+    cleaned = clean(text).replace("[", " ").replace("]", " ").replace(",", " ")
+    for token in cleaned.split():
+        try:
+            return float(token)
+        except Exception:
+            pass
+    return None

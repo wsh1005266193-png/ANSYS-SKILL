@@ -1,0 +1,5 @@
+def kind_of(obj):
+    try:
+        return obj.GetType().Name
+    except Exception:
+        return "Object"

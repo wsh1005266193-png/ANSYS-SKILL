@@ -1,0 +1,8 @@
+def configure_modal_settings(modal):
+    settings = modal.AnalysisSettings
+    settings.MaximumModesToFind = int(MAXIMUM_MODES)
+    actual = settings.MaximumModesToFind
+    RES["maximum_modes_requested"] = str(int(MAXIMUM_MODES))
+    RES["maximum_modes_read"] = clean(actual)
+    if int(actual) != int(MAXIMUM_MODES):
+        raise Exception("MaximumModesToFind verification failed: requested %s got %s" % (MAXIMUM_MODES, actual))

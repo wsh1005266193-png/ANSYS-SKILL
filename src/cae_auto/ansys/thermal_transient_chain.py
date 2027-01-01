@@ -39,9 +39,9 @@ from ._iron_helpers import (
     history_tuple,
     iron_string as _iron_string,
     is_finite_number as _is_finite_number,
-    render_template,
 )
 from .mesh_script import MeshOptions, render_mesh_block
+from .templates.template_engine import render_with_snippets
 from .run_staging import write_runner_scripts
 from .runtime import SolverLease, workbench_batch_launch, workbench_executable
 from .transient_thermal import (
@@ -337,47 +337,17 @@ RES = {}
 DIAG_ERRORS = []
 
 
-def clean(value):
-    try:
-        text = unicode(value)
-    except Exception:
-        text = repr(value)
-    return text.replace(u"\x00", u"").strip()
+@SNIPPET_CLEAN@
 
+@SNIPPET_KIND_OF@
 
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
+@SNIPPET_STATE_OF_ATTR@
 
+@SNIPPET_WRITE_TEXT@
 
-def state_of(obj, attr="ObjectState"):
-    try:
-        return clean(getattr(obj, attr))
-    except Exception:
-        return "?"
+@SNIPPET_WRITE_JSON_COMPACT@
 
-
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
-
-
-def write_json(name, data):
-    write_text(os.path.join(RD, name), json.dumps(data, ensure_ascii=True, sort_keys=True))
-
-
-def mlog(text):
-    fh = open(MLOG_PATH, "a")
-    try:
-        fh.write((clean(text) + u"\n").encode("utf-8"))
-    finally:
-        fh.close()
-
+@SNIPPET_MLOG@
 
 def diag_step(label, fn):
     try:
@@ -391,63 +361,17 @@ def diag_step(label, fn):
         return None
 
 
-def probe_props(obj, names):
-    out = {}
-    for name in names:
-        try:
-            value = getattr(obj, name)
-            if value is None:
-                out[name] = None
-            else:
-                out[name] = clean(value)
-        except Exception as exc:
-            out[name] = "ERR " + repr(exc)
-    return out
+@SNIPPET_PROBE_PROPS@
 
+@SNIPPET_MAKE_SELECTION_ENUM@
 
-def make_selection(ids, selection_enum):
-    selection = ExtAPI.SelectionManager.CreateSelectionInfo(selection_enum)
-    selection.Ids = [int(item) for item in ids]
-    return selection
+@SNIPPET_SELECTION_IDS@
 
+@SNIPPET_SET_FIELD_OUTPUT@
 
-def selection_ids(selection):
-    try:
-        return [int(item) for item in selection.Ids]
-    except Exception as exc:
-        return "ERR " + repr(exc)
+@SNIPPET_FIELD_READBACK@
 
-
-def set_field_output(field, quantity):
-    if field is None:
-        raise RuntimeError("load field is None")
-    if field.Output is None:
-        raise RuntimeError("load field has no Output variable")
-    field.Output.DiscreteValues = [quantity]
-
-
-def field_readback(field):
-    try:
-        return clean(field.Output.ToString())
-    except Exception as exc:
-        return "ERR " + repr(exc)
-
-
-def set_field_history(field, times, values):
-    if field is None:
-        raise RuntimeError("load field is None")
-    inputs = list(field.Inputs)
-    if len(inputs) != 1:
-        raise RuntimeError("expected 1 field input (Time), got %d" % len(inputs))
-    inp = inputs[0]
-    inp.DefinitionType = VariableDefinitionType.Discrete
-    inp.DiscreteValues = times
-    out = field.Output
-    if out is None:
-        raise RuntimeError("load field has no Output variable")
-    out.DefinitionType = VariableDefinitionType.Discrete
-    out.DiscreteValues = values
-
+@SNIPPET_SET_FIELD_HISTORY@
 
 def verify_field_history(label, field, expected_times, expected_values):
     inputs = list(field.Inputs)
@@ -497,15 +421,7 @@ def parse_quantity(text):
     return value, unit
 
 
-def parse_first_number(text):
-    cleaned = clean(text).replace("[", " ").replace("]", " ").replace(",", " ")
-    for token in cleaned.split():
-        try:
-            return float(token)
-        except Exception:
-            pass
-    return None
-
+@SNIPPET_PARSE_FIRST_NUMBER@
 
 def check_number(text, expected, label, rel_tol=1e-6):
     got = parse_first_number(text)
@@ -516,25 +432,9 @@ def check_number(text, expected, label, rel_tol=1e-6):
             label, got, expected, text))
 
 
-def heat_generation_unit_scale(unit_text):
-    unit = clean(unit_text)
-    if "W mm^-1 mm^-1 mm^-1" in unit or "W/mm^3" in unit:
-        return 1e-9
-    if "W m^-1 m^-1 m^-1" in unit or "W/m^3" in unit:
-        return 1.0
-    raise RuntimeError("unexpected heat generation unit: %r" % unit)
+@SNIPPET_HEAT_GENERATION_UNIT_SCALE@
 
-
-def film_unit_scale(unit_text):
-    unit = clean(unit_text)
-    if not ("C^-1" in unit or "K^-1" in unit):
-        raise RuntimeError("unexpected film coefficient unit: %r" % unit)
-    if "W mm^-1 mm^-1" in unit or "W mm^-2" in unit:
-        return 1e-6
-    if "W m^-1 m^-1" in unit or "W m^-2" in unit:
-        return 1.0
-    raise RuntimeError("unexpected film coefficient unit: %r" % unit)
-
+@SNIPPET_FILM_UNIT_SCALE@
 
 def input_temperature_expected(unit_text, celsius):
     unit = clean(unit_text).strip().lower()
@@ -560,31 +460,7 @@ def verify_temperature_value(raw, expected_c, label):
     return clean(raw)
 
 
-def parse_length_mm(raw):
-    try:
-        text = unicode(raw)
-    except Exception:
-        text = str(raw)
-    match = _LENGTH_RE.match(text)
-    if not match:
-        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
-    value = float(match.group(1))
-    if value != value or value == float("inf") or value == float("-inf"):
-        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
-    unit = (match.group(2) or "mm").strip().lower()
-    factors = {
-        "m": 1000.0,
-        "mm": 1.0,
-        "cm": 10.0,
-        "um": 0.001,
-        "micron": 0.001,
-        "in": 25.4,
-        "ft": 304.8,
-    }
-    if unit not in factors:
-        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
-    return value * factors[unit]
-
+@SNIPPET_PARSE_LENGTH_MM@
 
 def classify_thermal_analysis(analysis):
     physics = clean(getattr(analysis, "PhysicsType", "")).lower()
@@ -1512,53 +1388,19 @@ def history_record_matches(expected, actual):
 
 
 
-def clean(value):
-    try:
-        text = unicode(value)
-    except Exception:
-        text = repr(value)
-    return text.replace(u"\x00", u"").strip()
+@SNIPPET_CLEAN@
 
+@SNIPPET_KIND_OF@
 
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
+@SNIPPET_STATE_OF@
 
-
-def state_of(obj):
-    try:
-        return clean(obj.ObjectState)
-    except Exception:
-        return "?"
-
-
-def write_bytes(path, payload):
-    fh = open(path, "wb")
-    try:
-        fh.write(payload)
-    finally:
-        fh.close()
-
+@SNIPPET_WRITE_BYTES@
 
 def write_json(name, data):
     write_bytes(os.path.join(RD, name), json.dumps(data, ensure_ascii=True, sort_keys=True, indent=2).encode("utf-8"))
 
 
-def probe_props(obj, names):
-    out = {}
-    for name in names:
-        try:
-            value = getattr(obj, name)
-            if value is None:
-                out[name] = None
-            else:
-                out[name] = clean(value)
-        except Exception as exc:
-            out[name] = "ERR " + repr(exc)
-    return out
-
+@SNIPPET_PROBE_PROPS@
 
 def classify_thermal_analysis(analysis):
     physics = clean(getattr(analysis, "PhysicsType", "")).lower()
@@ -1850,25 +1692,7 @@ def parse_length_mm(raw):
     return value * factors[unit]
 
 
-def copy_solver_log(analysis, filename, res):
-    try:
-        folder = clean(analysis.SolverFilesDirectory)
-        source = os.path.join(folder, "solve.out")
-        res["solver_files_directory"] = folder
-        if not os.path.isfile(source):
-            res["solve_out_missing"] = source
-            return
-        fh = open(source, "rb")
-        try:
-            payload = fh.read()
-        finally:
-            fh.close()
-        write_bytes(os.path.join(RD, filename), payload)
-        res["solve_out_snapshot"] = filename
-        res["solve_out_bytes"] = len(payload)
-    except Exception as exc:
-        res["solve_out_copy_error"] = repr(exc)
-
+@SNIPPET_COPY_SOLVER_LOG_RESULT@
 
 def main():
     model = ExtAPI.DataModel.Project.Model
@@ -2236,60 +2060,17 @@ STEADY_THERMAL_TEMPLATE = "Steady-State Thermal"
 TRANSIENT_THERMAL_TEMPLATE = "Transient Thermal"
 
 
-def log(text):
-    try:
-        fh = open(LOG, "a")
-        fh.write((unicode(text) + u"\n").encode("utf-8"))
-        fh.close()
-    except Exception:
-        pass
+@SNIPPET_LOG@
 
+@SNIPPET_READ_TEXT@
 
-def read_text(path):
-    fh = open(path, "r")
-    try:
-        return fh.read()
-    finally:
-        fh.close()
+@SNIPPET_WRITE_TEXT@
 
+@SNIPPET_WAIT_FOR@
 
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
+@SNIPPET_SYSTEM_NAMES@
 
-
-def wait_for(path, timeout_s):
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        if os.path.isfile(path):
-            return True
-        time.sleep(0.5)
-    return os.path.isfile(path)
-
-
-def system_names():
-    names = []
-    for item in GetAllSystems():
-        names.append(unicode(getattr(item, "Name", item)))
-    return names
-
-
-def log_components(sys_obj, label):
-    for nm in ("Engineering Data", "Geometry", "Model", "Setup", "Solution", "Results", "Parameters"):
-        try:
-            comp = sys_obj.GetComponent(Name=nm)
-            shared = "?"
-            try:
-                shared = unicode(IsComponentShared(Component=comp))
-            except Exception as exc:
-                shared = "ERR " + repr(exc)[:120]
-            log("component %s / %s found shared=%s" % (label, nm, shared))
-        except Exception as exc:
-            log("component %s / %s absent: %s" % (label, nm, repr(exc)[:140]))
-
+@SNIPPET_LOG_COMPONENTS@
 
 def main():
     t0 = time.time()
@@ -2427,7 +2208,7 @@ _TOKEN_PATTERN = re.compile(r"@[A-Z0-9_]+@")
 def _render_template(
     template: str, replacements: dict[str, str], allowed_leftover: tuple[str, ...]
 ) -> str:
-    return render_template(
+    return render_with_snippets(
         template,
         replacements,
         allowed_leftover,

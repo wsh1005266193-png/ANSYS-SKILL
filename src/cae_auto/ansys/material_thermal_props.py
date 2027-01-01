@@ -40,6 +40,7 @@ from dataclasses import dataclass
 
 from .mechanical_thermal import MechanicalThermalSetup, render_mechanical_thermal_setup
 from .mesh_script import MeshOptions
+from .templates.template_engine import expand_snippets
 
 
 @dataclass(frozen=True)
@@ -422,13 +423,7 @@ STATUS_PATH = os.path.join(RD, "mech_status.txt")
 ERROR_PATH = os.path.join(RD, "mechanical_error.txt")
 
 
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
-
+@SNIPPET_WRITE_TEXT@
 
 @MTP_HELPERS@
 
@@ -464,7 +459,7 @@ def render_thermal_property_probe_script(override: ThermalPropertyOverride) -> s
     """Render an ASCII IronPython 2.7 script that only writes and reads back
     the material thermal properties (no mesh, no loads, no solve)."""
     helpers = _render_helper_block(override)
-    script = _PROBE_TEMPLATE.replace("@MTP_HELPERS@", helpers)
+    script = expand_snippets(_PROBE_TEMPLATE).replace("@MTP_HELPERS@", helpers)
     left = [token for token in _TOKEN_PATTERN.findall(script) if token != "@ROUND_DIR@"]
     if left:
         raise RuntimeError(f"生成的热物性探针脚本残留未替换占位符: {sorted(set(left))}")
@@ -532,12 +527,7 @@ OUT = {
 }
 
 
-def clean(text):
-    try:
-        return unicode(text).replace(u"\x00", u"").strip()
-    except Exception:
-        return str(text)
-
+@SNIPPET_CLEAN_TEXT@
 
 def result_record(kind, child):
     record = {
@@ -657,6 +647,7 @@ def render_thermal_material_readback() -> str:
     the same shape as ``render_mechanical_thermal_readback`` plus a
     ``materials`` list read from ``GetAsDictionary()`` after the project has
     been saved, updated (solved) and reopened."""
-    if not _READBACK_TEMPLATE.isascii():
+    script = expand_snippets(_READBACK_TEMPLATE)
+    if not script.isascii():
         raise RuntimeError("生成的热物性热分析回读脚本不是 ASCII")
-    return _READBACK_TEMPLATE
+    return script

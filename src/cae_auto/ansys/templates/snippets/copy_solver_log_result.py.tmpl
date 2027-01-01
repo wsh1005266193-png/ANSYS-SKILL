@@ -1,0 +1,18 @@
+def copy_solver_log(analysis, filename, res):
+    try:
+        folder = clean(analysis.SolverFilesDirectory)
+        source = os.path.join(folder, "solve.out")
+        res["solver_files_directory"] = folder
+        if not os.path.isfile(source):
+            res["solve_out_missing"] = source
+            return
+        fh = open(source, "rb")
+        try:
+            payload = fh.read()
+        finally:
+            fh.close()
+        write_bytes(os.path.join(RD, filename), payload)
+        res["solve_out_snapshot"] = filename
+        res["solve_out_bytes"] = len(payload)
+    except Exception as exc:
+        res["solve_out_copy_error"] = repr(exc)

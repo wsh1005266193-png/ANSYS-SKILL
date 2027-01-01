@@ -1,0 +1,28 @@
+def apply_pressure_loads(analysis, selection_enum):
+    records = []
+    for index in range(len(PRESSURE_LOADS)):
+        item = PRESSURE_LOADS[index]
+        face_ids = [int(x) for x in item["face_ids"]]
+        magnitude = float(item["magnitude_Pa"])
+        pressure = analysis.AddPressure()
+        pressure.Location = make_selection(face_ids, selection_enum)
+        pressure.Magnitude = Quantity(magnitude, "Pa")
+        record = {
+            "load_index": index,
+            "load_type": "pressure",
+            "act_constructor": "AddPressure",
+            "face_ids": face_ids,
+            "requested_magnitude_Pa": magnitude,
+            "field_output_readback": read_load_components(pressure, ("Magnitude",)),
+        }
+        for prop in ("DefineBy", "AppliedBy", "LoadedArea"):
+            try:
+                record[prop] = to_text(getattr(pressure, prop))
+            except Exception as exc:
+                record[prop] = "ERR " + repr(exc)
+        try:
+            record["visible_magnitude_readback"] = to_text(pressure.GetPropertyValue("Magnitude"))
+        except Exception as exc:
+            record["visible_magnitude_readback"] = "ERR " + repr(exc)
+        records.append(record)
+    return records

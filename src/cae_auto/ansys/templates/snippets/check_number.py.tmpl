@@ -1,0 +1,6 @@
+def check_number(text, expected, label, rel_tol=1e-6):
+    got = parse_first_number(text)
+    if got is None:
+        raise RuntimeError("%s readback unparseable: %r" % (label, text))
+    if abs(got - expected) > rel_tol * max(1.0, abs(expected)):
+        raise RuntimeError("%s readback mismatch: got %r expected %r (text=%r)" % (label, got, expected, text))

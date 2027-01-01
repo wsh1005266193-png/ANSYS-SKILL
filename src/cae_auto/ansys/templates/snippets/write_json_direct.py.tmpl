@@ -1,0 +1,7 @@
+def write_json(name, data):
+    path = os.path.join(RD, name)
+    fh = open(path, "wb")
+    try:
+        fh.write(json.dumps(data, ensure_ascii=True, sort_keys=True).encode("utf-8"))
+    finally:
+        fh.close()

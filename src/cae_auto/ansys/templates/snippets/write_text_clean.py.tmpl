@@ -1,0 +1,6 @@
+def write_text(path, text):
+    fh = open(path, "wb")
+    try:
+        fh.write(clean(text).encode("utf-8"))
+    finally:
+        fh.close()

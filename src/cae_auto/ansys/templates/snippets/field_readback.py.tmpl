@@ -1,0 +1,5 @@
+def field_readback(field):
+    try:
+        return clean(field.Output.ToString())
+    except Exception as exc:
+        return "ERR " + repr(exc)

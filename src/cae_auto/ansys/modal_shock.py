@@ -39,6 +39,7 @@ from .modal_random import (
 )
 from .mechanical_static import SingleMaterialOverride
 from .mesh_script import MeshOptions, render_mesh_block
+from .templates.template_engine import expand_snippets
 from .runtime import SolverLease, workbench_batch_launch, workbench_executable
 from .workbench_batch import WorkbenchBatchResult, render_unit_sync_script
 from .run_staging import write_runner_scripts
@@ -199,47 +200,7 @@ MATERIAL_DENSITY = @MATERIAL_DENSITY@
 MATERIAL_XML = @MATERIAL_XML@
 
 
-def _prefer_engineering_data_material(model):
-    if not MATERIAL_ENABLED:
-        return
-    name = MATERIAL_LABEL
-    if not name:
-        return
-    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-    matches = [m for m in materials if unicode(m.Name) == name]
-    if len(matches) == 0:
-        xml_path = os.path.join(RD, "engineering_data_material.xml")
-        fh = open(xml_path, "wb")
-        try:
-            fh.write(unicode(MATERIAL_XML).encode("utf-8"))
-        finally:
-            fh.close()
-        model.Materials.Import(xml_path)
-        try:
-            model.Materials.RefreshMaterials()
-        except Exception:
-            pass
-        materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-        matches = [m for m in materials if unicode(m.Name) == name]
-    if len(matches) != 1:
-        raise Exception(
-            "cannot resolve Engineering Data named material %r (matches=%d)"
-            % (name, len(matches))
-        )
-    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
-    for body in bodies:
-        body.Material = name
-    try:
-        model.Materials.RefreshMaterials()
-    except Exception:
-        pass
-    assigned = sorted(set([unicode(b.Material) for b in bodies]))
-    if assigned != [name]:
-        raise Exception(
-            "Engineering Data named material assignment mismatch: %r (expected %r)"
-            % (assigned, [name])
-        )
-
+@SNIPPET_PREFER_ENGINEERING_DATA_MATERIAL@
 STATUS_PATH = os.path.join(RD, "mech_status.txt")
 RESULT_PATH = os.path.join(RD, "results.json")
 PARTIAL_PATH = os.path.join(RD, "results_partial.json")
@@ -261,60 +222,18 @@ def clean(value):
     return text.replace(u"\x00", u"").strip()
 
 
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
+@SNIPPET_KIND_OF@
 
-
-def state_of(obj, attr="ObjectState"):
-    try:
-        return clean(getattr(obj, attr))
-    except Exception:
-        return "?"
-
+@SNIPPET_STATE_OF_ATTR@
 
 _LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
 
 
-def parse_length_mm(raw):
-    try:
-        text = unicode(raw)
-    except Exception:
-        text = str(raw)
-    match = _LENGTH_RE.match(text)
-    if not match:
-        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
-    value = float(match.group(1))
-    if value != value or value == float("inf") or value == float("-inf"):
-        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
-    unit = (match.group(2) or "mm").strip().lower()
-    factors = {
-        "m": 1000.0,
-        "mm": 1.0,
-        "cm": 10.0,
-        "um": 0.001,
-        "micron": 0.001,
-        "in": 25.4,
-        "ft": 304.8,
-    }
-    if unit not in factors:
-        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
-    return value * factors[unit]
+@SNIPPET_PARSE_LENGTH_MM@
 
+@SNIPPET_WRITE_TEXT_CLEAN@
 
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(clean(text).encode("utf-8"))
-    finally:
-        fh.close()
-
-
-def write_json(name, data):
-    write_text(os.path.join(RD, name), json.dumps(data, ensure_ascii=True, sort_keys=True))
-
+@SNIPPET_WRITE_JSON_COMPACT@
 
 def progress(text):
     fh = open(PROGRESS_PATH, "ab")
@@ -324,84 +243,15 @@ def progress(text):
         fh.close()
 
 
-def require_solved(obj, label):
-    state = state_of(obj)
-    if state != "Solved":
-        raise Exception("%s is not Solved: %s" % (label, state))
+@SNIPPET_REQUIRE_SOLVED_STATE@
 
+@SNIPPET_MATERIAL_STATE@
 
-def material_state(material):
-    data = material.GetAsDictionary()
-    iso = data["Isotropic Elasticity"]
-    return {
-        "workbench_material": clean(material.Name),
-        "youngs_modulus_Pa": float(iso["Young's Modulus"][1][0]),
-        "poisson_ratio": float(iso["Poisson's Ratio"][1][0]),
-        "density_kg_m3": float(data["Density"]["Density"][1][0]),
-    }
+@SNIPPET_CONFIGURE_MATERIAL@
 
+@SNIPPET_ALL_ANALYSES@
 
-def configure_material(model):
-    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
-    active_bodies = []
-    for index in ACTIVE_BODY_INDICES:
-        if index < 0 or index >= len(bodies):
-            raise Exception("active body index %d out of range (body count %d)" % (index, len(bodies)))
-        active_bodies.append(bodies[index])
-    material_names = sorted(set([clean(body.Material) for body in active_bodies]))
-    if len(material_names) != 1:
-        raise Exception("material scope requires one pre-existing material on active bodies, got %r" % material_names)
-    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-    matches = [m for m in materials if clean(m.Name) == material_names[0]]
-    if len(matches) != 1:
-        raise Exception("cannot uniquely resolve material %r (matches=%d)" % (material_names[0], len(matches)))
-    material = matches[0]
-    before = material_state(material)
-    RES["material_before_override"] = json.dumps(before, ensure_ascii=True, sort_keys=True)
-    if not MATERIAL_ENABLED:
-        RES["material_mode"] = "model_default_unmodified"
-        RES["material_applied"] = json.dumps(before, ensure_ascii=True, sort_keys=True)
-        return
-    eda = material.GetEngineeringDataMaterial()
-    mp = eda.MaterialProperties
-    hit_density = False
-    hit_elasticity = False
-    for index in range(int(mp.Count)):
-        prop = mp.Item[index]
-        pname = clean(prop.Name)
-        if pname == "Density":
-            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_DENSITY))
-            hit_density = True
-        elif pname == "Elasticity":
-            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_E_PA))
-            prop.MaterialPropertyDatas.Item[0].Variables.Item[1].SetDoubleData(0, float(MATERIAL_NU))
-            hit_elasticity = True
-    if not hit_density or not hit_elasticity:
-        raise Exception("material property objects missing: density=%s elasticity=%s" % (hit_density, hit_elasticity))
-    model.Materials.RefreshMaterials()
-    after = material_state(material)
-    if abs(after["density_kg_m3"] - float(MATERIAL_DENSITY)) > 1e-9 * max(1.0, abs(float(MATERIAL_DENSITY))):
-        raise Exception("density verification failed: %r vs %r" % (after["density_kg_m3"], MATERIAL_DENSITY))
-    if abs(after["youngs_modulus_Pa"] - float(MATERIAL_E_PA)) > 1e-9 * max(1.0, abs(float(MATERIAL_E_PA))):
-        raise Exception("Young modulus verification failed: %r vs %r" % (after["youngs_modulus_Pa"], MATERIAL_E_PA))
-    if abs(after["poisson_ratio"] - float(MATERIAL_NU)) > 1e-9:
-        raise Exception("Poisson ratio verification failed: %r vs %r" % (after["poisson_ratio"], MATERIAL_NU))
-    RES["material_mode"] = "modified_single_material_in_place"
-    RES["material_requested_label"] = MATERIAL_LABEL
-    RES["material_applied"] = json.dumps(after, ensure_ascii=True, sort_keys=True)
-
-
-def all_analyses():
-    return list(model.GetChildren(DataModelObjectCategory.Analysis, True))
-
-
-def make_selection(ids):
-    selection = ExtAPI.SelectionManager.CreateSelectionInfo(
-        SelectionTypeEnum.GeometryEntities
-    )
-    selection.Ids = [int(item) for item in ids]
-    return selection
-
+@SNIPPET_MAKE_SELECTION_GEOMETRY@
 
 def select_analyses():
     before = all_analyses()
@@ -841,12 +691,7 @@ def set_rs_acceleration(rs, fixed):
         raise Exception(RES["rs_load_state_error"])
 
 
-def configure_mesh():
-    mesh = model.Mesh
-    # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
-    # ElementSize; disable adaptive sizing before assigning ElementSize last.
-    DATA["mesh"] = mesh
-@MESH_GENERATE_BLOCK@
+@SNIPPET_CONFIGURE_MESH@@MESH_GENERATE_BLOCK@
     RES["mesh_generate_return"] = clean(result) if result is not None else "None"
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
@@ -872,12 +717,7 @@ def configure_mesh():
     RES["mesh_statistics"] = json.dumps(info, ensure_ascii=True, sort_keys=True)
 
 
-def result_of(solution, type_name):
-    for child in solution.Children:
-        if kind_of(child) == type_name:
-            return child
-    return None
-
+@SNIPPET_RESULT_OF@
 
 def configure_results(rs):
     solution = rs.Solution
@@ -901,24 +741,7 @@ def configure_results(rs):
         RES["equivalent_stress_type"] = kind_of(stress)
 
 
-def copy_solver_log(analysis, filename):
-    folder = clean(analysis.SolverFilesDirectory)
-    source = os.path.join(folder, "solve.out")
-    if not os.path.isfile(source):
-        raise Exception("solver log missing: %s" % source)
-    fin = open(source, "rb")
-    try:
-        payload = fin.read()
-    finally:
-        fin.close()
-    target = os.path.join(RD, filename)
-    fout = open(target, "wb")
-    try:
-        fout.write(payload)
-    finally:
-        fout.close()
-    RES["copied_" + filename] = str(len(payload))
-
+@SNIPPET_COPY_SOLVER_LOG@
 
 def record_states(prefix):
     RES[prefix + "_modal_state"] = state_of(DATA["modal"])
@@ -1048,36 +871,13 @@ RD = os.path.normpath(r"@ROUND_DIR@")
 OUT = {}
 
 
-def clean(value):
-    try:
-        text = unicode(value)
-    except Exception:
-        text = repr(value)
-    return text.replace(u"\x00", u"").strip()
+@SNIPPET_CLEAN@
 
+@SNIPPET_KIND_OF@
 
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
+@SNIPPET_STATE_OF@
 
-
-def state_of(obj):
-    try:
-        return clean(obj.ObjectState)
-    except Exception:
-        return "?"
-
-
-def write_json(name, data):
-    path = os.path.join(RD, name)
-    fh = open(path, "wb")
-    try:
-        fh.write(json.dumps(data, ensure_ascii=True, sort_keys=True).encode("utf-8"))
-    finally:
-        fh.close()
-
+@SNIPPET_WRITE_JSON_DIRECT@
 
 def main():
     model = ExtAPI.DataModel.Project.Model
@@ -1275,7 +1075,7 @@ def render_modal_shock_setup(
             mesh_options, indent="    ", result_var="result"
         ),
     }
-    script = _SETUP_TEMPLATE
+    script = expand_snippets(_SETUP_TEMPLATE)
     for token, value in replacements.items():
         script = script.replace(token, value)
     leftover = sorted(set(re.findall(r"@[A-Z0-9_]+@", script)))
@@ -1291,7 +1091,7 @@ def render_modal_shock_setup(
 def render_modal_shock_readback() -> str:
     """Render the ASCII IronPython 2.7 readback script."""
 
-    script = _READBACK_TEMPLATE
+    script = expand_snippets(_READBACK_TEMPLATE)
     leftover = sorted(set(re.findall(r"@[A-Z0-9_]+@", script)))
     unexpected = [token for token in leftover if token != "@ROUND_DIR@"]
     if unexpected:
@@ -1316,60 +1116,17 @@ READBACK_NAME = @READBACK_NAME@
 SETUP_TIMEOUT_S = @SETUP_TIMEOUT_S@
 
 
-def log(text):
-    try:
-        fh = open(LOG, "a")
-        fh.write((unicode(text) + u"\n").encode("utf-8"))
-        fh.close()
-    except Exception:
-        pass
+@SNIPPET_LOG@
 
+@SNIPPET_READ_TEXT@
 
-def read_text(path):
-    fh = open(path, "r")
-    try:
-        return fh.read()
-    finally:
-        fh.close()
+@SNIPPET_WRITE_TEXT@
 
+@SNIPPET_WAIT_FOR@
 
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
+@SNIPPET_SYSTEM_NAMES@
 
-
-def wait_for(path, timeout_s):
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        if os.path.isfile(path):
-            return True
-        time.sleep(0.5)
-    return os.path.isfile(path)
-
-
-def system_names():
-    names = []
-    for item in GetAllSystems():
-        names.append(unicode(getattr(item, "Name", item)))
-    return names
-
-
-def log_components(sys_obj, label):
-    for nm in ("Engineering Data", "Geometry", "Model", "Setup", "Solution", "Results", "Parameters"):
-        try:
-            comp = sys_obj.GetComponent(Name=nm)
-            shared = "?"
-            try:
-                shared = unicode(IsComponentShared(Component=comp))
-            except Exception as exc:
-                shared = "ERR " + repr(exc)[:120]
-            log("component %s / %s found shared=%s" % (label, nm, shared))
-        except Exception as exc:
-            log("component %s / %s absent: %s" % (label, nm, repr(exc)[:140]))
-
+@SNIPPET_LOG_COMPONENTS@
 
 def main():
     t0 = time.time()
@@ -1496,7 +1253,7 @@ def render_modal_shock_journal(
         "@READBACK_NAME@": _iron_path(readback_script_name),
         "@SETUP_TIMEOUT_S@": str(int(setup_timeout_s)),
     }
-    journal = _JOURNAL_TEMPLATE
+    journal = expand_snippets(_JOURNAL_TEMPLATE)
     for token, value in replacements.items():
         journal = journal.replace(token, value)
     leftover = sorted(set(re.findall(r"@[A-Z0-9_]+@", journal)))

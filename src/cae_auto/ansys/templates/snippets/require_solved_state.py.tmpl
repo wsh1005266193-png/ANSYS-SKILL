@@ -1,0 +1,4 @@
+def require_solved(obj, label):
+    state = state_of(obj)
+    if state != "Solved":
+        raise Exception("%s is not Solved: %s" % (label, state))

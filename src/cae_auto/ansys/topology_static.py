@@ -32,6 +32,7 @@ from ._iron_helpers import iron_number as _iron_number
 from .mechanical_static import SingleMaterialOverride
 from .mechanical_static_loads import ForceLoad, GravityLoad, PressureLoad, _finite_number, _validate_face_ids
 from .mesh_script import MeshOptions, render_mesh_block
+from .templates.template_engine import expand_snippets
 
 _TOPOLOGY_OBJECTIVES = ("minimize_compliance", "minimize_mass", "minimize_volume")
 _OBJECTIVE_ENUM = {
@@ -177,47 +178,7 @@ MATERIAL_DENSITY = @MATERIAL_DENSITY@
 MATERIAL_XML = @MATERIAL_XML@
 
 
-def _prefer_engineering_data_material(model):
-    if not MATERIAL_ENABLED:
-        return
-    name = MATERIAL_LABEL
-    if not name:
-        return
-    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-    matches = [m for m in materials if unicode(m.Name) == name]
-    if len(matches) == 0:
-        xml_path = os.path.join(RD, "engineering_data_material.xml")
-        fh = open(xml_path, "wb")
-        try:
-            fh.write(unicode(MATERIAL_XML).encode("utf-8"))
-        finally:
-            fh.close()
-        model.Materials.Import(xml_path)
-        try:
-            model.Materials.RefreshMaterials()
-        except Exception:
-            pass
-        materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-        matches = [m for m in materials if unicode(m.Name) == name]
-    if len(matches) != 1:
-        raise Exception(
-            "cannot resolve Engineering Data named material %r (matches=%d)"
-            % (name, len(matches))
-        )
-    bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
-    for body in bodies:
-        body.Material = name
-    try:
-        model.Materials.RefreshMaterials()
-    except Exception:
-        pass
-    assigned = sorted(set([unicode(b.Material) for b in bodies]))
-    if assigned != [name]:
-        raise Exception(
-            "Engineering Data named material assignment mismatch: %r (expected %r)"
-            % (assigned, [name])
-        )
-GRAVITY_ENABLED = @GRAVITY_ENABLED@
+@SNIPPET_PREFER_ENGINEERING_DATA_MATERIAL@GRAVITY_ENABLED = @GRAVITY_ENABLED@
 GRAVITY_ACCEL_VECTOR_M_S2 = @GRAVITY_ACCEL_VECTOR_M_S2@
 FORCE_LOADS = @FORCE_LOADS@
 PRESSURE_LOADS = @PRESSURE_LOADS@
@@ -240,45 +201,21 @@ ERROR_PATH = os.path.join(RD, "mechanical_error.txt")
 WARNINGS = []
 
 
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(unicode(text).encode("utf-8"))
-    finally:
-        fh.close()
-
+@SNIPPET_WRITE_TEXT@
 
 def write_json(path, data):
     write_text(path, json.dumps(data, ensure_ascii=True, sort_keys=True))
 
 
-def to_text(value):
-    try:
-        return unicode(value)
-    except Exception:
-        try:
-            return str(value)
-        except Exception:
-            return "<unprintable>"
-
+@SNIPPET_TO_TEXT@
 
 def clean(value):
     return to_text(value).replace(u"\x00", u"").strip()
 
 
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
+@SNIPPET_KIND_OF@
 
-
-def state_of(obj, attr="ObjectState"):
-    try:
-        return clean(getattr(obj, attr))
-    except Exception:
-        return "?"
-
+@SNIPPET_STATE_OF_ATTR@
 
 def numeric_prefix(raw):
     match = re.match(r"^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)", to_text(raw))
@@ -290,11 +227,7 @@ def numeric_prefix(raw):
     return value
 
 
-def make_selection(ids, selection_enum):
-    selection = ExtAPI.SelectionManager.CreateSelectionInfo(selection_enum)
-    selection.Ids = [int(item) for item in ids]
-    return selection
-
+@SNIPPET_MAKE_SELECTION_ENUM@
 
 def set_field_components(obj, vector, unit):
     try:
@@ -313,16 +246,7 @@ def set_field_components(obj, vector, unit):
         variable.DiscreteValues = [Quantity(float(vector[index]), unit)]
 
 
-def read_load_components(obj, names):
-    out = {}
-    for name in names:
-        try:
-            variable = getattr(obj, name).Output
-            out[name] = [clean(v) for v in list(variable.DiscreteValues)]
-        except Exception as exc:
-            out[name] = "ERR " + repr(exc)
-    return out
-
+@SNIPPET_READ_LOAD_COMPONENTS_CLEAN@
 
 def select_static_analysis(model):
     candidates = []
@@ -379,52 +303,7 @@ def apply_mesh(mesh):
     }
 
 
-def apply_material_override(model, bodies):
-    material_names = sorted(set([unicode(b.Material) for b in bodies]))
-    if len(material_names) != 1:
-        raise RuntimeError("single-material override requires one pre-existing material, got %r" % material_names)
-    materials = list(model.Materials.GetChildren(DataModelObjectCategory.Material, True))
-    matches = [m for m in materials if unicode(m.Name) == material_names[0]]
-    if len(matches) != 1:
-        raise RuntimeError("cannot uniquely resolve material %r (matches=%d)" % (material_names[0], len(matches)))
-    material = matches[0]
-    eda = material.GetEngineeringDataMaterial()
-    mp = eda.MaterialProperties
-    hit_density = False
-    hit_elasticity = False
-    for index in range(int(mp.Count)):
-        prop = mp.Item[index]
-        pname = str(prop.Name)
-        if pname == "Density":
-            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_DENSITY))
-            hit_density = True
-        elif pname == "Elasticity":
-            prop.MaterialPropertyDatas.Item[0].Variables.Item[0].SetDoubleData(0, float(MATERIAL_E_PA))
-            prop.MaterialPropertyDatas.Item[0].Variables.Item[1].SetDoubleData(0, float(MATERIAL_NU))
-            hit_elasticity = True
-    if not hit_density or not hit_elasticity:
-        raise RuntimeError("material property objects missing: density=%s elasticity=%s" % (hit_density, hit_elasticity))
-    model.Materials.RefreshMaterials()
-    as_dict = material.GetAsDictionary()
-    rho = float(as_dict["Density"]["Density"][1][0])
-    ee = as_dict["Isotropic Elasticity"]
-    e_read = float(ee["Young's Modulus"][1][0])
-    nu_read = float(ee["Poisson's Ratio"][1][0])
-    if abs(rho - MATERIAL_DENSITY) > 1e-9 * max(1.0, abs(MATERIAL_DENSITY)):
-        raise RuntimeError("density verification failed: %r vs %r" % (rho, MATERIAL_DENSITY))
-    if abs(e_read - MATERIAL_E_PA) > 1e-9 * max(1.0, abs(MATERIAL_E_PA)):
-        raise RuntimeError("Young modulus verification failed: %r vs %r" % (e_read, MATERIAL_E_PA))
-    if abs(nu_read - MATERIAL_NU) > 1e-9:
-        raise RuntimeError("Poisson ratio verification failed: %r vs %r" % (nu_read, MATERIAL_NU))
-    return {
-        "mode": "modified_single_material_in_place",
-        "requested_label": MATERIAL_LABEL,
-        "workbench_material": unicode(material.Name),
-        "youngs_modulus_Pa": e_read,
-        "poisson_ratio": nu_read,
-        "density_kg_m3": rho,
-    }
-
+@SNIPPET_APPLY_MATERIAL_OVERRIDE@
 
 def apply_gravity_load(analysis):
     gravity = analysis.AddEarthGravity()
@@ -489,35 +368,7 @@ def apply_force_loads(analysis, selection_enum):
     return records
 
 
-def apply_pressure_loads(analysis, selection_enum):
-    records = []
-    for index in range(len(PRESSURE_LOADS)):
-        item = PRESSURE_LOADS[index]
-        face_ids = [int(x) for x in item["face_ids"]]
-        magnitude = float(item["magnitude_Pa"])
-        pressure = analysis.AddPressure()
-        pressure.Location = make_selection(face_ids, selection_enum)
-        pressure.Magnitude = Quantity(magnitude, "Pa")
-        record = {
-            "load_index": index,
-            "load_type": "pressure",
-            "act_constructor": "AddPressure",
-            "face_ids": face_ids,
-            "requested_magnitude_Pa": magnitude,
-            "field_output_readback": read_load_components(pressure, ("Magnitude",)),
-        }
-        for prop in ("DefineBy", "AppliedBy", "LoadedArea"):
-            try:
-                record[prop] = to_text(getattr(pressure, prop))
-            except Exception as exc:
-                record[prop] = "ERR " + repr(exc)
-        try:
-            record["visible_magnitude_readback"] = to_text(pressure.GetPropertyValue("Magnitude"))
-        except Exception as exc:
-            record["visible_magnitude_readback"] = "ERR " + repr(exc)
-        records.append(record)
-    return records
-
+@SNIPPET_APPLY_PRESSURE_LOADS@
 
 def find_or_add_optimization_region(topo):
     region = None
@@ -1060,27 +911,11 @@ RD = os.path.normpath(r"@ROUND_DIR@")
 OUT = {}
 
 
-def clean(value):
-    try:
-        text = unicode(value)
-    except Exception:
-        text = repr(value)
-    return text.replace(u"\x00", u"").strip()
+@SNIPPET_CLEAN@
 
+@SNIPPET_KIND_OF@
 
-def kind_of(obj):
-    try:
-        return clean(obj.GetType().Name)
-    except Exception:
-        return "Object"
-
-
-def state_of(obj):
-    try:
-        return clean(obj.ObjectState)
-    except Exception:
-        return "?"
-
+@SNIPPET_STATE_OF@
 
 def numeric_prefix(raw):
     match = re.match(r"^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)", clean(raw))
@@ -1092,14 +927,7 @@ def numeric_prefix(raw):
     return value
 
 
-def write_json(name, data):
-    path = os.path.join(RD, name)
-    fh = open(path, "wb")
-    try:
-        fh.write(json.dumps(data, ensure_ascii=True, sort_keys=True).encode("utf-8"))
-    finally:
-        fh.close()
-
+@SNIPPET_WRITE_JSON_DIRECT@
 
 try:
     model = ExtAPI.DataModel.Project.Model
@@ -1372,7 +1200,7 @@ def render_topology_static_setup(
         "@MAX_ITERATIONS@": _iron_optional_int(config.max_iterations),
         "@MESH_GENERATE_BLOCK@": render_mesh_block(mesh_options, indent="    "),
     }
-    script = _TOPOLOGY_SETUP_TEMPLATE
+    script = expand_snippets(_TOPOLOGY_SETUP_TEMPLATE)
     for token, value in replacements.items():
         script = script.replace(token, value)
     leftover = sorted(set(re.findall(r"@[A-Z0-9_]+@", script)))
@@ -1385,7 +1213,7 @@ def render_topology_static_setup(
 
 
 def render_topology_static_readback() -> str:
-    script = _TOPOLOGY_READBACK_TEMPLATE
+    script = expand_snippets(_TOPOLOGY_READBACK_TEMPLATE)
     leftover = sorted(set(re.findall(r"@[A-Z0-9_]+@", script)))
     unexpected = [token for token in leftover if token != "@ROUND_DIR@"]
     if unexpected:

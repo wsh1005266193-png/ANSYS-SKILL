@@ -210,41 +210,15 @@ DATA = {}
 
 @SNIPPET_KIND_OF@
 
-def state_of(obj, attr="ObjectState"):
-    try:
-        return clean(getattr(obj, attr))
-    except Exception:
-        return "?"
+@SNIPPET_STATE_OF_ATTR@
 
+@SNIPPET_WRITE_TEXT_CLEAN@
 
-def write_text(path, text):
-    fh = open(path, "wb")
-    try:
-        fh.write(clean(text).encode("utf-8"))
-    finally:
-        fh.close()
+@SNIPPET_WRITE_JSON_MULTILINE@
 
+@SNIPPET_MLOG@
 
-def write_json(name, data):
-    write_text(
-        os.path.join(RD, name),
-        json.dumps(data, ensure_ascii=True, sort_keys=True),
-    )
-
-
-def mlog(text):
-    fh = open(MLOG_PATH, "a")
-    try:
-        fh.write((clean(text) + u"\n").encode("utf-8"))
-    finally:
-        fh.close()
-
-
-def require_solved(obj, label):
-    state = state_of(obj)
-    if state != "Solved":
-        raise Exception("%s is not Solved: %s" % (label, state))
-
+@SNIPPET_REQUIRE_SOLVED_STATE@
 
 def amplitude_is_true(value):
     if value is True:
@@ -266,45 +240,12 @@ def close_enough(a, b, rel=1.0e-6, abs_tol=1.0e-9):
     return abs(float(a) - float(b)) <= max(abs_tol, rel * max(abs(float(a)), abs(float(b))))
 
 
-def material_state(material):
-    data = material.GetAsDictionary()
-    iso = data["Isotropic Elasticity"]
-    return {
-        "workbench_material": clean(material.Name),
-        "youngs_modulus_Pa": float(iso["Young's Modulus"][1][0]),
-        "poisson_ratio": float(iso["Poisson's Ratio"][1][0]),
-        "density_kg_m3": float(data["Density"]["Density"][1][0]),
-    }
-
+@SNIPPET_MATERIAL_STATE@
 
 _LENGTH_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(?:\[([^\]]+)\])?\s*$")
 
 
-def parse_length_mm(raw):
-    try:
-        text = unicode(raw)
-    except Exception:
-        text = str(raw)
-    match = _LENGTH_RE.match(text)
-    if not match:
-        raise Exception("cannot parse mesh.ElementSize readback: %r" % (text,))
-    value = float(match.group(1))
-    if value != value or value == float("inf") or value == float("-inf"):
-        raise Exception("non-finite mesh.ElementSize readback: %r" % (text,))
-    unit = (match.group(2) or "mm").strip().lower()
-    factors = {
-        "m": 1000.0,
-        "mm": 1.0,
-        "cm": 10.0,
-        "um": 0.001,
-        "micron": 0.001,
-        "in": 25.4,
-        "ft": 304.8,
-    }
-    if unit not in factors:
-        raise Exception("unsupported mesh.ElementSize unit %r in %r" % (unit, text))
-    return value * factors[unit]
-
+@SNIPPET_PARSE_LENGTH_MM@
 
 def configure_material(model):
     bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
@@ -388,9 +329,7 @@ def configure_material(model):
     )
 
 
-def all_analyses():
-    return list(model.GetChildren(DataModelObjectCategory.Analysis, True))
-
+@SNIPPET_ALL_ANALYSES@
 
 def select_analyses():
     before = all_analyses()
@@ -484,13 +423,7 @@ def link_modal_to_harmonic(modal, harmonic):
     RES["initial_condition_state"] = state_of(condition)
 
 
-def make_selection(ids):
-    selection = ExtAPI.SelectionManager.CreateSelectionInfo(
-        SelectionTypeEnum.GeometryEntities
-    )
-    selection.Ids = [int(item) for item in ids]
-    return selection
-
+@SNIPPET_MAKE_SELECTION_GEOMETRY@
 
 def configure_geometry(modal):
     bodies = list(model.Geometry.GetChildren(DataModelObjectCategory.Body, True))
@@ -710,12 +643,7 @@ def configure_excitation(harmonic):
         raise Exception("unsupported excitation type %r" % (EXCITATION_TYPE,))
 
 
-def configure_mesh():
-    mesh = model.Mesh
-    # v252 defaults UseAdaptiveSizing=True and then ignores an explicit global
-    # ElementSize; disable adaptive sizing before assigning ElementSize last.
-    DATA["mesh"] = mesh
-@MESH_GENERATE_BLOCK@
+@SNIPPET_CONFIGURE_MESH@@MESH_GENERATE_BLOCK@
     RES["mesh_generate_return"] = clean(result) if result is not None else "None"
     adaptive = mesh.UseAdaptiveSizing
     if adaptive is not False:
@@ -741,12 +669,7 @@ def configure_mesh():
     RES["mesh_statistics"] = json.dumps(info, ensure_ascii=True, sort_keys=True)
 
 
-def result_of(solution, type_name):
-    for child in solution.Children:
-        if kind_of(child) == type_name:
-            return child
-    return None
-
+@SNIPPET_RESULT_OF@
 
 def configure_results(harmonic):
     solution = harmonic.Solution
@@ -781,24 +704,7 @@ def configure_results(harmonic):
         RES["equivalent_stress_amplitude_read"] = clean(amplitude_read)
 
 
-def copy_solver_log(analysis, filename):
-    folder = clean(analysis.SolverFilesDirectory)
-    source = os.path.join(folder, "solve.out")
-    if not os.path.isfile(source):
-        raise Exception("solver log missing: %s" % source)
-    fin = open(source, "rb")
-    try:
-        payload = fin.read()
-    finally:
-        fin.close()
-    target = os.path.join(RD, filename)
-    fout = open(target, "wb")
-    try:
-        fout.write(payload)
-    finally:
-        fout.close()
-    RES["copied_" + filename] = str(len(payload))
-
+@SNIPPET_COPY_SOLVER_LOG@
 
 def record_states(prefix):
     RES[prefix + "_modal_state"] = state_of(DATA["modal"])
@@ -959,25 +865,13 @@ RESULT_KINDS = (
 
 @SNIPPET_KIND_OF@
 
-def state_of(obj):
-    try:
-        return clean(obj.ObjectState)
-    except Exception:
-        return "?"
-
+@SNIPPET_STATE_OF@
 
 def amplitude_is_true(value):
     return clean(value).lower() in ("true", "1")
 
 
-def write_json(name, data):
-    path = os.path.join(RD, name)
-    fh = open(path, "wb")
-    try:
-        fh.write(json.dumps(data, ensure_ascii=True, sort_keys=True).encode("utf-8"))
-    finally:
-        fh.close()
-
+@SNIPPET_WRITE_JSON_DIRECT@
 
 def try_read(prefix, name, getter):
     try:
