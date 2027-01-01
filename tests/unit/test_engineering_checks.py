@@ -10,6 +10,7 @@ import pytest
 from cae_auto.engineering_checks import (
     check_fatigue_binding,
     check_harmonic_inputs,
+    check_modal_mass_participation,
     check_rv_modal_coverage,
     check_static_face_conflicts,
     check_static_reaction_balance,
@@ -381,3 +382,126 @@ def test_transient_source_history_feature_spacing_is_enforced() -> None:
     check_single = check_transient_resolution(single)
     assert check_single is not None
     assert "time_step_coarser_than_source_history" not in check_single["observed"]["issues"]
+    # Research review §4: the threshold record must cite the ANSYS official
+    # ~20-points-per-period criterion and flag min_steps as provisional.
+    assert "ITS=1/(20f)" in check_single["threshold"]["rule_note"]
+    assert "provisional" in check_single["threshold"]["rule_note"]
+
+
+def test_modal_mass_participation_threshold_missing_and_invalid() -> None:
+    """EC8/EN 1998-1 >=90% cumulative effective modal mass per direction."""
+    below = check_modal_mass_participation(
+        {},
+        {"modal_effective_mass_ratios": {"x": 0.93, "y": 0.88, "z": 0.96}},
+    )
+    assert below["check_id"] == "modal.mass_participation"
+    assert below["status"] == "warn"
+    assert below["blocks_adoption"] is True
+    assert below["observed"]["below_threshold"] == ["y"]
+    assert below["threshold"]["min_cumulative_ratio"] == pytest.approx(0.90)
+    assert "EN 1998-1 4.3.3.3.1(3)" in below["threshold"]["basis"]
+    assert "合理性检查" in below["message"]
+    assert "不构成 V&V validation" in below["message"]
+
+    ok = check_modal_mass_participation(
+        {}, {"modal_effective_mass_ratios": {"x": 0.90, "y": 0.95, "z": 0.97}}
+    )
+    assert ok["status"] == "pass"
+    assert ok["blocks_adoption"] is True
+
+    # Flat per-direction keys are also accepted per the documented contract.
+    flat = check_modal_mass_participation(
+        {}, {"modal_effective_mass_ratio_x": 0.95, "modal_effective_mass_ratio_z": 0.91}
+    )
+    assert flat["status"] == "pass"
+    assert flat["observed"]["ratios"] == {"x": 0.95, "z": 0.91}
+
+    # Missing evidence must stay unverified — never a fabricated pass.
+    missing = check_modal_mass_participation({}, {})
+    assert missing["status"] == "unverified"
+    assert missing["blocks_adoption"] is True
+    assert "不视为已合格" in missing["message"]
+    assert check_modal_mass_participation({}, {"modal_frequencies_hz": [1.0]})["status"] == "unverified"
+
+    # Unreadable ratio evidence (out of range / non-numeric) fails closed to
+    # unverified instead of judging only the readable subset.
+    out_of_range = check_modal_mass_participation(
+        {}, {"modal_effective_mass_ratios": {"x": 1.5, "y": 0.95}}
+    )
+    assert out_of_range["status"] == "unverified"
+    assert out_of_range["observed"]["invalid_directions"] == {"x": "1.5"}
+    err_text = check_modal_mass_participation(
+        {}, {"modal_effective_mass_ratios": {"x": "ERR ValueError('no mass')", "y": 0.95}}
+    )
+    assert err_text["status"] == "unverified"
+    assert "x" in err_text["observed"]["invalid_directions"]
+    empty_map = check_modal_mass_participation({}, {"modal_effective_mass_ratios": {}})
+    assert empty_map["status"] == "unverified"
+
+
+def test_modal_mass_participation_wiring_follows_rv_srs_families() -> None:
+    """Family-driven protocol identical to modal.coverage: RV/SRS get the check."""
+    rv_snapshot = {
+        "random_vibration": {
+            "direction": "Z",
+            "psd": [
+                {"frequency_Hz": 20.0, "psd_g2_Hz": 0.002},
+                {"frequency_Hz": 2000.0, "psd_g2_Hz": 0.01},
+            ],
+            "maximum_modes": 6,
+        }
+    }
+    ratios = {"modal_effective_mass_ratios": {"x": 0.93, "y": 0.97, "z": 0.85}}
+    rv_checks = evaluate_engineering_checks(
+        case_snapshot=rv_snapshot,
+        outcome={"metrics": {"modal_frequencies_hz": [500.0, 3500.0], **ratios}},
+        route="static_prestressed_modal_random_vibration",
+    )
+    rv_check = next(item for item in rv_checks if item["check_id"] == "modal.mass_participation")
+    assert rv_check["status"] == "warn"  # z=0.85 below 0.90
+    assert rv_check["blocks_adoption"] is True
+
+    rv_no_data = evaluate_engineering_checks(
+        case_snapshot=rv_snapshot,
+        outcome={"metrics": {"modal_frequencies_hz": [500.0, 3500.0]}},
+        route="static_prestressed_modal_random_vibration",
+    )
+    rv_missing = next(
+        item for item in rv_no_data if item["check_id"] == "modal.mass_participation"
+    )
+    assert rv_missing["status"] == "unverified"
+    assert rv_missing["blocks_adoption"] is True
+
+    srs_snapshot = {
+        "shock": {
+            "kind": "srs",
+            "direction": "Z",
+            "spectrum": [
+                {"frequency_Hz": 20.0, "acceleration_g": 1.0},
+                {"frequency_Hz": 2000.0, "acceleration_g": 5.0},
+            ],
+        }
+    }
+    srs_checks = evaluate_engineering_checks(
+        case_snapshot=srs_snapshot,
+        outcome={"metrics": {"modal_frequencies_hz": [5000.0], **ratios}},
+        route="response_spectrum_srs",
+    )
+    srs_check = next(item for item in srs_checks if item["check_id"] == "modal.mass_participation")
+    assert srs_check["status"] == "warn"
+
+    # Static/thermal routes must NOT gain the modal mass participation check.
+    static_snapshot = {
+        "supports": [{"type": "fixed", "target": "face:F_fixed"}],
+        "loads": [{"type": "force", "target": "face:F_load", "vector_N": [0, 100, 0]}],
+        "selection_rules": {
+            "face:F_fixed": {"mode": "face_ids", "ids": [1]},
+            "face:F_load": {"mode": "face_ids", "ids": [2]},
+        },
+    }
+    static_checks = evaluate_engineering_checks(
+        case_snapshot=static_snapshot,
+        outcome={"metrics": {"reaction_total_N": 100.0, **ratios}},
+        route="static_loads",
+    )
+    assert all(item["check_id"] != "modal.mass_participation" for item in static_checks)

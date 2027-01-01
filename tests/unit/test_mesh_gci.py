@@ -165,12 +165,60 @@ def test_zero_scale_is_fail_closed_for_both_two_and_three_levels() -> None:
 
 def test_p_out_of_band_warns_with_flag_not_fail() -> None:
     # P2-3: observed p=0.8 is outside [0.5*2, 2*2]; stays warn but is explicit.
+    # Oberkampf & Roy recipe (research review §1): the record must also
+    # escalate the safety factor to Fs=3.0 instead of the 3-grid Fs=1.25.
     values = [10 + 4**0.8, 10 + 2**0.8, 11.0]
     rec = evaluate_metric_gci(values, [4.0, 2.0, 1.0], None, p_theory=2.0, tolerance=10.0)
     assert rec["observed_order_p"] == pytest.approx(0.8, abs=1e-6)
     assert rec["p_in_expected_band"] is False
-    assert rec["verdict"] == "warn"
     assert "p_out_of_reasonable_band" in rec["reasons"]
+    assert rec["verdict"] == "warn"
+    assert rec["fs"] == 3.0
+    assert rec["fs_escalated"] is True
+
+
+def test_p_out_of_band_escalation_overrides_lower_requested_fs() -> None:
+    # The escalation must be independent of the caller-requested fs_multi:
+    # both 1.25 and 3.0 requests land on Fs=3.0 with identical GCI numbers,
+    # and a more conservative request (5.0) is never loosened.
+    values = [10 + 4**0.8, 10 + 2**0.8, 11.0]
+    rec_125 = evaluate_metric_gci(
+        values, [4.0, 2.0, 1.0], None, p_theory=2.0, tolerance=10.0, fs_multi=1.25
+    )
+    rec_300 = evaluate_metric_gci(
+        values, [4.0, 2.0, 1.0], None, p_theory=2.0, tolerance=10.0, fs_multi=3.0
+    )
+    rec_500 = evaluate_metric_gci(
+        values, [4.0, 2.0, 1.0], None, p_theory=2.0, tolerance=10.0, fs_multi=5.0
+    )
+    for rec in (rec_125, rec_300):
+        assert rec["fs"] == 3.0
+        assert rec["fs_escalated"] is True
+        assert rec["gci_fine_pct"] == pytest.approx(rec_125["gci_fine_pct"])
+    # A more conservative request wins numerically (max(fs_multi, 3.0)) and is
+    # still flagged as already-conservative so no layer may "recompute" it
+    # down to 3.0.
+    assert rec_500["fs"] == 5.0
+    assert rec_500["fs_escalated"] is True
+    assert rec_500["gci_fine_pct"] > rec_125["gci_fine_pct"]
+
+
+def test_in_band_p_keeps_requested_fs_and_no_escalation() -> None:
+    # NASA/Celik three-grid example: p=1.7862 stays inside [1.0, 4.0], so the
+    # base 3-grid Fs=1.25 must survive untouched (no spurious escalation).
+    rec = evaluate_metric_gci(
+        [0.96178, 0.96854, 0.97050],
+        [2.0, 1.0, 0.5],
+        None,
+        p_theory=2.0,
+        tolerance=0.05,
+        role="primary",
+    )
+    assert rec["p_in_expected_band"] is True
+    assert "p_out_of_reasonable_band" not in rec["reasons"]
+    assert rec["fs"] == 1.25
+    assert rec["fs_escalated"] is False
+    assert rec["verdict"] == "pass"
 
 
 def test_small_fine_value_uses_scale_normalizer_and_warns() -> None:
@@ -201,6 +249,9 @@ def test_summarize_roles_and_grade() -> None:
     summary = summarize_gci(by_metric)
     assert summary["grade"] == "pass"
     assert summary["gci_converged"] is True
+    # V&V wording (research review §2): GCI covers discretization uncertainty
+    # only — never model/material/load error — and the scope must be explicit.
+    assert summary["uncertainty_scope"] == "discretization_only"
     assert summary["primary_metrics"] == ["max_total_deformation_m"]
     assert summary["secondary_metrics"] == ["strain_energy_J"]
     assert summary["diagnostic_metrics"] == ["max_equivalent_stress_Pa"]
@@ -210,5 +261,7 @@ def test_summarize_roles_and_grade() -> None:
     only_diag = summarize_gci({"max_equivalent_stress_Pa": {"role": "diagnostic", "verdict": "fail"}})
     assert only_diag["grade"] == "unknown"
     assert only_diag["gci_converged"] is None
+    assert only_diag["uncertainty_scope"] == "discretization_only"
     empty = summarize_gci({})
     assert empty["grade"] == "unknown"
+    assert empty["uncertainty_scope"] == "discretization_only"

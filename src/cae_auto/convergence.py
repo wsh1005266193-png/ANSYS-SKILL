@@ -749,11 +749,19 @@ def _select_multilevel_fs(
 ) -> dict[str, Any]:
     """Apply Celik Fs selection for >=3 levels when asymptoticity is not shown.
 
-    gci.evaluate_metric_gci defaults ``fs_multi=1.25`` and only warns when the
-    asymptotic ratio leaves [0.9, 1.1].  Celik recommends ``Fs=3`` when the
-    grids are not demonstrably asymptotic; recompute with 3.0 so GCI is not
-    underestimated.  The heavier GCI only changes magnitude, not the fail/warn
-    verdict gate (reasons already include ``asymptotic_ratio_out_of_band``).
+    Two conservative-amplification layers, kept mutually exclusive so the
+    safety factor is never applied twice (research review §1):
+
+    - Layer 1 (gci.evaluate_metric_gci): when the observed order p leaves the
+      reasonable band around p_theory, the Oberkampf & Roy recipe escalates
+      ``fs`` to 3.0 directly and the record carries ``fs_escalated=True``.
+      This layer must not recompute (it would be a no-op) nor report the
+      escalation as an additional step.
+    - Layer 2 (here): only when p stays inside the reasonable band but the
+      grids are not demonstrably asymptotic (Celik recommends Fs=3 for
+      non-asymptotic grid sets), recompute the GCI with ``fs_multi=3.0``.
+      The heavier GCI only changes magnitude, not the fail/warn verdict gate
+      (reasons already include ``asymptotic_ratio_out_of_band``).
     """
     if (
         record.get("gci_fine_pct") is None
@@ -765,6 +773,14 @@ def _select_multilevel_fs(
         compiled = dict(record)
         compiled["fs_selected"] = compiled.get("fs", 1.25)
         compiled["fs_selection_reason"] = "asymptotic_ratio_in_band"
+        return compiled
+    if record.get("fs_escalated") is True:
+        # Layer 1 already applied the conservative Fs>=3 (p out of reasonable
+        # band, Oberkampf & Roy); recompute would change nothing and must not
+        # be reported as a second amplification.
+        compiled = dict(record)
+        compiled["fs_selected"] = compiled.get("fs", 3.0)
+        compiled["fs_selection_reason"] = "p_out_of_reasonable_band_fs_three"
         return compiled
     recomputed = evaluate_metric_gci(
         values,
@@ -833,7 +849,12 @@ def _build_gci_block(
         "config": {
             "tolerance": tolerance,
             "fs_multi": 1.25,
+            # Non-asymptotic recompute (layer 2, this module) and the
+            # p-out-of-band escalation (layer 1, gci.evaluate_metric_gci /
+            # Oberkampf & Roy) both land on 3.0; the two layers are mutually
+            # exclusive in _select_multilevel_fs.
             "fs_multi_non_asymptotic": 3.0,
+            "fs_multi_p_out_of_band": 3.0,
             "fs_two": 3.0,
             "min_r": 1.3,
             "asym_band": [0.9, 1.1],

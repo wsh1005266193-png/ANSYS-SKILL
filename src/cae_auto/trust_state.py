@@ -86,7 +86,13 @@ _FLAG_REASONS: dict[str, str] = {
     "solution_not_solved": "分析/求解状态不是 Solved",
     "mesh_quality_failed": "网格质量门未通过",
     "convergence_failed": "关联的网格收敛研究未通过",
-    "engineering_check_failed": "工程合理性检查失败且阻断采用",
+    # Engineering-check wording (research review §2): these are engineering
+    # plausibility/sanity checks over declared inputs and read-back evidence;
+    # they never constitute V&V validation (no experimental comparison, no
+    # model-form accuracy estimate).
+    "engineering_check_failed": "工程合理性检查（sanity check，不构成 V&V validation）失败且阻断采用",
+    "engineering_check_warn": "工程合理性检查（sanity check，不构成 V&V validation）告警",
+    "engineering_check_unverified": "工程合理性检查（sanity check，不构成 V&V validation）未验证，不视为已合格",
     "unsupported_or_unconfirmed_contact": "存在未确认或不支持的接触界面",
     "material_input_invalid": "材料输入非法（如未知牌号/错误物性）",
     "geometry_gate_stale": "几何与 study 绑定已过期（模型/盘点/工况变化）",

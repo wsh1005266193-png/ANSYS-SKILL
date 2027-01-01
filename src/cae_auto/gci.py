@@ -15,6 +15,14 @@ EPS_ZERO_REL = 1e-12
 RHO_TOL = 1e-9
 P_MAX = 50.0
 
+# Oberkampf & Roy (via Roache's discussion of Richardson factors of safety,
+# see docs/reviews/EXTERNAL_RESEARCH_20270101.md §1): when the observed order
+# p deviates far from the theoretical order, the Richardson error estimate is
+# not trustworthy and the conservative safety factor Fs=3 must replace the
+# 3-grid Fs=1.25 (~95% coverage).  Applied as max(fs_multi, 3.0) so a caller
+# requesting an even more conservative factor is never loosened.
+FS_ORDER_OUT_OF_BAND = 3.0
+
 
 def _order_result(
     *,
@@ -218,8 +226,15 @@ def evaluate_metric_gci(
     fs_two: float = 3.0,
     min_r: float = 1.3,
     warn_r: float = 1.1,
+    # asym_lo/asym_hi: Celik 2008 / ASME V&V 20 target the grid-convergence
+    # AR (oscillation ratio) check at 0.95–1.05; this repo keeps a wider
+    # 0.9–1.1 warn band (AR outside the band never allows verdict=pass).
     asym_lo: float = 0.9,
     asym_hi: float = 1.1,
+    # p_band: Oberkampf & Roy prescribe Fs=3 once |p_observed - p_theory|
+    # exceeds ~10% of p_theory; this repo uses the wider (0.5, 2.0) x p_theory
+    # reasonable band and escalates Fs to 3.0 (FS_ORDER_OUT_OF_BAND) when the
+    # observed order leaves it (verdict stays warn, never hard fail).
     p_band: tuple[float, float] = (0.5, 2.0),
     role: str = "secondary",
 ) -> dict[str, Any]:
@@ -234,6 +249,14 @@ def evaluate_metric_gci(
     - ``crosses_zero`` / ``p_out_of_reasonable_band`` / ``normalization_fallback``
       stay soft reasons (``warn``) rather than hard fail: the verdict cannot be
       ``pass`` and ``reasons`` records why the GCI number is not trustworthy.
+    - ``p_out_of_reasonable_band`` additionally escalates the safety factor to
+      ``FS_ORDER_OUT_OF_BAND`` (3.0, Oberkampf & Roy recipe) via
+      ``max(fs_multi, 3.0)``; the record carries ``fs_escalated=True`` —
+      meaning the GCI numbers already embed the conservative factor (also
+      True when the caller requested an even higher factor) — and the GCI is
+      computed with the escalated factor so a misleading order never
+      yields an underestimated GCI.  The verdict gate itself is unchanged
+      (warn, not fail) — the escalation only widens the reported uncertainty.
     """
     values = [_finite(v) for v in values_coarse_to_fine]
     sizes = [_finite(v) for v in sizes_coarse_to_fine]
@@ -348,10 +371,23 @@ def evaluate_metric_gci(
             return base
         p = float(order["p"])
         p_in_band = bool(p_band[0] * p_theory <= p <= p_band[1] * p_theory)
+        fs_used = float(fs_multi)
+        fs_escalated = False
         if not p_in_band:
             # P2-3: out-of-band p is a warning (not hard fail by policy); the
             # record carries p_in_expected_band=False and never reaches pass.
             reasons.append("p_out_of_reasonable_band")
+            # Oberkampf & Roy recipe (research review §1): an observed order
+            # far from p_theory makes the Richardson estimate unreliable, so
+            # the conservative Fs=3 must be used instead of Fs=1.25.  max()
+            # keeps any caller-requested more conservative factor.
+            fs_used = max(float(fs_multi), FS_ORDER_OUT_OF_BAND)
+            # True whenever the out-of-band rule kept the applied factor at or
+            # above FS_ORDER_OUT_OF_BAND: the recorded GCI numbers already
+            # embed the conservative factor, so downstream consumers (e.g.
+            # convergence._select_multilevel_fs) must never amplify again —
+            # recomputing with 3.0 could only LOWER a more conservative value.
+            fs_escalated = fs_used >= FS_ORDER_OUT_OF_BAND
         if r21 < warn_r or r32 < warn_r:
             reasons.append("refinement_ratio_too_small")
         elif r21 < min_r or r32 < min_r:
@@ -366,8 +402,8 @@ def evaluate_metric_gci(
             e_a21 = abs(eps21) / denom
             norm32 = abs(phi2) if abs(phi2) > 1e-8 * scale else scale
             e_a32 = abs(eps32) / norm32 if norm32 > 0.0 else float("inf")
-            gci_fine_pct = fs_multi * e_a21 / denom21 * 100.0
-            gci_mid_pct = fs_multi * e_a32 / denom32 * 100.0
+            gci_fine_pct = fs_used * e_a21 / denom21 * 100.0
+            gci_mid_pct = fs_used * e_a32 / denom32 * 100.0
             extrapolated = (rp21 * phi1 - phi2) / denom21
             asymptotic_ratio = (
                 gci_mid_pct / (rp21 * gci_fine_pct)
@@ -380,7 +416,8 @@ def evaluate_metric_gci(
                 {
                     "observed_order_p": p,
                     "p_in_expected_band": p_in_band,
-                    "fs": fs_multi,
+                    "fs": fs_used,
+                    "fs_escalated": fs_escalated,
                     "gci_fine_pct": None,
                     "gci_mid_pct": None,
                     "asymptotic_ratio": None,
@@ -396,7 +433,8 @@ def evaluate_metric_gci(
                 {
                     "observed_order_p": p,
                     "p_in_expected_band": p_in_band,
-                    "fs": fs_multi,
+                    "fs": fs_used,
+                    "fs_escalated": fs_escalated,
                     "gci_fine_pct": None,
                     "gci_mid_pct": None,
                     "asymptotic_ratio": None,
@@ -435,7 +473,8 @@ def evaluate_metric_gci(
                 "observed_order_p": p,
                 "p_source": "observed",
                 "p_in_expected_band": p_in_band,
-                "fs": fs_multi,
+                "fs": fs_used,
+                "fs_escalated": fs_escalated,
                 "gci_fine_pct": gci_fine_pct,
                 "gci_mid_pct": gci_mid_pct,
                 "asymptotic_ratio": asymptotic_ratio,
@@ -530,7 +569,14 @@ _SEVERITY = {"pass": 0, "unknown": 1, "warn": 2, "fail": 3}
 
 
 def summarize_gci(by_metric: Mapping[str, Mapping[str, Any]], *, qoi_metrics: Sequence[str] | None = None) -> dict[str, Any]:
-    """Aggregate per-metric verdicts into a single grade (primary metrics govern)."""
+    """Aggregate per-metric verdicts into a single grade (primary metrics govern).
+
+    ``uncertainty_scope`` is always ``"discretization_only"``: GCI quantifies
+    the discretization (solution verification) uncertainty only; model form,
+    material property, load and other input uncertainties are explicitly out
+    of scope (Celik 2008 / ASME V&V 20, research review §2).  GCI numbers in
+    this module are solution-verification evidence, not V&V validation.
+    """
     metrics = dict(by_metric)
     primary: list[str] = []
     secondary: list[str] = []
@@ -557,6 +603,7 @@ def summarize_gci(by_metric: Mapping[str, Mapping[str, Any]], *, qoi_metrics: Se
         return {
             "grade": "unknown",
             "gci_converged": None,
+            "uncertainty_scope": "discretization_only",
             "primary_metrics": [],
             "secondary_metrics": [],
             "diagnostic_metrics": [],
@@ -599,6 +646,7 @@ def summarize_gci(by_metric: Mapping[str, Mapping[str, Any]], *, qoi_metrics: Se
     return {
         "grade": grade,
         "gci_converged": gci_converged,
+        "uncertainty_scope": "discretization_only",
         "primary_metrics": primary,
         "secondary_metrics": secondary,
         "diagnostic_metrics": diagnostic,

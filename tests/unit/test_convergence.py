@@ -1116,9 +1116,19 @@ def test_effective_refinement_unavailable_fails_closed(
     assert result["gci_converged"] is False
 
 
-def test_multilevel_non_asymptotic_recomputes_with_fs_three(
+def test_multilevel_p_out_of_band_uses_gci_fs_three_without_recompute(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Semantics update (research review §1): the observed order of
+    # [0.9, 1.2, 1.0] is p=log2(1.5)≈0.585 — OUTSIDE [0.5,2.0]x2 — so the
+    # conservative Fs=3 now comes from the gci layer itself (Oberkampf & Roy
+    # recipe, fs_escalated=True) instead of a convergence-layer recompute.
+    # The old assertion `fs_selection_reason == "asymptotic_ratio_out_of_band"`
+    # no longer applies: the asymptotic ratio is still out of band, but the
+    # amplification is already done by gci.evaluate_metric_gci, so
+    # _select_multilevel_fs must NOT recompute/report a second amplification
+    # (reason "p_out_of_reasonable_band_fs_three").  Fail-closed direction is
+    # preserved: the verdict stays warn, GCI is computed with the heavier Fs.
     from cae_auto.gci import evaluate_metric_gci
 
     case_path, _ = _write_case(tmp_path)
@@ -1144,12 +1154,18 @@ def test_multilevel_non_asymptotic_recomputes_with_fs_three(
         decision_mode="gci",
     )
     rec = result["gci"]["by_metric"]["max_total_deformation_m"]
+    assert rec["observed_order_p"] == pytest.approx(0.5849625, abs=1e-6)
+    assert rec["p_in_expected_band"] is False
+    assert "p_out_of_reasonable_band" in rec["reasons"]
     assert rec["asymptotic_ratio"] is not None
     assert not 0.9 <= rec["asymptotic_ratio"] <= 1.1
-    assert rec["fs"] == 3.0
-    assert rec["fs_selected"] == 3.0
-    assert rec["fs_selection_reason"] == "asymptotic_ratio_out_of_band"
     assert "asymptotic_ratio_out_of_band" in rec["reasons"]
+    assert rec["fs"] == 3.0
+    assert rec["fs_escalated"] is True
+    assert rec["fs_selected"] == 3.0
+    assert rec["fs_selection_reason"] == "p_out_of_reasonable_band_fs_three"
+    # Warn, not hard fail: the escalation widens the reported uncertainty.
+    assert rec["verdict"] == "warn"
     expected = evaluate_metric_gci(
         values,
         sizes,
@@ -1159,7 +1175,7 @@ def test_multilevel_non_asymptotic_recomputes_with_fs_three(
         fs_multi=3.0,
         role="primary",
     )
-    old_fs = evaluate_metric_gci(
+    lower_request = evaluate_metric_gci(
         values,
         sizes,
         elements,
@@ -1168,7 +1184,75 @@ def test_multilevel_non_asymptotic_recomputes_with_fs_three(
         fs_multi=1.25,
         role="primary",
     )
+    # The gci-layer escalation dominates any lower requested fs_multi and is
+    # not amplified again by the convergence layer (no double application).
     assert rec["gci_fine_pct"] == pytest.approx(expected["gci_fine_pct"])
+    assert lower_request["fs"] == 3.0
+    assert lower_request["gci_fine_pct"] == pytest.approx(rec["gci_fine_pct"])
+    assert result["gci"]["config"]["fs_multi_non_asymptotic"] == 3.0
+    assert result["gci"]["config"]["fs_multi_p_out_of_band"] == 3.0
+
+
+def test_multilevel_in_band_non_asymptotic_recomputes_fs_one25_to_three(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # p stays INSIDE the reasonable band (fixed point at 1.2 for r21=3, r32=2)
+    # but the grids are not demonstrably asymptotic (AR = phi1/phi2 = 0.833 is
+    # outside [0.9, 1.1]); only then does the convergence layer still recompute
+    # the GCI from Fs=1.25 to Fs=3.0 (Celik non-asymptotic guidance).
+    from cae_auto.gci import evaluate_metric_gci
+
+    case_path, _ = _write_case(tmp_path)
+    sizes = [4.0, 1.4, 1.0]
+    elements = [1000, 8000, 216000]
+    # Effective ratios derived from element counts (Celik h=(1/N)^(1/3)):
+    # r21 = (fine/mid)^(1/3) = (216000/8000)^(1/3) = 3, r32 = (mid/coarse)^(1/3)
+    # = (8000/1000)^(1/3) = 2.  rho below is the exact Celik fixed point at
+    # p=1.2 (in band [0.5,2.0]x2) for that r21/r32 pair.
+    eps21 = 20.0
+    rho = 3.0**1.2 * (2.0**1.2 - 1.0) / (3.0**1.2 - 1.0)
+    values = [120.0 + rho * eps21, 120.0, 100.0]  # coarse -> fine
+    _install_fake_run_case(
+        monkeypatch,
+        metrics_by_level={
+            level: {
+                "max_total_deformation_m": value,
+                "mesh_elements": elements[level - 1],
+            }
+            for level, value in enumerate(values, start=1)
+        },
+    )
+    result = run_mesh_convergence(
+        case_path,
+        run_id="convFs3InBand",
+        run_root=tmp_path / "runs",
+        sizes=sizes,
+        tolerance=1.0,
+        decision_mode="gci",
+    )
+    rec = result["gci"]["by_metric"]["max_total_deformation_m"]
+    assert rec["observed_order_p"] == pytest.approx(1.2, abs=1e-4)
+    assert rec["p_in_expected_band"] is True
+    assert "p_out_of_reasonable_band" not in rec["reasons"]
+    assert rec["asymptotic_ratio"] is not None
+    assert not 0.9 <= rec["asymptotic_ratio"] <= 1.1
+    assert "asymptotic_ratio_out_of_band" in rec["reasons"]
+    assert rec["fs"] == 3.0
+    assert rec["fs_escalated"] is False
+    assert rec["fs_selected"] == 3.0
+    assert rec["fs_selection_reason"] == "asymptotic_ratio_out_of_band"
+    assert rec["verdict"] == "warn"
+    old_fs = evaluate_metric_gci(
+        values,
+        sizes,
+        elements,
+        p_theory=2.0,
+        tolerance=1.0,
+        fs_multi=1.25,
+        role="primary",
+    )
+    assert old_fs["fs"] == 1.25
+    assert old_fs["fs_escalated"] is False
     assert rec["gci_fine_pct"] == pytest.approx(old_fs["gci_fine_pct"] * (3.0 / 1.25))
     assert rec["gci_fine_pct"] > old_fs["gci_fine_pct"]
     assert result["gci"]["config"]["fs_multi_non_asymptotic"] == 3.0

@@ -13,6 +13,13 @@ Each check follows the uniform protocol::
       "blocks_adoption": bool,
     }
 
+Scope statement (V&V wording, research review §2): every check in this module
+is an engineering **plausibility/sanity check** over declared inputs and
+read-back evidence.  It is **not** V&V validation — no experimental data is
+compared and no model-form accuracy is quantified; a ``pass`` here must never
+be presented as "validated".  Formal validation stays a human engineering
+judgement recorded via adoption ``scope``/``reviewer``.
+
 Tolerances are provisional defaults per analysis family/unit system (documented
 in docs/adr/0008-engineering-checks-and-tolerances.md); they are not a global
 percentage and must be calibrated against real v252 runs before advertising
@@ -29,8 +36,18 @@ from cae_auto.quantity import parse_quantity
 
 DEFAULT_TOLERANCES: dict[str, float] = {
     # Provisional per-family defaults; override via ``tolerances`` argument.
+    # static_reaction_relative=0.01 / thermal_energy_relative=0.05: no
+    # authoritative standard clause found (NAFEMS/ASME publish no public
+    # numeric values; research review §4) — provisional per ADR 0008, to be
+    # calibrated against real v252 runs; do not advertise automatic acceptance
+    # before calibration.
     "static_reaction_relative": 0.01,
     "thermal_energy_relative": 0.05,
+    # transient_min_steps=10: no standard source either.  The ANSYS official
+    # criterion is frequency based (~20 points per response period,
+    # ITS = 1/(20f), ansyshelp ds_guidelines_int_time; step loads may need
+    # 1/(180f)); 10 steps is only a conservative catch-all lower bound for
+    # cases without any usable frequency/feature information.
     "transient_min_steps": 10.0,
 }
 
@@ -824,6 +841,121 @@ def check_rv_modal_coverage(
     )
 
 
+def check_modal_mass_participation(
+    case_snapshot: Mapping[str, Any],
+    metrics: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Cumulative effective modal mass participation per direction (EC8).
+
+    Criterion (EN 1998-1 4.3.3.3.1(3) / EC8, research review §3): the
+    extracted modes shall together capture at least 90% of the total body
+    mass for every excitation direction — or, equivalently, all modes whose
+    effective modal mass exceeds 5% of the total must be included.  This
+    check implements the cumulative-ratio form; the >5% mode-listing form
+    needs per-mode data the pipeline does not read back yet, so it is not
+    attempted here.
+
+    Input contract for ``metrics`` — the current solver readback emits **no**
+    such key yet (repo-wide search found only ``modal_frequencies_hz``), so
+    until post-processing starts producing them this check stays
+    ``unverified`` and never fabricates a qualified pass:
+
+    - ``modal_effective_mass_ratios``: mapping direction -> cumulative
+      effective modal mass ratio within (0, 1], e.g.
+      ``{"x": 0.93, "y": 0.88, "z": 0.97}``;
+    - alternatively the flat keys ``modal_effective_mass_ratio_x`` /
+      ``modal_effective_mass_ratio_y`` / ``modal_effective_mass_ratio_z``
+      carrying the same per-direction cumulative ratios.
+
+    Missing or unreadable evidence => ``unverified`` (blocks_adoption=True);
+    any direction below the threshold => ``warn`` (blocks_adoption=True).
+    """
+    threshold = 0.90
+    directions: dict[str, Any] = {}
+    raw_map = metrics.get("modal_effective_mass_ratios")
+    if isinstance(raw_map, Mapping):
+        directions.update(raw_map)
+    for suffix in ("x", "y", "z"):
+        key = f"modal_effective_mass_ratio_{suffix}"
+        if key in metrics and suffix not in directions:
+            directions[suffix] = metrics[key]
+    inputs = ["metrics.modal_effective_mass_ratios"]
+    if not directions:
+        return _check(
+            "modal.mass_participation",
+            "unverified",
+            inputs=inputs,
+            message=(
+                "缺少每方向累计有效模态质量占比证据"
+                "（modal_effective_mass_ratios / modal_effective_mass_ratio_*），"
+                "无法核对 EC8/EN 1998-1 ≥90% 判据；不视为已合格"
+            ),
+            blocks_adoption=True,
+        )
+    observed_ratios: dict[str, float] = {}
+    invalid: dict[str, str] = {}
+    for direction, value in sorted(directions.items(), key=lambda item: str(item[0])):
+        parsed = _finite(value)
+        if parsed is None or parsed <= 0.0 or parsed > 1.0001:
+            invalid[str(direction)] = repr(value)
+            continue
+        observed_ratios[str(direction)] = parsed
+    if invalid or not observed_ratios:
+        # Partially unreadable evidence cannot prove full per-direction
+        # compliance; fail closed to unverified instead of judging the
+        # readable subset only.
+        return _check(
+            "modal.mass_participation",
+            "unverified",
+            inputs=inputs,
+            observed={
+                "ratios": observed_ratios,
+                "invalid_directions": invalid,
+            },
+            message=(
+                "有效模态质量占比存在无法解析为 (0,1] 比例的方向，"
+                "不能判定覆盖率"
+            ),
+            blocks_adoption=True,
+        )
+    below = {
+        direction: ratio
+        for direction, ratio in observed_ratios.items()
+        if ratio < threshold
+    }
+    threshold_block = {
+        "min_cumulative_ratio": threshold,
+        "basis": "EN 1998-1 4.3.3.3.1(3): cumulative effective modal mass >= 90% per direction",
+    }
+    if below:
+        return _check(
+            "modal.mass_participation",
+            "warn",
+            inputs=inputs,
+            observed={"ratios": observed_ratios, "below_threshold": sorted(below)},
+            threshold=threshold_block,
+            message=(
+                "模态有效质量占比不足（合理性检查，不构成 V&V validation）："
+                + ", ".join(
+                    f"{direction}={ratio:.4g}" for direction, ratio in sorted(below.items())
+                )
+                + " 低于 0.90；建议增加提取模态数或复核方向参与质量"
+            ),
+            blocks_adoption=True,
+        )
+    return _check(
+        "modal.mass_participation",
+        "pass",
+        inputs=inputs,
+        observed={"ratios": observed_ratios},
+        threshold=threshold_block,
+        message=(
+            "各方向累计有效模态质量占比 ≥0.90（合理性检查，不构成 V&V validation）"
+        ),
+        blocks_adoption=True,
+    )
+
+
 def check_dynamic_frequency_band(
     case_snapshot: Mapping[str, Any],
     metrics: Mapping[str, Any],
@@ -1034,6 +1166,10 @@ def check_transient_resolution(case_snapshot: Mapping[str, Any]) -> dict[str, An
         if spacings and time_step > max(spacings) + 1e-12:
             issues.append("time_step_coarser_than_source_history")
     if steps < DEFAULT_TOLERANCES["transient_min_steps"]:
+        # No authoritative source for a fixed step count; the ANSYS official
+        # criterion is ITS = 1/(20f) (~20 points per response period).  This
+        # 10-step floor is only a conservative catch-all when no response
+        # frequency or feature spacing is available.
         issues.append(f"too_few_steps:{steps:.4g}")
     status = "fail" if any(
         item.startswith("history_end_exceeds") for item in issues
@@ -1051,6 +1187,14 @@ def check_transient_resolution(case_snapshot: Mapping[str, Any]) -> dict[str, An
         threshold={
             "min_steps": DEFAULT_TOLERANCES["transient_min_steps"],
             "rule": "time_step <= excitation/history feature spacing",
+            # Research review §4: ANSYS Help ds_guidelines_int_time prescribes
+            # ~20 points per response period (ITS = 1/(20f)); the numeric
+            # min_steps floor itself has no standard source and stays
+            # provisional (ADR 0008) pending v252 calibration.
+            "rule_note": (
+                "ANSYS 官方准则：响应频率每周期约 20 点（ITS=1/(20f)）；"
+                "min_steps=10 无标准出处，仅为保守兜底下限（provisional）"
+            ),
         },
         message=(
             "瞬态时间步分辨率/时间表边界检查通过"
@@ -1157,7 +1301,15 @@ def evaluate_engineering_checks(
     inventory: Mapping[str, Any] | None = None,
     tolerances: Mapping[str, float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Evaluate the minimal engineering sanity checks for the route/family."""
+    """Evaluate the minimal engineering sanity checks for the route/family.
+
+    All returned checks are plausibility/sanity checks over declared inputs
+    and read-back evidence; they are not V&V validation (see module
+    docstring).  ``modal.mass_participation`` follows the same family-driven
+    protocol as ``modal.coverage``: appended whenever the case is
+    random-vibration/response-spectrum driven, ``unverified`` while the
+    effective-mass readback keys are absent (never fabricated as qualified).
+    """
     snapshot = case_snapshot if isinstance(case_snapshot, Mapping) else {}
     outcome_map = outcome if isinstance(outcome, Mapping) else {}
     metrics = outcome_map.get("metrics") if isinstance(outcome_map.get("metrics"), Mapping) else {}
@@ -1200,6 +1352,8 @@ def evaluate_engineering_checks(
 
     if "random_vibration" in families:
         checks.append(check_rv_modal_coverage(snapshot, metrics))
+    if "random_vibration" in families or "srs" in families:
+        checks.append(check_modal_mass_participation(snapshot, metrics))
     band_check = check_dynamic_frequency_band(snapshot, metrics, route=route)
     if band_check is not None:
         checks.append(band_check)
@@ -1224,6 +1378,7 @@ __all__ = [
     "check_thermal_temperature_range",
     "check_thermal_energy_balance",
     "check_rv_modal_coverage",
+    "check_modal_mass_participation",
     "check_dynamic_frequency_band",
     "check_harmonic_inputs",
     "check_transient_resolution",

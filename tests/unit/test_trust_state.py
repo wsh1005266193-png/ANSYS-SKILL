@@ -379,6 +379,54 @@ def test_engineering_check_fail_with_scope_cannot_be_limited() -> None:
     assert any("rejected" in item for item in errors)
 
 
+def test_engineering_check_reasons_declare_sanity_check_not_validation() -> None:
+    """V&V wording (research review §2): engineering checks are sanity checks,
+    never V&V validation — the reasons must carry that scope statement for the
+    fatal reason and for every per-check warn/unverified flag."""
+
+    def _check(check_id: str, status: str) -> dict[str, Any]:
+        return {
+            "check_id": check_id,
+            "status": status,
+            "inputs": ["case.x"],
+            "observed": {},
+            "threshold": {},
+            "evidence": [],
+            "message": "test",
+            "blocks_adoption": True,
+        }
+
+    state = evaluate_trust_state(
+        execution="succeeded",
+        numerical="verified",
+        mesh="passed",
+        convergence="passed",
+        acceptance_basis="provided",
+        engineering_checks=[
+            _check("static.reaction_balance", "fail"),
+            _check("modal.mass_participation", "warn"),
+            _check("transient.resolution", "unverified"),
+        ],
+        geometry_gate="passed",
+        contact_state="not_applicable",
+        material_state="verified",
+    )
+    assert "engineering_check_failed" in state["fatal_flags"]
+    assert "engineering_check_failed:static.reaction_balance" in state["unresolved_flags"]
+    assert "engineering_check_warn:modal.mass_participation" in state["unresolved_flags"]
+    assert "engineering_check_unverified:transient.resolution" in state["unresolved_flags"]
+    declared = [r for r in state["reasons"] if "不构成 V&V validation" in r]
+    assert len(declared) >= 3, state["reasons"]
+    for reason in declared:
+        assert "合理性检查" in reason
+        assert "sanity check" in reason
+    # The fatal reason itself must not read like a validation statement.
+    assert any(
+        "工程合理性检查（sanity check，不构成 V&V validation）失败且阻断采用" == r
+        for r in state["reasons"]
+    )
+
+
 # ---- material grading (B-01 acceptance) ----
 
 @pytest.fixture(scope="module")

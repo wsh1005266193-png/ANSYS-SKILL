@@ -28,6 +28,13 @@ def resolve_rv_modal_plan(rv: Any, *, legacy_default: int = 6) -> ModalPlan:
     if getattr(rv, "psd", None) is None or len(rv.psd) == 0:
         raise ValueError("random_vibration.psd 不能为空")
     psd_max = max(float(point.frequency_Hz) for point in rv.psd)
+    # coverage_factor=1.5 (required band = PSD max x 1.5) is an engineering
+    # heuristic with no known standard basis (research review §3, "未找到标准
+    # 依据").  The primary modal-coverage criterion should be the cumulative
+    # effective modal mass participation >= 0.90 per direction
+    # (EC8 / EN 1998-1 4.3.3.3.1(3)); see
+    # cae_auto.engineering_checks.check_modal_mass_participation.  Default
+    # value intentionally unchanged until a standard-sourced rule exists.
     coverage_factor = float(getattr(rv, "coverage_factor", 1.5))
     target = getattr(rv, "target_frequency_hz", None)
     if target is not None:
