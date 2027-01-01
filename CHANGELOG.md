@@ -6,6 +6,21 @@ All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
 > 分支 `auto/self-iter-20270101` 上的自主迭代批次；版本号未动（待确认后统一 bump）。
 
+### Fixed — 真机启动根因（2027-01-01 第三轮，实测）
+
+- **修复 v1.3.10 引入的真机回归阻断**：`workbench_batch_launch()` 曾额外注入 `ANS_CLR_HOST=Mono` / `ANSYS_USE_QT=1` / `KMP_WARNINGS=0`，其中 `ANS_CLR_HOST=Mono` 在装有 .NET Framework 4.7.2 的本机上强制 Workbench 框架走 Mono，导致 Mechanical 编辑器 IPC 回连 `Invalid port number 0`（`Ans.IPC.Remoting`）→ 全部 flow 卡在 `target.Update()`。现与官方 `runwb2.bat` 环境完全一致并主动清除外壳残留 `ANS_CLR_HOST`；**直启 `AnsysFW.exe` + `CREATE_NO_WINDOW` 防黑窗保持不变**（A/B 10 轮实证：`evidence/diag_ab_20270101/diag_report.md`；修复后 `static_bolts` 110.5s、`static_modal_harmonic` 112.8s 真机通过）。`test_runtime.py` 新增防回归断言。
+
+### Changed — 外部调研正向改进落地（第三轮）
+
+- `gci.py` / `convergence.py`：GCI 观测阶 p 超出合理带时按 Oberkampf & Roy / Roache 口径把安全系数升至 `Fs=3.0`（新增 `FS_ORDER_OUT_OF_BAND`、`fs_escalated`）；`convergence` 层 `_select_multilevel_fs` 增加 `fs_escalated` 守卫，避免与非渐近重算重复放大，修复两层语义冲突（原 `test_multilevel_non_asymptotic_recomputes_with_fs_three` 按语义拆为越带与带内两例）；`summarize_gci` 增 `uncertainty_scope="discretization_only"`。
+- `engineering_checks.py` / `planning/modal_plan.py`：新增 `modal.mass_participation`（≥0.90/方向，EN 1998-1 4.3.3.3.1(3)；缺数据 `unverified` 且阻断采用，不伪造合格），接入 RV/SRS 家族；标注 `coverage_factor=1.5` 为工程启发式、`DEFAULT_TOLERANCES` 1%/5%/10 步为 provisional（附 ANSYS 20 点/周期准则 `ITS=1/(20f)` 与 ADR 0008 依据）。
+- `trust_state.py`：工程检查理由明确「工程合理性检查（sanity check，不构成 V&V validation）」。
+
+### 测试（第三轮）
+
+- 真机修复后 2 条代表性 flow 通过；全量 20 条 flow 回归进行中，结果与 `docs/VERIFIED_MATRIX.md` 同步登记。
+
+
 ### Fixed — 第二轮精度与可靠性（2027-01-01 晚）
 
 - `trust_state.infer_contact_state`：bonded 接触判定写反（`unsuppressed_count == 0` 被当 `verified`，导致全抑制接触 fail-open / 全激活 fail-closed），改为要求 `unsuppressed_count > 0`。
