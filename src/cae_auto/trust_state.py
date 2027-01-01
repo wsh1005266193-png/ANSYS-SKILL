@@ -438,7 +438,7 @@ def infer_contact_state(
                 isinstance(count, int)
                 and count > 0
                 and isinstance(unsuppressed, int)
-                and unsuppressed == 0
+                and unsuppressed > 0
             ):
                 return "verified"
         return "unconfirmed"

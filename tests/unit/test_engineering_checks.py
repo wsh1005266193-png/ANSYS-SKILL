@@ -311,3 +311,73 @@ def test_review_summary_includes_engineering_checks_in_trust_state(
     markdown = render_review_markdown(summary)
     assert "### engineering_checks" in markdown
     assert "modal.coverage" in markdown
+
+
+def test_reaction_balance_mass_evidence_is_unit_aware_and_fail_closed() -> None:
+    """Mass evidence must not crash on error strings, misread units, or zero gravity."""
+    snapshot = {
+        "supports": [{"type": "fixed", "target": "face:F_fixed"}],
+        "loads": [{"type": "force", "target": "face:F_load", "vector_N": [0.0, 40.0, 0.0]}],
+        "gravity": {"direction": [0.0, -1.0, 0.0], "acceleration_m_s2": 9.80665},
+        "materials": [{"target": "body:beam"}],
+        "selection_rules": {
+            "face:F_fixed": {"mode": "face_ids", "ids": [1]},
+            "face:F_load": {"mode": "face_ids", "ids": [2]},
+            "body:beam": {"mode": "body_ids", "ids": [0]},
+        },
+    }
+
+    # Gram-labelled mass must convert to kg, not be read as 2000 kg.
+    inv_grams = {"bodies": [{"index": 0, "mass": "2000 [g]"}]}
+    grams = check_static_reaction_balance(
+        snapshot,
+        {"reaction_total_N": 40.0 - 2.0 * 9.80665},
+        inventory=inv_grams,
+    )
+    assert grams["status"] == "pass"
+    assert grams["observed"]["expected_reaction_N"] == pytest.approx(40.0 - 2.0 * 9.80665)
+
+    # Error strings produced by mechanical readback ("ERR " + repr(exc)) must not
+    # crash the check nor fabricate a mass from digits inside the error text.
+    inv_err = {"bodies": [{"index": 0, "mass": "ERR ValueError('Body 5 Mass failed')"}]}
+    err = check_static_reaction_balance(
+        snapshot, {"reaction_total_N": 40.0}, inventory=inv_err
+    )
+    assert err["status"] == "unverified"
+
+    # Non-positive numeric mass is invalid evidence: gravity must never be
+    # silently zeroed into a pass.
+    inv_zero = {"bodies": [{"index": 0, "mass": 0.0}]}
+    zero = check_static_reaction_balance(
+        snapshot, {"reaction_total_N": 40.0}, inventory=inv_zero
+    )
+    assert zero["status"] == "unverified"
+
+
+def test_transient_source_history_feature_spacing_is_enforced() -> None:
+    """source_history uses the documented feature-spacing rule, not absolute times."""
+    case = {
+        "transient_structural": {
+            "end_time_s": 20.0,
+            "time_step_s": 8.0,
+            "source_history": [
+                {"time_s": 0.0, "value": 0.0},
+                {"time_s": 5.0, "value": 10.0},
+                {"time_s": 10.0, "value": 5.0},
+            ],
+        }
+    }
+    check = check_transient_resolution(case)
+    assert check is not None
+    assert "time_step_coarser_than_source_history" in check["observed"]["issues"]
+
+    single = {
+        "transient_structural": {
+            "end_time_s": 20.0,
+            "time_step_s": 8.0,
+            "source_history": [{"time_s": 0.0, "value": 0.0}],
+        }
+    }
+    check_single = check_transient_resolution(single)
+    assert check_single is not None
+    assert "time_step_coarser_than_source_history" not in check_single["observed"]["issues"]

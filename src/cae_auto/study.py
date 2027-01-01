@@ -159,6 +159,50 @@ _STUDY_LOCK_STALE_S = 300.0
 _T = TypeVar("_T")
 
 
+def _reclaim_stale_study_lock(lock_path: Path) -> None:
+    """原子抢占陈旧锁文件，避免误删并发重建的活跃锁。
+
+    ``stat`` 判定陈旧与实际移除之间存在窗口：期间其他进程可能已 unlink 旧锁
+    并用 O_CREAT|O_EXCL 建立了**活跃**新锁。直接 ``unlink`` 会删掉别人的活跃
+    锁并破坏互斥（多进程同时"持锁"、study.json 读改写丢记录）。改为先原子
+    ``os.rename`` 到唯一暂存名（同一时刻仅一个回收者能成功），再复核 mtime：
+    仍是陈旧锁才清理；若在 stat→rename 窗口内被重建（mtime 变新鲜），则原路
+    放回，绝不删除活跃锁。
+    """
+    stale_tmp = lock_path.with_name(
+        f"{lock_path.name}.{os.getpid()}.{time.monotonic_ns()}.stale"
+    )
+    try:
+        os.rename(lock_path, stale_tmp)
+    except OSError:
+        # 锁已被其他回收者移走或已被持锁者正常释放：回到 O_EXCL 竞争即可。
+        return
+    try:
+        if time.time() - os.stat(stale_tmp).st_mtime > _STUDY_LOCK_STALE_S:
+            os.unlink(stale_tmp)
+            return
+    except OSError:
+        return
+    # 误抢到 stat→rename 窗口内重建的活跃锁：尽力原路放回。
+    if os.name == "nt":
+        try:
+            os.rename(stale_tmp, lock_path)  # Windows: 目标已存在则失败
+        except OSError:
+            try:
+                os.unlink(stale_tmp)
+            except OSError:
+                pass
+    else:
+        try:
+            os.link(stale_tmp, lock_path)  # POSIX: 已存在则 EEXIST，不覆盖
+        except OSError:
+            pass
+        try:
+            os.unlink(stale_tmp)
+        except OSError:
+            pass
+
+
 @contextmanager
 def _study_lock(directory: Path, timeout_s: float = _STUDY_LOCK_TIMEOUT_S):
     """跨进程排他锁（同目录 O_CREAT|O_EXCL 锁文件），防止 study.json 读改写丢记录。"""
@@ -171,7 +215,7 @@ def _study_lock(directory: Path, timeout_s: float = _STUDY_LOCK_TIMEOUT_S):
             try:
                 age = time.time() - lock_path.stat().st_mtime
                 if age > _STUDY_LOCK_STALE_S:
-                    lock_path.unlink(missing_ok=True)
+                    _reclaim_stale_study_lock(lock_path)
                     continue
             except FileNotFoundError:
                 continue

@@ -610,3 +610,32 @@ def test_transient_chain_model_default_and_typo_grades(
             allow_model_default_material=True,
         )
 
+
+
+def test_bonded_contact_readback_requires_unsuppressed_contacts() -> None:
+    """bonded policy: verified needs ACTIVE contacts; all-suppressed must stay unconfirmed.
+
+    static_readback.record_contacts counts unsuppressed_count as contacts with
+    suppressed != "True" (i.e. active).  A bonded multi-body model is only
+    connected when at least one bonded contact is active; an all-suppressed
+    set means a disconnected model and must never read as verified.
+    """
+    from cae_auto.trust_state import infer_contact_state
+
+    snapshot = {
+        "materials": [
+            {"target": "body:a", "properties": {"youngs_modulus_Pa": 1e9}},
+            {"target": "body:b", "properties": {"youngs_modulus_Pa": 1e9}},
+        ],
+        "contacts": {"policy": "bonded"},
+    }
+    verified = infer_contact_state(
+        snapshot, after={"contact_summary": {"count": 2, "unsuppressed_count": 2}}
+    )
+    assert verified == "verified"
+    suppressed = infer_contact_state(
+        snapshot, after={"contact_summary": {"count": 2, "unsuppressed_count": 0}}
+    )
+    assert suppressed == "unconfirmed"
+    missing_summary = infer_contact_state(snapshot, after={})
+    assert missing_summary == "unconfirmed"

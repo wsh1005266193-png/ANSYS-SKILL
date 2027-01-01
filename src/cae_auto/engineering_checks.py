@@ -22,10 +22,10 @@ percentage and must be calibrated against real v252 runs before advertising
 from __future__ import annotations
 
 import math
-import re
 from typing import Any, Mapping, Sequence
 
 from cae_auto._utils import is_finite_number
+from cae_auto.quantity import parse_quantity
 
 DEFAULT_TOLERANCES: dict[str, float] = {
     # Provisional per-family defaults; override via ``tolerances`` argument.
@@ -33,8 +33,6 @@ DEFAULT_TOLERANCES: dict[str, float] = {
     "thermal_energy_relative": 0.05,
     "transient_min_steps": 10.0,
 }
-
-_MASS_RE = re.compile(r"([-+0-9.eE]+)")
 
 STATIC_ROUTES = frozenset(
     {
@@ -121,17 +119,17 @@ def _vector3(value: Any) -> tuple[float, float, float] | None:
 
 
 def _parse_mass_kg(body: Mapping[str, Any]) -> float | None:
+    """Parse body mass as positive kg evidence.
+
+    Unit-labelled strings ("2.0 [kg]", "2000 [g]") go through the shared unit
+    table so a mislabeled unit never silently changes the gravity resultant;
+    error strings from mechanical readback ("ERR ...") and non-positive values
+    are rejected (unverified) instead of crashing or zeroing gravity.
+    """
     for key in ("mass_kg", "mass"):
-        value = body.get(key)
-        parsed = _finite(value)
-        if parsed is not None:
+        parsed = parse_quantity(body.get(key), "mass_kg")
+        if parsed is not None and parsed > 0:
             return parsed
-        if isinstance(value, str):
-            match = _MASS_RE.search(value)
-            if match:
-                number = _finite(float(match.group(1)))
-                if number is not None and number > 0:
-                    return number
     return None
 
 
@@ -1029,7 +1027,11 @@ def check_transient_resolution(case_snapshot: Mapping[str, Any]) -> dict[str, An
             if isinstance(item, Mapping)
         ]
         times = [item for item in times if item is not None]
-        if times and time_step > max(times) + 1e-12 and len(times) > 1:
+        # Same feature-spacing rule as the excitation history branch (and as
+        # this check's own documented threshold): compare the step against the
+        # spacing between source changes, not the last absolute timestamp.
+        spacings = [b - a for a, b in zip(times, times[1:]) if b > a]
+        if spacings and time_step > max(spacings) + 1e-12:
             issues.append("time_step_coarser_than_source_history")
     if steps < DEFAULT_TOLERANCES["transient_min_steps"]:
         issues.append(f"too_few_steps:{steps:.4g}")

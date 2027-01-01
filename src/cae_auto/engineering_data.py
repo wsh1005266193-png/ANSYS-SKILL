@@ -830,6 +830,44 @@ def _atomic_replace_bytes(target: Path, data: bytes) -> None:
         raise
 
 
+def _ensure_lock_file_nonempty(handle) -> None:
+    """Write the ``b"\\0"`` sentinel byte, but only while holding the lock.
+
+    On Windows, ``LockFile`` regions are exclusive: an append-write issued
+    before locking can land on offset 0 (EOF is still 0 for a fresh lock
+    file) *inside a region another process just locked*, and fails with
+    ``PermissionError``. Performing this write after acquiring the lock is
+    always safe because a lock holder may write its own locked region.
+    """
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
+        handle.write(b"\0")
+        handle.flush()
+
+
+def _open_lock_file(
+    lock_path: Path, *, deadline: float, timeout_s: float
+) -> Any:
+    """Open (creating if needed) the lock file with bounded retries.
+
+    On Windows, two processes concurrently ``open``-ing the same freshly
+    created lock file can each observe a transient ``PermissionError``
+    ([Errno 13]) from ``CreateFileW`` while the other process's create/open
+    is still in flight (external handle holders such as antivirus scanners
+    trigger the same error). Retrying until the deadline turns that
+    acquisition race into an ordinary wait instead of a hard failure.
+    """
+    while True:
+        try:
+            return open(lock_path, "a+b")
+        except OSError as exc:
+            if time.monotonic() >= deadline:
+                raise MaterialLibraryError(
+                    f"等待材质库写锁超时（{timeout_s}s）: {lock_path}"
+                ) from exc
+            time.sleep(0.05)
+
+
 @contextmanager
 def _library_append_lock(
     library_path: Path, *, timeout_s: float = _LIBRARY_LOCK_TIMEOUT_S
@@ -839,20 +877,21 @@ def _library_append_lock(
     A separate ``.<name>.lock`` file is locked (not the YAML itself, because
     ``os.replace`` swaps the inode on POSIX and Windows refuses to replace a
     file that is currently open/locked).
+
+    Both ``open`` and the offset-0 byte-region lock are retried under one
+    deadline; the sentinel byte is written only after the lock is held --
+    never before (see :func:`_ensure_lock_file_nonempty`).
     """
     lock_path = library_path.with_name(f".{library_path.name}.lock")
     with _APPEND_THREAD_LOCK:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(lock_path, "a+b") as handle:
-            handle.seek(0, os.SEEK_END)
-            if handle.tell() == 0:
-                handle.write(b"\0")
-                handle.flush()
-            handle.seek(0)
+        deadline = time.monotonic() + timeout_s
+        handle = _open_lock_file(lock_path, deadline=deadline, timeout_s=timeout_s)
+        with handle:
             if os.name == "nt":
                 import msvcrt
 
-                deadline = time.monotonic() + timeout_s
+                handle.seek(0)
                 while True:
                     try:
                         msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
@@ -864,6 +903,7 @@ def _library_append_lock(
                             ) from exc
                         time.sleep(0.05)
                 try:
+                    _ensure_lock_file_nonempty(handle)
                     yield
                 finally:
                     try:
@@ -876,6 +916,7 @@ def _library_append_lock(
 
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
                 try:
+                    _ensure_lock_file_nonempty(handle)
                     yield
                 finally:
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
