@@ -15,6 +15,7 @@ disable-model-invocation: true
 - 失败关闭：fatal flag（执行失败、manifest/transport 失败、readback mismatch/unavailable、非 Solved、mesh failed、convergence failed、blocking engineering check、未确认接触、材料非法、geometry gate stale/failed）只能 `rejected`。
 - standalone（无 `--study` 绑定）默认只产生探索级结论；显式确认（`--accept-standalone`）后最多 `accepted_with_limitations`，不能 formal。
 - 旧证据只读保留；不覆盖旧 run/adoption；不拿文档标签或旧真机证据冒充当前 commit 验证。
+- `next` 与 `ai`（`ai status|ask|diagnose`）只读：不写 `case.yaml`、不启动求解、不参与 `TrustState`/采用资格；AI 输出只是建议，不能替代门禁与人工确认，`api_key` 只走环境变量 `CAE_AUTO_AI_API_KEY` 且不出现在输出。
 
 ## 停止条件（必须先问用户 / 停下来）
 
@@ -33,6 +34,8 @@ disable-model-invocation: true
 | `doctor` | 离线环境/路径/ANSYS 检查（绝不启动求解） |
 | `chains` | 链目录/可行性与 `capability_status` |
 | `plan` | 离线预检四态：`fix_input` / `confirm_required` / `run_convergence` / `run_once` |
+| `next` | 离线只读下一步向导：读 study 状态，输出 `stage/headline/next_action/blocking`（不写文件、不启动 ANSYS） |
+| `ai status\|ask\|diagnose` | 只读 AI 顾问（OpenAI 兼容接口 + 离线规则兜底，`advisory_only=true`，不改工况/不参与采用资格） |
 | `run-case` | 单次求解；写 `pipeline_result.json` / `run_manifest.json` / `capability_snapshot.json` / `trust_state` |
 | `start-case` | 门 1：建 study（单模型 `skip`/`optimize`；`--assembly` 装配模式） |
 | `optimize-geometry` | 可选独立几何前处理（子技能 sim-geom-opt） |
@@ -56,6 +59,7 @@ disable-model-invocation: true
 
 ## 标准流程（摘要）
 
+0. 不确定下一步：`cae-auto next <study>`（离线只读：`stage/headline/next_action/blocking`）；已配置在线 AI 时可用 `ai ask --question ... --study <study>` / `ai diagnose --study <study>`（只读建议，不替代门禁）。
 1. 门 1：`start-case` 建 study（`01_geometry`、`02_inventory`、`03_case`、`study.json`）；已有 case 可直接用。
 2. 补全 `03_case/case.yaml`：按盘点面 ID 写 `selection_rules`；门 2 `mesh.decision` 由用户决定（`ask/default/explicit/convergence`）。`explicit` 无 `quality_gates` 时 mesh=`not_enabled`，只能 limited；显式 `quality_policy: disabled` 也仅 limited + scope。
 3. `plan <case> --study <study>`：四态；`fix_input` 退出 2、`confirm_required` 退出 3。
@@ -78,6 +82,6 @@ disable-model-invocation: true
 
 ## 文档索引
 
-- `references/workflow.md` 工作流/门/退出码；`references/evidence.md` TrustState/review/adoption/检查；`references/selection.md` 选面 SOP；`references/routes/` 路由卡；`references/legacy.md` 历史原文归档。
+- `references/workflow.md` 工作流/门/退出码；`references/evidence.md` TrustState/review/adoption/检查；`references/selection.md` 选面 SOP；`references/ai.md` 下一步向导与 AI 顾问；`references/routes/` 路由卡；`references/legacy.md` 历史原文归档。
 - `docs/`：`VERIFIED_MATRIX.md`、`WORKFLOW_CHAINS.md`、`MESHING.md`、`SELECTION_REVIEW.md`、`GEOMETRY_OPTIMIZATION.md`、`BOLT_CONNECTIONS.md`、`USER_INPUT_GUIDE.md`、`TRUST_STATE_MAPPING.md`、`adr/`、`reviews/`。
 - `GLOSSARY.md` 术语；`CHANGELOG.md` 历史。

@@ -5,7 +5,8 @@
 
 ## 0. 现状基线
 
-- **离线**：Core `pytest tests/unit -q` 4057 passed / 1 skipped；UI `vitest` 102 passed、`cargo test` 44 passed。
+- **离线（2027-01-01 分支 `auto/self-iter-20270101` 快照）**：Core `pytest tests/unit -q` 4250 passed / 1 skipped；UI `vitest` 259 passed、`cargo test` 51 passed、`tsc --noEmit` 通过。
+- **2026-12-27 基线**：Core 4057 passed / 1 skipped；UI 102 passed、cargo 44 passed。
 - **真机**：`release_check` 默认 20 条 flow 最后一次全量通过是 **v1.3.1（2026-12-24）**。此后仅 v1.3.6 回归 3 条、v1.3.8 跑 1 条独立谐响应烟测；当前 v1.3.9 代码上 20 条 flow **零真机记录**。
 - **链目录**：20 条链，17 条 `supported`，3 条 `planned`（均为热应力，见 §2）；`shared_model` 支持 4 种类型。
 - **tag**：Core 最新 tag 为 `v1.3.1`，v1.3.2–v1.3.9 未打 tag；UI 仓库无 tag。
@@ -26,7 +27,7 @@
 
 | # | 项 | 现状 | 验收 |
 |---|---|---|---|
-| 2.1 | IronPython 模板抽离推广（`shared_model.py` 放最后） | 仅试点 `harmonic_response.py` | 每模块：渲染结果字节级等价 + IronPython 2.7 编译 + 对应 flow 真机回归；不与物理改动同批 |
+| 2.1 | IronPython 模板抽离推广（`shared_model.py` 放最后） | **2027-01-01 两批完成逐字节等价迁移**：56 个 snippets / 373 处引用 / 27 模块，`src` 81,426→78,713 行；`test_template_snippets_shared.py` 守不回流；仅剩 2 模块间重复块（≤2 引用不抽）。**待真机回归**确认 20 条 flow 后销项 | 每模块：渲染结果字节级等价 + IronPython 2.7 编译 + 对应 flow 真机回归；不与物理改动同批 |
 | 2.2 | Route Registry 接管控制流 | 影子阶段：20 条路由元数据，仅 `StaticLoadsHandler` 包装，未替换 `classify_case`/`_prepare_route`/`_summarize_metrics` | 每迁一条路由保留原回归 + 真机证据 |
 | 2.3 | 矩阵外 `supported` 链补 `release_check` flow：`static_fatigue`、`static_topology_optimization`、`static_modal`、`modal_transient_structural` | 目录标 `supported`，但 20 条矩阵与 `VERIFIED_MATRIX` 无对应行 | 按 `docs/ADDING_CHAIN.md` 同步 benchmark 与矩阵并登记 |
 

@@ -2,6 +2,27 @@
 
 All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
+## [Unreleased] - 2027-01-01
+
+> 分支 `auto/self-iter-20270101` 上的自主迭代批次；版本号未动（待确认后统一 bump）。
+
+### Added — 下一步向导 `next` 与只读 AI 顾问 `ai`
+
+- 新增 `cae-auto next <study_dir|case.yaml>`（`guide.py`）：离线只读，输出 `stage / headline / next_action / blocking / warnings / steps / details`（ADR 0009）；阶段覆盖 `inventory_missing / case_missing / plan_fix_input / plan_confirm_required / plan_run_convergence / ready_to_run / run_needs_review / run_needs_adoption / results_stale / done`。过期运行先判 `latest_run_stale` → 重跑，不得对过期结果复核/采用。
+- 新增 `cae-auto ai status|ask|diagnose`（`ai_assist.py`）：OpenAI 兼容 `POST {base_url}/chat/completions`（标准库 urllib）+ 离线规则兜底（`mode=llm|offline|offline_fallback`），输出恒带 `advisory_only=true` 与 `suggested_commands`；`api_key` 只走环境变量 `CAE_AUTO_AI_API_KEY` 且不出现在任何输出；新增 `config/ai.yaml`（仅非敏感项）与 `references/ai.md`。
+- 新增测试 `test_guide.py`（23）、`test_ai_assist.py`（23）、`test_template_snippets_shared.py`（5）。
+
+### Changed — IronPython 模板片段去重（两批，纯重构、渲染逐字节等价）
+
+- `template_engine.expand_snippets` 统一展开 `@SNIPPET_<NAME>@`（未知片段名直接 `ValueError`）；`render_with_snippets` 复用之。
+- 第一批：17 个 `ansys` 模块 55 处内联 `clean` / `kind_of` / `_prefer_engineering_data_material` 迁到共享 snippets；第二批：新增 53 个逐字节相同片段（`parse_length_mm` / `write_text` / `state_of` / `make_selection_*` / `material_state` / `configure_material` 等，同名不同字节的变体以后缀区分如 `clean_text`、`state_of_attr`），26 个模块（含 `workbench_batch.py` journal）313 处替换。合计 56 个 snippet、373 处引用，无「只用一次」的伪抽取。
+- 等价性：用 AST 提取改前/改后全部字符串常量（含 f-string、docstring），展开后逐字节比对 3729 个常量 0 差异（临时快照/脚本已删除）；新增回归测试 `tests/unit/test_template_snippets_shared.py` 禁止内联副本回流、校验片段清单与引用。
+- 规模：`src/**/*.py` 81,426 → 78,713 行（-2,713 行 / -93,670 字节）；`ansys/` 35,954 → 33,744 行。剩余热点为仅 2 个模块间重复的函数块（未动）。
+
+### 测试
+
+- 全量 `pytest -q tests/unit`：**4250 passed, 1 skipped**；`python scripts/audit_docs.py` 通过。（注：`test_engineering_data.py::test_append_cross_process_file_lock_serializes` 在本机偶发跨进程锁竞态，与本批改动无关。）
+
 ## [1.3.10] - 2026-12-31
 
 ### Added — 可信状态与证据治理（B-00~B-08）

@@ -10,6 +10,7 @@ ANSYS 自动仿真技能独立仓库，作为 [MAVIS](https://github.com/wsh1005
 - **求解路由与分析链**：`static_loads`（重力 / 多力 / 压力）、`static_multimaterial`、`steady_thermal`、`transient_thermal`、`thermal_structural_one_way`、`random_vibration`（基础 PSD）、`response_spectrum_srs`、`harmonic_response`、`transient_structural`、`static_fatigue`、`static_topology_optimization`、`thermal_static_chain`；`static→modal→random_vibration` 等预应力链；`workflow` 声明式多任务块链与 `shared_model` 共享模型组；`chains` 列出链目录与可行性。
 - **两个决策门**：门 1 `start-case`（单模型 `skip` / `optimize`；`--assembly` 装配模式逐件 `skip` / `conservative` / `fine` / `custom` → compound 装配 + 真机盘点 + 骨架 case）；门 2 `case.mesh`（`ask` / `default` / `explicit` / `convergence`），配 `mesh-convergence` 收敛研究与独立的 `mesh-structural` / `mesh-thermal` 网格预览评估。
 - **预检与求解**：`plan` 四态预检（`fix_input` 退出 2 / `confirm_required` 退出 3 / `run_convergence` / `run_once`）；`run-case` 执行并写 `pipeline_result.json`、`run_manifest.json`（证据与 SHA-256），回读校验 `readback_status=OK` / `Solved` / 指标有限并换算 SI；`--study` 落盘到 `<study>/runs/<case_id>/<run_id>` 并登记 `study.json`。
+- **下一步向导与只读 AI 顾问**：`next <study|case.yaml>` 离线只读回答「现在卡在哪、下一步做什么」（`stage/headline/next_action/blocking`，过期运行先重跑、不引导对过期结果复核/采用）；`ai status|ask|diagnose` 为只读顾问（OpenAI 兼容接口 + 离线规则兜底，`advisory_only=true`，不写 `case.yaml`、不参与采用资格；`api_key` 只走环境变量 `CAE_AUTO_AI_API_KEY`）。见 `references/ai.md`、`docs/adr/0009-next-guide-and-ai-advisor.md`。
 - **统一材质层**：`config/material_library.yaml` 常用金属牌号库（46 个牌号，含别名；`grade` 可省略 `properties` 自动查表，显式 properties 优先），并同步生成 Workbench Engineering Data 用户库 `materials/engineering_data/ANSYS-SKILL-Materials.xml`；`material-library list|sync|add` 管理牌号。
 - **简化梁螺栓连接**：`bolts[].connection=beam`（自动找同轴孔 / 手工兜底，默认 304 不锈钢可改，抑制贴合面接触），用于 `static_loads`、`static_multimaterial` 与预应力 RV 链；`bolt-candidates` 给候选孔位。
 - **选面工具链**：
@@ -64,8 +65,14 @@ $py = "$PWD\ANSYS_cae_wish\Scripts\python.exe"
 
 # 预检、求解、查询
 & $py -X utf8 -m cae_auto.cli plan <study>\03_case\case.yaml
+& $py -X utf8 -m cae_auto.cli next <study>
 & $py -X utf8 -m cae_auto.cli run-case <study>\03_case\case.yaml --run-id r01 --study <study>
 & $py -X utf8 -m cae_auto.cli study-status <study>
+
+# 只读 AI 顾问（未配置时走离线规则，不联网）
+& $py -X utf8 -m cae_auto.cli ai status
+& $py -X utf8 -m cae_auto.cli ai ask --question "现在卡在哪？" --study <study>
+& $py -X utf8 -m cae_auto.cli ai diagnose --study <study>
 
 # 网格、链、材质、环境
 & $py -X utf8 -m cae_auto.cli chains
@@ -96,6 +103,7 @@ src/cae_auto/
   meshing/                            # 独立网格能力（common / backends / structural / thermal）
   post/                               # locate-stress-peak（peak.py）、export-viz（viz_export.py）
   cli.py                              # cae-auto CLI 入口（全部子命令 + --json-out）
+  guide.py / ai_assist.py             # next 下一步向导（离线只读）与 ai 只读顾问（OpenAI 兼容 + 离线兜底）
   pipeline.py                         # plan / run-case 统一调度与路由
   case_start.py / assembly_input.py   # 门 1 建 study 与装配模式输入
   study.py / convergence.py           # study.json、run 登记、mesh_gate、实测收敛研究
@@ -103,7 +111,7 @@ src/cae_auto/
   materials.py / engineering_data.py  # 材质牌号库与 Engineering Data MatML 同步
   paths.py                            # 路径集中（CAE_AUTO_* 环境变量）与 doctor
   geometry_optimization.py            # 几何前处理桥接（子技能 sim-geom-opt，独立 venv）
-config/                               # defaults.yaml / material_library.yaml / mesh_defaults.yaml
+config/                               # defaults.yaml / material_library.yaml / mesh_defaults.yaml / ai.yaml（AI 接口非敏感配置）
 materials/engineering_data/           # Workbench Engineering Data 用户库 ANSYS-SKILL-Materials.xml
 templates/                            # 单路由 / 组合链 / 装配 / 网格 / 螺栓等输入模板
 cases/_benchmarks/                    # 真实夹具与契约样例（含各链与 shared_model 基准）
