@@ -447,6 +447,11 @@ def test_batch_launch_uses_ansys_fw_and_hidden_env(tmp_path: Path, monkeypatch: 
     qt_bin = tmp_path / "v252" / "tp" / "qt" / "5.15.18" / "winx64" / "bin"
     qt_bin.mkdir(parents=True)
     monkeypatch.setenv("PATH", r"C:\Windows\System32")
+    # ANS_CLR_HOST=Mono forces the framework onto the bundled Mono runtime,
+    # where the ServerToClient IPC bootstrap fails with "Invalid port number 0"
+    # and target.Update() cannot start the Mechanical editor (verified on the
+    # real machine 2027-01-01). The launcher must never set or inherit it.
+    monkeypatch.setenv("ANS_CLR_HOST", "Mono")
 
     exe, env = workbench_batch_launch(runwb2, version="252")
 
@@ -454,9 +459,9 @@ def test_batch_launch_uses_ansys_fw_and_hidden_env(tmp_path: Path, monkeypatch: 
     assert env is not None
     assert env["AWP_ROOT252"] == str(tmp_path / "v252")
     assert env["IN_WB2"] == "1"
-    assert env["ANS_CLR_HOST"] == "Mono"
-    assert env["ANSYS_USE_QT"] == "1"
-    assert env["KMP_WARNINGS"] == "0"
+    assert "ANS_CLR_HOST" not in env
+    assert "ANSYS_USE_QT" not in env
+    assert "KMP_WARNINGS" not in env
     parts = env["PATH"].split(os.pathsep)
     assert parts[:2] == [str(bindir), str(qt_bin)]
     assert parts[-1] == r"C:\Windows\System32"

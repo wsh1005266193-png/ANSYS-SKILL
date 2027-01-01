@@ -279,10 +279,21 @@ def workbench_batch_launch(
     ``CREATE_NO_WINDOW``; the visible console is titled with the AnsysFW.exe
     path and pops up on the desktop.  The official ``runwb2.bat`` invokes
     ``AnsysFW.exe`` directly after setting ``AWP_ROOT<version>``, ``IN_WB2``
-    and the framing tool PATH entries.  Mirror that environment and launch
-    ``AnsysFW.exe`` directly so ``CREATE_NO_WINDOW`` keeps the batch console
-    hidden.  Nonexistent paths (including unit-test doubles) fall back to the
-    supplied executable unchanged.
+    and the framing tool PATH entries.  Mirror exactly that environment and
+    launch ``AnsysFW.exe`` directly so ``CREATE_NO_WINDOW`` keeps the batch
+    console hidden.  Nonexistent paths (including unit-test doubles) fall back
+    to the supplied executable unchanged.
+
+    Do NOT set ``ANS_CLR_HOST``: ``RunWB2.exe`` only forces ``Mono`` when
+    ``mscoree`` (.NET Framework) is missing and it must fall back to the
+    bundled Mono runtime.  Forcing ``ANS_CLR_HOST=Mono`` on a .NET-capable
+    machine makes the framework run under Mono, where the
+    ``Ans.IPC.Remoting.Server.ServerToClientConnection`` bootstrap fails with
+    ``Invalid port number 0`` and ``target.Update()`` aborts with
+    "无法启动Mechanical编辑器" (verified on-machine 2027-01-01: direct launch
+    without ``ANS_CLR_HOST`` passes, with it fails; ``ANSYS_USE_QT`` and
+    ``KMP_WARNINGS`` are likewise not set by ``runwb2.bat`` and are not
+    required).
     """
     candidate = Path(executable)
     framework_exe = candidate.with_name("AnsysFW.exe")
@@ -295,9 +306,6 @@ def workbench_batch_launch(
     env = os.environ.copy()
     env[f"AWP_ROOT{version}"] = str(ansys_root)
     env["IN_WB2"] = "1"
-    env["ANS_CLR_HOST"] = "Mono"
-    env["ANSYS_USE_QT"] = "1"
-    env["KMP_WARNINGS"] = "0"
     bindir = candidate.parent
     tool_paths = [
         bindir,
@@ -311,6 +319,7 @@ def workbench_batch_launch(
     if existing_path:
         path_parts.append(existing_path)
     env["PATH"] = os.pathsep.join(path_parts)
+    env.pop("ANS_CLR_HOST", None)
     return framework_exe, env
 
 
