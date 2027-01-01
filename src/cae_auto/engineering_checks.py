@@ -1305,10 +1305,12 @@ def evaluate_engineering_checks(
 
     All returned checks are plausibility/sanity checks over declared inputs
     and read-back evidence; they are not V&V validation (see module
-    docstring).  ``modal.mass_participation`` follows the same family-driven
-    protocol as ``modal.coverage``: appended whenever the case is
-    random-vibration/response-spectrum driven, ``unverified`` while the
-    effective-mass readback keys are absent (never fabricated as qualified).
+    docstring).  ``modal.mass_participation`` applies to random-vibration /
+    response-spectrum families, but is appended only once an effective-mass
+    readback key is present: the current solver readback emits no such key,
+    so unconditional wiring would permanently downgrade every RV/SRS run to
+    ``limited`` without a producer.  When evidence is present (even invalid or
+    empty) the check runs and stays fail-closed.
     """
     snapshot = case_snapshot if isinstance(case_snapshot, Mapping) else {}
     outcome_map = outcome if isinstance(outcome, Mapping) else {}
@@ -1353,7 +1355,13 @@ def evaluate_engineering_checks(
     if "random_vibration" in families:
         checks.append(check_rv_modal_coverage(snapshot, metrics))
     if "random_vibration" in families or "srs" in families:
-        checks.append(check_modal_mass_participation(snapshot, metrics))
+        # 仅在读回出现有效质量证据键时接入检查（当前无生产者，避免无条件阻断采用）。
+        has_mass_ratios = "modal_effective_mass_ratios" in metrics or any(
+            f"modal_effective_mass_ratio_{suffix}" in metrics
+            for suffix in ("x", "y", "z")
+        )
+        if has_mass_ratios:
+            checks.append(check_modal_mass_participation(snapshot, metrics))
     band_check = check_dynamic_frequency_band(snapshot, metrics, route=route)
     if band_check is not None:
         checks.append(band_check)

@@ -13,8 +13,8 @@ cae-auto next <study_dir>/03_case/case.yaml
 输出 JSON（`schema_version=1.0`）：`stage / headline / next_action / blocking / warnings / steps / details`。
 
 - `stage`：`case_missing`、`inventory_missing`、`case_unconfirmed`、`plan_fix_input`、
-  `plan_confirm_required`、`plan_run_convergence`、`ready_to_run`、`run_needs_review`、
-  `run_needs_adoption`、`results_stale`、`done`。
+  `plan_confirm_required`、`plan_run_convergence`、`study_status_unavailable`、`ready_to_run`、
+  `run_needs_review`、`run_needs_adoption`、`results_stale`、`done`。
 - `next_action.command` 是 argv 数组（首元素 `cae-auto`）；`manual=true` 表示需要人工/UI 操作
   （例如填写 `case.yaml`、决定 `mesh.decision`、给出采用结论）。
 - `steps` 固定 6 项：`inventory / case / plan / run / review / adoption`，状态 `done|todo|blocked|warning`。

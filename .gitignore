@@ -39,5 +39,8 @@ token.json
 /ansys_work/
 /evidence/
 
+# 本地工具（WorkBuddy）的会话记忆日志，不入库
+.workbuddy/
+
 # runtime lock files created next to writable config (material library append lock)
 config/.*.lock

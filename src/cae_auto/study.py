@@ -188,19 +188,32 @@ def _reclaim_stale_study_lock(lock_path: Path) -> None:
         try:
             os.rename(stale_tmp, lock_path)  # Windows: 目标已存在则失败
         except OSError:
-            try:
-                os.unlink(stale_tmp)
-            except OSError:
-                pass
+            # 恢复失败说明已有新锁：保留 stale_tmp（可能是活跃锁的唯一链接），
+            # 绝不 unlink，避免删掉活跃持有者的锁。
+            return
     else:
         try:
             os.link(stale_tmp, lock_path)  # POSIX: 已存在则 EEXIST，不覆盖
         except OSError:
-            pass
+            return
         try:
             os.unlink(stale_tmp)
         except OSError:
             pass
+
+
+def _release_study_lock(lock_path: Path, token: str) -> None:
+    """只释放自己持有的锁：锁被陈旧回收后重建时，不误删新持有者的锁。"""
+    try:
+        content = lock_path.read_text(encoding="ascii", errors="ignore")
+    except OSError:
+        return
+    if token not in content:
+        return
+    try:
+        lock_path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 @contextmanager
@@ -208,6 +221,7 @@ def _study_lock(directory: Path, timeout_s: float = _STUDY_LOCK_TIMEOUT_S):
     """跨进程排他锁（同目录 O_CREAT|O_EXCL 锁文件），防止 study.json 读改写丢记录。"""
     lock_path = directory / f".{STUDY_FILENAME}.lock"
     deadline = time.monotonic() + max(0.0, float(timeout_s))
+    token = f"{os.getpid()}-{time.monotonic_ns()}-{os.urandom(6).hex()}"
     while True:
         try:
             fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -226,17 +240,14 @@ def _study_lock(directory: Path, timeout_s: float = _STUDY_LOCK_TIMEOUT_S):
         except OSError:
             raise
         try:
-            os.write(fd, f"{os.getpid()} {time.time():.6f}\n".encode("ascii"))
+            os.write(fd, f"{os.getpid()} {time.time():.6f} {token}\n".encode("ascii"))
         finally:
             os.close(fd)
         break
     try:
         yield
     finally:
-        try:
-            lock_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        _release_study_lock(lock_path, token)
 
 
 def update_study(

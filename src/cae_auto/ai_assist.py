@@ -535,27 +535,58 @@ def _collect_context(
     return guide_payload, sections, sources, warnings
 
 
+def _escape_data_markers(text: Any) -> str:
+    """转义外部内容中的 DATA 定界标记，防止提前闭合数据段（OWASP LLM01）。
+
+    用零宽空格打断标记字面量，保留可读文本，同时让定界结构无法被内容伪造。
+    """
+    return str(text).replace("<<<END_DATA", "<<<\u200bEND_DATA").replace(
+        "<<<DATA", "<<<\u200bDATA"
+    )
+
+
 def _render_user_prompt(
     question: str,
     sections: list[tuple[str, str]],
     warnings: list[str],
 ) -> str:
     question_block = f"### 用户问题\n{question}"
+    # warnings 可能包含来自 case/study 的错误文本，同样属于不可信数据，纳入定界区。
+    data_sections = list(sections)
     if warnings:
-        question_block += "\n\n### 上下文提示\n" + "\n".join(f"- {item}" for item in warnings)
+        data_sections.append(("上下文提示", "\n".join(f"- {item}" for item in warnings)))
     # OWASP LLM01：外部文件内容必须显式定界为「不可信数据」，不能与指令混淆。
-    parts = [
-        f"### {title}\n<<<DATA {title}>>>\n{body}\n<<<END_DATA {title}>>>"
-        for title, body in sections
-    ]
-    context = "\n\n".join(parts).strip()
-    note = f"\n…（上下文已截断：总提示上限 {MAX_CONTEXT_CHARS} 字符）"
+    parts: list[tuple[str, str, str]] = []
+    for raw_title, raw_body in data_sections:
+        title = (
+            _escape_data_markers(raw_title)
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .strip()
+        )
+        body = _escape_data_markers(raw_body)
+        head = f"### {title}\n<<<DATA {title}>>>\n"
+        tail = f"\n<<<END_DATA {title}>>>"
+        parts.append((head, body, tail))
+
     budget = MAX_CONTEXT_CHARS - len(question_block) - len("\n\n")
     if budget <= 0:
         return question_block[:MAX_CONTEXT_CHARS]
-    if len(context) > budget:
-        keep = max(budget - len(note), 0)
-        context = context[:keep] + note
+    note = f"\n…（上下文已截断：总提示上限 {MAX_CONTEXT_CHARS} 字符）"
+    assembled: list[str] = []
+    used = 0
+    for head, body, tail in parts:
+        sep = "\n\n" if assembled else ""
+        if used + len(sep) + len(head) + len(body) + len(tail) <= budget:
+            assembled.append(sep + head + body + tail)
+            used += len(sep) + len(head) + len(body) + len(tail)
+            continue
+        # 截断这一段时同时保留头尾定界符与截断说明，保证 DATA/END_DATA 始终配对。
+        room = budget - used - len(sep) - len(head) - len(tail) - len(note)
+        if room > 0:
+            assembled.append(sep + head + body[:room] + note + tail)
+        break
+    context = "".join(assembled).strip()
     if not context:
         return question_block
     return context + "\n\n" + question_block
@@ -722,7 +753,7 @@ def ai_ask(
         "advisory_only": True,
         "mode": mode,
         "provider": provider,
-        "question": question_text,
+        "question": _sanitize(question_text, api_key),
         "answer": _sanitize(answer, api_key),
         "suggested_commands": suggested_commands,
         "context_sources": sources,

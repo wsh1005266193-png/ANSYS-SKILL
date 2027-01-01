@@ -22,7 +22,7 @@
 {
   "schema_version": "1.0",
   "study_dir": "...", "study_id": "...",
-  "stage": "case_missing|inventory_missing|case_unconfirmed|plan_fix_input|plan_confirm_required|plan_run_convergence|ready_to_run|run_needs_review|run_needs_adoption|results_stale|done",
+  "stage": "case_missing|inventory_missing|case_unconfirmed|plan_fix_input|plan_confirm_required|plan_run_convergence|study_status_unavailable|ready_to_run|run_needs_review|run_needs_adoption|results_stale|done",
   "headline": "一句人话",
   "next_action": {"id": "...", "title": "...", "why": "...", "command": ["cae-auto", "..."], "blocking": true, "manual": false},
   "blocking": [{"code": "...", "message": "...", "fix": "..."}],

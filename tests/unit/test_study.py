@@ -910,6 +910,22 @@ def test_study_lock_times_out_while_held(
         lock_path.unlink(missing_ok=True)
 
 
+def test_study_lock_release_does_not_remove_rebuilt_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """锁被回收后重建时，原持有者退出不得删除新持有者的锁。"""
+    from cae_auto.study import _study_lock
+
+    study_dir, _model, _result = make_skip_study(tmp_path, monkeypatch)
+    lock_path = study_dir / ".study.json.lock"
+    with _study_lock(study_dir, timeout_s=1.0):
+        # 模拟：锁被陈旧回收、另一进程用新 token 重建
+        lock_path.unlink()
+        lock_path.write_text("99999 0 new-token\n", encoding="ascii")
+    assert lock_path.exists(), "原持有者释放时误删了新锁"
+    lock_path.unlink(missing_ok=True)
+
+
 def test_study_io_helpers_validate_and_write_atomically(tmp_path: Path) -> None:
     root = tmp_path / "studies"
     study_dir = create_study_dir(root, "io_check")

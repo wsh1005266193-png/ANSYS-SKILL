@@ -14,6 +14,7 @@ from cae_auto.capability import (
     capability_for_route,
     write_capability_snapshot,
 )
+from cae_auto import __version__
 from cae_auto.capability import VERIFIED_ROUTES
 from cae_auto.planning.chain_catalog import list_chains
 from cae_auto.pipeline import preview_case
@@ -83,7 +84,7 @@ def test_snapshot_is_self_contained_and_written_atomically(tmp_path: Path) -> No
     assert loaded == snapshot
     assert len(digest) == 64
     assert loaded["route"] == "steady_thermal"
-    assert loaded["tool_version"] == "1.3.10"
+    assert loaded["tool_version"] == __version__
     assert loaded["solver_environment"]["python_version"]
     assert "ansys_version" in loaded["solver_environment"]
     assert set(loaded) >= {

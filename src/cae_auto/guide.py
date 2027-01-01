@@ -23,6 +23,11 @@ stage 判定顺序（自上而下，先命中先返回）：
    （``mesh.decision=ask`` 待用户决策，或需要显式确认标志，如
    ``allow_model_default_material`` / ``chain_selection``）。
 7. ``plan_run_convergence``：预检 ``next_action == "run_convergence"``。
+   - 同阶段 ``plan_confirm_required`` + ``allow_model_default_material`` 时若
+     ``mesh_gate.decision == "convergence"``，给出的仍是 ``mesh-convergence`` 命令
+     （与预检 ``recommended_command`` 一致）。
+7b. ``study_status_unavailable``：``study_status`` 计算失败（异常）→ fail-closed，
+   不做完成判定，``blocking.code = "study_status_failed"``。
 8. ``run_needs_review`` / ``run_needs_adoption`` / ``results_stale`` / ``done`` /
    ``ready_to_run``：
    - 最新 run 失败 → ``ready_to_run``（``blocking.code = "last_run_failed"``，
@@ -69,6 +74,7 @@ STAGES = (
     "plan_fix_input",
     "plan_confirm_required",
     "plan_run_convergence",
+    "study_status_unavailable",
     "ready_to_run",
     "run_needs_review",
     "run_needs_adoption",
@@ -283,6 +289,14 @@ def _plan_preview_issue_warnings(preview: dict[str, Any]) -> list[str]:
     return messages
 
 
+def _needs_convergence(preview: dict[str, Any]) -> bool:
+    """预检是否按网格收敛研究执行：``next_action`` 或 ``mesh_gate.decision`` 任一为 convergence。"""
+    if preview.get("next_action") == "run_convergence":
+        return True
+    mesh_gate = preview.get("mesh_gate")
+    return isinstance(mesh_gate, dict) and mesh_gate.get("decision") == "convergence"
+
+
 def _run_command(
     preview: dict[str, Any],
     case_path: Path,
@@ -290,9 +304,8 @@ def _run_command(
     *,
     allow_model_default_material: bool = False,
 ) -> list[str]:
-    next_action = preview.get("next_action")
     study_args = ["--study", str(study_dir)] if study_dir is not None else []
-    if next_action == "run_convergence":
+    if _needs_convergence(preview):
         command = [
             "cae-auto",
             "mesh-convergence",
@@ -639,6 +652,36 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
             status_error = f"{type(exc).__name__}: {exc}"
             warnings.append(f"study_status 计算失败: {status_error}")
         details["study_status"] = _study_status_summary(status_payload)
+    if status_error is not None and study_dir is not None:
+        # fail-closed：study_status 计算失败时无法判断过期/复核/采用状态，
+        # 不得落入 done（否则权限错误或内部异常会被误判为"流程齐备"）。
+        status_command = ["cae-auto", "study-status", str(study_dir)]
+        blocking.append(
+            _block(
+                "study_status_failed",
+                f"study_status 计算失败: {status_error}",
+                "先排查 study.json / 运行目录并运行 "
+                f"{_command_text(status_command)} 确认状态后重试 next。",
+            )
+        )
+        steps["run"] = "warning"
+        return _payload(
+            study_dir=study_dir,
+            study_id=study_id,
+            stage="study_status_unavailable",
+            headline="无法计算 study 状态：需先排查 status 错误（不做完成判定）",
+            next_action=_action(
+                "diagnose_study_status",
+                "排查 study_status 错误（只读）",
+                f"study_status 抛出异常: {status_error}",
+                command=status_command,
+                manual=True,
+            ),
+            blocking=blocking,
+            warnings=warnings,
+            steps=steps,
+            details=details,
+        )
     status_runs = {
         item.get("run_id"): item
         for item in ((status_payload or {}).get("runs") or [])
@@ -1003,7 +1046,7 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
                 f"最新运行 {latest_run.get('run_id')} 尚无 adoption.json（采用结论未记录）",
                 "由人工/评审决定后运行 cae-auto record-adoption "
                 f"{run_dir_path} --decision <accepted_for_engineering|accepted_with_limitations|rejected> "
-                "--reason <理由> --operator <操作人>。",
+                "--reason <理由> --scope <适用范围> --operator <操作人> --reviewer <评审人>。",
             )
         )
         return _payload(
@@ -1023,8 +1066,12 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
                     "<accepted_for_engineering|accepted_with_limitations|rejected>",
                     "--reason",
                     "<理由>",
+                    "--scope",
+                    "<适用范围>",
                     "--operator",
                     "<操作人>",
+                    "--reviewer",
+                    "<评审人>",
                 ],
                 manual=True,
             ),

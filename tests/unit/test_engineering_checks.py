@@ -466,11 +466,24 @@ def test_modal_mass_participation_wiring_follows_rv_srs_families() -> None:
         outcome={"metrics": {"modal_frequencies_hz": [500.0, 3500.0]}},
         route="static_prestressed_modal_random_vibration",
     )
-    rv_missing = next(
-        item for item in rv_no_data if item["check_id"] == "modal.mass_participation"
+    # 无有效质量读回键不接入该检查：当前无生产者，不能无条件把 RV/SRS 永久降级。
+    assert all(item["check_id"] != "modal.mass_participation" for item in rv_no_data)
+    # 一旦读回出现该键（即使为空/无效），检查仍按 fail-closed 接入。
+    rv_empty = evaluate_engineering_checks(
+        case_snapshot=rv_snapshot,
+        outcome={
+            "metrics": {
+                "modal_frequencies_hz": [500.0, 3500.0],
+                "modal_effective_mass_ratios": {},
+            }
+        },
+        route="static_prestressed_modal_random_vibration",
     )
-    assert rv_missing["status"] == "unverified"
-    assert rv_missing["blocks_adoption"] is True
+    rv_empty_check = next(
+        item for item in rv_empty if item["check_id"] == "modal.mass_participation"
+    )
+    assert rv_empty_check["status"] == "unverified"
+    assert rv_empty_check["blocks_adoption"] is True
 
     srs_snapshot = {
         "shock": {

@@ -506,3 +506,62 @@ def test_step_defs_are_fixed_six_items() -> None:
     assert [key for key, _ in STEP_DEFS] == STEP_KEYS
     for _, label in STEP_DEFS:
         assert isinstance(label, str) and label
+
+
+def test_confirm_required_with_convergence_uses_mesh_convergence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """mesh.decision=convergence 需要 allow_model_default_material 确认时，
+    向导命令必须是 mesh-convergence（与预检 recommended_command 一致）。"""
+    paths = _write_study(tmp_path)
+    fake_preview = {
+        "next_action": "confirm_required",
+        "required_confirmations": ["allow_model_default_material"],
+        "blockers": [],
+        "mesh_gate": {
+            "declared": True,
+            "decision": "convergence",
+            "pending": False,
+            "options": [],
+            "note": "mesh.decision=convergence：请运行 mesh-convergence 做网格收敛研究",
+        },
+    }
+    monkeypatch.setattr(guide, "preview_case", lambda *args, **kwargs: fake_preview)
+    payload = build_next_payload(paths["study_dir"])
+    _assert_contract(payload)
+    assert payload["stage"] == "plan_confirm_required"
+    command = payload["next_action"]["command"]
+    assert command[:2] == ["cae-auto", "mesh-convergence"]
+    assert "--allow-model-default-material" in command
+
+
+def test_study_status_failure_is_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """study_status 抛异常时不能落入 done（未知状态不得当作未过期）。"""
+    paths = _write_study(tmp_path)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("status exploded")
+
+    monkeypatch.setattr(guide.study_module, "study_status", _boom)
+    payload = build_next_payload(paths["study_dir"])
+    _assert_contract(payload)
+    assert payload["stage"] == "study_status_unavailable"
+    assert payload["stage"] != "done"
+    assert any(item["code"] == "study_status_failed" for item in payload["blocking"])
+
+
+def test_record_adoption_command_includes_scope_and_reviewer(tmp_path: Path) -> None:
+    paths = _write_study(tmp_path)
+    run_dir = _record_run(paths)
+    (run_dir / "review_summary.json").write_text("{}", encoding="utf-8")
+    payload = build_next_payload(paths["study_dir"])
+    _assert_contract(payload)
+    assert payload["stage"] == "run_needs_adoption"
+    command = payload["next_action"]["command"]
+    assert "--scope" in command and "--reviewer" in command
+    fix_text = next(
+        item["fix"] for item in payload["blocking"] if item["code"] == "adoption_missing"
+    )
+    assert "--scope" in fix_text and "--reviewer" in fix_text
