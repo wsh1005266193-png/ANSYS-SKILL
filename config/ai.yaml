@@ -1,0 +1,16 @@
+# AI 顾问层（cae_auto.ai_assist）非敏感配置。
+# 安全边界：api_key 绝不写在本文件，只从环境变量 CAE_AUTO_AI_API_KEY 读取；
+# 本文件与所有 CLI/JSON 输出都不会包含密钥。
+#
+# 环境变量（优先于本文件）：
+#   CAE_AUTO_AI_BASE_URL   示例：https://api.openai.com/v1  或自有 OpenAI 兼容网关地址
+#   CAE_AUTO_AI_MODEL      示例：gpt-4o-mini  或自建网关模型名
+#   CAE_AUTO_AI_API_KEY    仅经环境变量传入（不落盘、不打印）
+#   CAE_AUTO_AI_TIMEOUT_S  示例：60（正数，单位秒）
+#
+# base_url / model 留空时：ai status 显示 configured=false，
+# ai ask / ai diagnose 走离线规则兜底（基于 cae-auto next，不发起任何网络请求）。
+schema_version: "1.0"
+base_url: ""
+model: ""
+timeout_s: 60

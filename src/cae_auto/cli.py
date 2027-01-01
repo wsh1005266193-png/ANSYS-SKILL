@@ -501,6 +501,46 @@ def _main_impl(argv: list[str] | None = None) -> int:
     p_clean_review.add_argument("--study", default=None)
     p_clean_review.add_argument("--run-root", default=None)
 
+    p_next = sub.add_parser(
+        "next",
+        help="offline deterministic next-step guide for a study dir or case.yaml (read-only)",
+    )
+    p_next.add_argument("target", help="study 目录或 case.yaml 路径")
+
+    p_ai = sub.add_parser(
+        "ai",
+        help="read-only AI advisor (status / ask / diagnose; offline rule fallback)",
+    )
+    ai_sub = p_ai.add_subparsers(dest="ai_action", required=True)
+    ai_sub.add_parser("status", help="show AI provider status (never prints api_key)")
+    p_ai_ask = ai_sub.add_parser(
+        "ask", help="ask a question about a study/case (read-only; OpenAI-compatible or offline rules)"
+    )
+    p_ai_ask.add_argument("--question", required=True)
+    p_ai_ask.add_argument("--study", default=None, help="study 目录")
+    p_ai_ask.add_argument("--case", default=None, help="case.yaml 路径")
+    p_ai_ask.add_argument("--run-dir", default=None, help="run 目录（可选，读取复核/指标摘要）")
+    p_ai_ask.add_argument(
+        "--context",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help="附加上下文文件（可重复）",
+    )
+    p_ai_diag = ai_sub.add_parser(
+        "diagnose", help="diagnose current study/case status (read-only)"
+    )
+    p_ai_diag.add_argument("--study", default=None, help="study 目录")
+    p_ai_diag.add_argument("--case", default=None, help="case.yaml 路径")
+    p_ai_diag.add_argument("--run-dir", default=None, help="run 目录（可选，读取复核/指标摘要）")
+    p_ai_diag.add_argument(
+        "--context",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help="附加上下文文件（可重复）",
+    )
+
     p_conv = sub.add_parser(
         "mesh-convergence",
         help="gate 2 option D: solve the case at 2-5 global mesh sizes and compare metrics",
@@ -1048,6 +1088,58 @@ def _main_impl(argv: list[str] | None = None) -> int:
             print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
             return 2
         except (RuntimeError, OSError) as exc:
+            print(
+                json.dumps(
+                    {"status": "failed", "command": args.command, "error": str(exc)},
+                    ensure_ascii=False,
+                )
+            )
+            return 1
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "next":
+        from .guide import GuideTargetError, build_next_payload
+
+        try:
+            payload = build_next_payload(args.target)
+        except GuideTargetError as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        except Exception as exc:  # noqa: BLE001 - 运行期异常不输出 traceback
+            print(
+                json.dumps(
+                    {"status": "failed", "command": args.command, "error": str(exc)},
+                    ensure_ascii=False,
+                )
+            )
+            return 1
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "ai":
+        from . import ai_assist
+
+        try:
+            if args.ai_action == "status":
+                payload = ai_assist.ai_status()
+            elif args.ai_action == "ask":
+                payload = ai_assist.ai_ask(
+                    args.question,
+                    study=args.study,
+                    case=args.case,
+                    run_dir=args.run_dir,
+                    context_paths=tuple(args.context or ()),
+                )
+            else:
+                payload = ai_assist.ai_diagnose(
+                    study=args.study,
+                    case=args.case,
+                    run_dir=args.run_dir,
+                    context_paths=tuple(args.context or ()),
+                )
+        except (ValueError, OSError) as exc:
+            print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        except Exception as exc:  # noqa: BLE001 - 运行期异常不输出 traceback
             print(
                 json.dumps(
                     {"status": "failed", "command": args.command, "error": str(exc)},
