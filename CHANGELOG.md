@@ -18,7 +18,8 @@ All notable versions of `ANSYS-SKILL` / `cae_auto`.
 
 ### 测试（第三轮）
 
-- 真机修复后 2 条代表性 flow 通过；全量 20 条 flow 回归进行中，结果与 `docs/VERIFIED_MATRIX.md` 同步登记。
+- 全量 `pytest -q tests/unit`：**4261 passed, 1 skipped**；`python scripts/audit_docs.py` 通过；UI `vitest` 263 passed、`cargo test` 54 passed、`npm run build` 与 `cargo build` 通过。
+- **真机 v252 全量回归**：HEAD `e7a139b` 默认 20 条 flow **20/20 `passed`**（`real_ansys_verified=true`，总求解 1714.72 s），矩阵 `evidence/selfiter3_final_20270101/release_matrix/verified_matrix_2027-01-01_233420.json`；已登记 `docs/VERIFIED_MATRIX.md`，ROADMAP P0 1.1 与 P1 2.1 销项。
 
 
 ### Fixed — 第二轮精度与可靠性（2027-01-01 晚）
