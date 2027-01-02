@@ -15,7 +15,7 @@ disable-model-invocation: true
 - 失败关闭：fatal flag（执行失败、manifest/transport 失败、readback mismatch/unavailable、非 Solved、mesh failed、convergence failed、blocking engineering check、未确认接触、材料非法、geometry gate stale/failed）只能 `rejected`。
 - standalone（无 `--study` 绑定）默认只产生探索级结论；显式确认（`--accept-standalone`）后最多 `accepted_with_limitations`，不能 formal。
 - 旧证据只读保留；不覆盖旧 run/adoption；不拿文档标签或旧真机证据冒充当前 commit 验证。
-- `next` 与 `ai`（`ai status|models|ask|diagnose`）只读：不写 `case.yaml`、不启动求解、不参与 `TrustState`/采用资格；AI 输出只是建议，不能替代门禁与人工确认，`api_key` 只走环境变量 `CAE_AUTO_AI_API_KEY` 且不出现在输出。
+- `next` 与 `ai`（`ai status|models|ask|diagnose`）只读：不写 `case.yaml`、不启动求解、不参与 `TrustState`/采用资格；AI 输出只是建议，不能替代门禁与人工确认，`api_key` 只走环境变量 `CAE_AUTO_AI_API_KEY` 且不出现在输出。AI 顾问默认关闭（`enabled: false`，`CAE_AUTO_AI_ENABLED` 开关）：关闭时 `ai ask/diagnose/models` 以退出码 2 拒绝且不联网，主流程与 `next` 向导不受影响。
 
 ## 停止条件（必须先问用户 / 停下来）
 

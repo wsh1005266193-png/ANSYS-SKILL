@@ -23,6 +23,13 @@ cae-auto next <study_dir>/03_case/case.yaml
 
 ## AI 顾问（只读，在线可选 + 离线兜底）
 
+**总开关（默认关闭）**：`config/ai.yaml` 的 `enabled: false`（默认）；环境变量
+`CAE_AUTO_AI_ENABLED=1/true|0/false` 覆盖。关闭时 `ai ask/diagnose/models` 直接以退出码 2 拒绝、
+不发起网络请求；`ai status` 仍只读返回 `enabled=false`。主流程（`next` 向导 / `plan` / `run-case` /
+`review-run` / `record-adoption` / `study-status`）完全不受开关影响。UI 设置页有对应的
+「启用 AI 助手（只读）」总开关（`Settings.ai_enabled`，默认 false）；关闭时隐藏 AI 面板与 API 配置、
+不注入 `CAE_AUTO_AI_*`。
+
 ```bash
 cae-auto ai status                       # 查看配置（只显示 api_key_set 布尔值）
 cae-auto ai models                       # GET {base_url}/models 列出可用模型（只需接口地址+Key）

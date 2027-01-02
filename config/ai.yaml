@@ -7,10 +7,14 @@
 #   CAE_AUTO_AI_MODEL      示例：gpt-4o-mini  或自建网关模型名
 #   CAE_AUTO_AI_API_KEY    仅经环境变量传入（不落盘、不打印）
 #   CAE_AUTO_AI_TIMEOUT_S  示例：60（正数，单位秒）
+#   CAE_AUTO_AI_ENABLED    AI 顾问总开关（1/true 启用；0/false 关闭；默认 false）
 #
-# base_url / model 留空时：ai status 显示 configured=false，
+# 总开关 enabled: false（默认）= AI 顾问完全关闭：ai ask/diagnose/models 拒绝，
+# 不联网、不产出建议；主流程（next 向导 / 预检 / 求解 / 复核 / 采用）不受影响。
+# 启用后 base_url / model 留空时：ai status 显示 configured=false，
 # ai ask / ai diagnose 走离线规则兜底（基于 cae-auto next，不发起任何网络请求）。
 schema_version: "1.0"
+enabled: false
 base_url: ""
 model: ""
 timeout_s: 60

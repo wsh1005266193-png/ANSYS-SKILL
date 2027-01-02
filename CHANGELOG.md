@@ -17,10 +17,15 @@ All notable versions of `ANSYS-SKILL` / `cae_auto`.
 - `engineering_checks`：`modal.mass_participation` 在 RV/SRS 家族中改为仅在 `metrics` 出现有效质量读回键（`modal_effective_mass_ratios` / `modal_effective_mass_ratio_*`）时才追加检查——当前 solver 无该读回生产者，原无条件接入会让所有 RV/SRS 永久 `unverified` 并阻断 `accepted_for_engineering`；check 函数自身缺证据时仍 fail-closed（`unverified` / `blocks_adoption=True`），待读回生产者落地自动生效。
 - 验证：`pytest -q tests/unit` **4269 passed / 1 skipped**（+8 回归测试）；`python scripts/audit_docs.py` exit 0；构造临时副本 `build_wheel` 确认 56 个 `*.py.tmpl` 已入 wheel。
 
+### Added — AI 顾问总开关（2027-01-02）
+
+- `config/ai.yaml` 增加 `enabled: false`（默认关闭）；环境变量 `CAE_AUTO_AI_ENABLED`（1/true 开、0/false 关）覆盖。
+- 关闭时 `ai ask / ai diagnose / ai models` 直接以退出码 2 返回「AI 顾问已关闭」（不联网、不产出建议）；`ai status` 只读返回 `enabled` 与关闭提示。`next` 向导及主流程不受影响。
+
 ### Added — AI 模型列表（2027-01-02）
 
 - `cae_auto ai models`：只读 `GET {base_url}/models` 返回去重排序的模型 id 列表（`models` + `provider` + `error`，错误脱敏、`api_key` 只走环境变量）；只需接口地址 + API Key，模型名可留空；未配置时退出码 2。
-- 验证：`pytest -q tests/unit` **4273 passed / 1 skipped**（+4）；`audit_docs` exit 0；真实 DeepSeek 网关 `ai models` 返回 `['deepseek-flash', 'deepseek-v4-pro']` 且输出无 Key。
+- 验证：`pytest -q tests/unit` **4276 passed / 1 skipped**（+7）；`audit_docs` exit 0；真实 DeepSeek 网关 `ai models` 返回 `['deepseek-flash', 'deepseek-v4-pro']` 且输出无 Key。
 
 ### 真机验证（2027-01-02）
 

@@ -14,6 +14,7 @@ from cae_auto.ai_assist import (
     DIAGNOSE_QUESTION,
     ENV_API_KEY,
     ENV_BASE_URL,
+    ENV_ENABLED,
     ENV_MODEL,
     ENV_TIMEOUT_S,
     ai_ask,
@@ -25,13 +26,15 @@ from cae_auto.ai_assist import (
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "cases" / "_benchmarks" / "bolt_cover_case"
 SECRET = "sk-test-secret-key-0123456789"
-ALL_ENV = (ENV_BASE_URL, ENV_MODEL, ENV_API_KEY, ENV_TIMEOUT_S)
+ALL_ENV = (ENV_BASE_URL, ENV_MODEL, ENV_API_KEY, ENV_TIMEOUT_S, ENV_ENABLED)
 
 
 @pytest.fixture(autouse=True)
 def _clean_ai_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ALL_ENV:
         monkeypatch.delenv(name, raising=False)
+    # 除专门测总开关的用例外，其余用例默认打开 AI 顾问开关（与旧行为对齐）。
+    monkeypatch.setenv(ENV_ENABLED, "1")
 
 
 def _configure_online(monkeypatch: pytest.MonkeyPatch, *, model: str = "demo-model") -> None:
@@ -142,7 +145,7 @@ def test_status_unconfigured_offline() -> None:
         "model": None,
         "api_key_set": False,
     }
-    assert payload["config_sources"] == []
+    assert payload["config_sources"] == [f"env:{ENV_ENABLED}"]
     assert isinstance(payload["hint"], str) and payload["hint"]
     assert ENV_API_KEY in payload["hint"]
 
@@ -180,7 +183,8 @@ def test_repo_config_yaml_contains_no_secret_and_has_expected_defaults() -> None
     assert config_path.is_file()
     data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     assert isinstance(data, dict)
-    assert set(data.keys()) <= {"schema_version", "base_url", "model", "timeout_s"}
+    assert set(data.keys()) <= {"schema_version", "enabled", "base_url", "model", "timeout_s"}
+    assert data["enabled"] is False
     assert data["base_url"] == ""
     assert data["model"] == ""
     assert data["timeout_s"] == 60
@@ -670,3 +674,52 @@ def test_ai_models_request_error_is_structured_and_redacted(
     assert payload["models"] == []
     assert "401" in payload["error"]
     assert SECRET not in json.dumps(payload, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# 总开关（默认关闭）
+# ---------------------------------------------------------------------------
+
+
+def test_ai_disabled_by_default_rejects_commands(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(ENV_ENABLED, raising=False)
+    status = ai_status()
+    assert status["enabled"] is False
+    assert "已关闭" in status["hint"]
+    with pytest.raises(ValueError, match="AI 顾问已关闭"):
+        ai_ask("问题")
+    with pytest.raises(ValueError, match="AI 顾问已关闭"):
+        ai_diagnose()
+    with pytest.raises(ValueError, match="AI 顾问已关闭"):
+        ai_models()
+
+
+def test_ai_env_disabled_overrides_and_does_not_network(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_online(monkeypatch)
+    monkeypatch.setenv(ENV_ENABLED, "0")
+    called: list[str] = []
+
+    def fake(url: str, payload: dict, headers: dict, timeout: float):
+        called.append(url)
+        return {"choices": [{"message": {"content": "should-not-run"}}]}
+
+    assert ai_status()["enabled"] is False
+    with pytest.raises(ValueError, match="AI 顾问已关闭"):
+        ai_ask("问题", transport=fake)
+    assert called == []
+
+
+def test_cli_ai_disabled_rejects_with_exit_code_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(ENV_ENABLED, "0")
+    rc = cli.main(["ai", "ask", "--question", "hi"])
+    out = capsys.readouterr().out
+    assert rc == 2
+    assert "AI 顾问已关闭" in out
+    rc2 = cli.main(["ai", "models"])
+    out2 = capsys.readouterr().out
+    assert rc2 == 2
+    assert "AI 顾问已关闭" in out2

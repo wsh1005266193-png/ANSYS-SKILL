@@ -38,6 +38,7 @@ ENV_BASE_URL = "CAE_AUTO_AI_BASE_URL"
 ENV_MODEL = "CAE_AUTO_AI_MODEL"
 ENV_API_KEY = "CAE_AUTO_AI_API_KEY"
 ENV_TIMEOUT_S = "CAE_AUTO_AI_TIMEOUT_S"
+ENV_ENABLED = "CAE_AUTO_AI_ENABLED"
 CONFIG_RELPATH = Path("config") / "ai.yaml"
 CONFIG_SOURCE_LABEL = "config/ai.yaml"
 
@@ -77,6 +78,19 @@ Transport = Callable[[str, dict[str, Any], dict[str, str], float], Any]
 # 配置解析（yaml + 环境变量覆盖；api_key 只来自环境变量）
 # ---------------------------------------------------------------------------
 
+
+
+def _parse_enabled(value: Any) -> bool | None:
+    """解析 enabled 开关（bool 或 1/true/yes/on / 0/false/no/off）。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text in ("0", "false", "no", "off"):
+            return False
+    return None
 
 def _clean_str(value: Any) -> str | None:
     if isinstance(value, str):
@@ -120,8 +134,15 @@ def _resolve_config(*, timeout_s: float | None = None) -> dict[str, Any]:
     yaml_base_url = _clean_str(raw.get("base_url"))
     yaml_model = _clean_str(raw.get("model"))
     yaml_timeout = _parse_timeout(raw.get("timeout_s"))
-    if yaml_base_url is not None or yaml_model is not None:
+    yaml_enabled = bool(_parse_enabled(raw.get("enabled")) or False)
+    if yaml_base_url is not None or yaml_model is not None or yaml_enabled:
         sources.append(CONFIG_SOURCE_LABEL)
+
+    enabled = yaml_enabled
+    env_enabled = _parse_enabled(os.environ.get(ENV_ENABLED))
+    if env_enabled is not None:
+        enabled = env_enabled
+        sources.append(f"env:{ENV_ENABLED}")
 
     base_url = yaml_base_url
     env_base_url = _clean_str(os.environ.get(ENV_BASE_URL))
@@ -161,7 +182,18 @@ def _resolve_config(*, timeout_s: float | None = None) -> dict[str, Any]:
         "timeout_s": effective_timeout,
         "sources": sources,
         "configured": configured,
+        "enabled": enabled,
     }
+
+
+def _require_enabled(cfg: Mapping[str, Any]) -> None:
+    """AI 顾问总开关关闭时拒绝 ask/diagnose/models（不联网、不产出建议）。"""
+    if not cfg.get("enabled"):
+        raise ValueError(
+            "AI 顾问已关闭（默认）：请在 UI 设置中启用「启用 AI 助手（只读）」，"
+            f"或设置环境变量 {ENV_ENABLED}=1 / config/ai.yaml enabled: true 后重试；"
+            "主流程（next 向导/预检/求解/复核/采用）不受影响"
+        )
 
 
 def _provider_public(cfg: Mapping[str, Any]) -> dict[str, Any]:
@@ -172,6 +204,12 @@ def _provider_public(cfg: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _status_hint(cfg: Mapping[str, Any]) -> str:
+    if not cfg.get("enabled"):
+        return (
+            "AI 顾问已关闭（默认）：不显示 AI 入口、不调用在线/离线 AI 顾问；"
+            "主流程（next 向导 / 预检 / 求解 / 复核 / 采用）不受影响。"
+            f"启用请设置 {ENV_ENABLED}=1、config/ai.yaml enabled: true，或在 UI 设置中打开总开关。"
+        )
     if cfg.get("configured"):
         return (
             "已配置在线模型：ai ask/diagnose 会调用 OpenAI 兼容接口；"
@@ -196,6 +234,7 @@ def ai_status() -> dict[str, Any]:
     cfg = _resolve_config()
     return {
         "schema_version": SCHEMA_VERSION,
+        "enabled": bool(cfg["enabled"]),
         "configured": bool(cfg["configured"]),
         "provider": {
             **_provider_public(cfg),
@@ -266,6 +305,7 @@ def ai_models(
     ``api_key`` 只来自环境变量，错误信息统一脱敏。
     """
     cfg = _resolve_config(timeout_s=timeout_s)
+    _require_enabled(cfg)
     provider = _provider_public(cfg)
     base_url = cfg.get("base_url")
     api_key = cfg.get("api_key")
@@ -775,6 +815,7 @@ def ai_ask(
 ) -> dict[str, Any]:
     """只读问答：已配置在线模型时调用 OpenAI 兼容接口，失败降级为离线规则答案。"""
     cfg = _resolve_config(timeout_s=timeout_s)
+    _require_enabled(cfg)
     question_text = str(question or "").strip()
 
     guide_payload, sections, sources, ctx_warnings = _collect_context(
@@ -860,6 +901,7 @@ __all__ = [
     "DIAGNOSE_QUESTION",
     "ENV_API_KEY",
     "ENV_BASE_URL",
+    "ENV_ENABLED",
     "ENV_MODEL",
     "ENV_TIMEOUT_S",
     "SCHEMA_VERSION",
