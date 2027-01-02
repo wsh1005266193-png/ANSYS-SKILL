@@ -509,10 +509,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
     p_ai = sub.add_parser(
         "ai",
-        help="read-only AI advisor (status / ask / diagnose; offline rule fallback)",
+        help="read-only AI advisor (status / models / ask / diagnose; offline rule fallback)",
     )
     ai_sub = p_ai.add_subparsers(dest="ai_action", required=True)
     ai_sub.add_parser("status", help="show AI provider status (never prints api_key)")
+    ai_sub.add_parser(
+        "models",
+        help="list models from the configured OpenAI-compatible endpoint (read-only; never prints api_key)",
+    )
     p_ai_ask = ai_sub.add_parser(
         "ask", help="ask a question about a study/case (read-only; OpenAI-compatible or offline rules)"
     )
@@ -1121,6 +1125,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
         try:
             if args.ai_action == "status":
                 payload = ai_assist.ai_status()
+            elif args.ai_action == "models":
+                payload = ai_assist.ai_models()
             elif args.ai_action == "ask":
                 payload = ai_assist.ai_ask(
                     args.question,

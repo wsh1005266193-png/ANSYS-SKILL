@@ -6,7 +6,7 @@
 
 1. **`next` 向导（确定性、离线、只读）**：`cae-auto next <study_dir | case.yaml>` 读取 study 状态，输出 `stage / headline / next_action / blocking / warnings / steps / details`；不启动 ANSYS、不写任何文件；目标非法退出码 2，其余 0。
 2. **`ai` 顾问（只读建议，绝不改工况）**：
-   - 子命令：`ai status`、`ai ask --question ...`、`ai diagnose`；
+   - 子命令：`ai status`、`ai models`（`GET {base_url}/models` 只读列模型）、`ai ask --question ...`、`ai diagnose`；
    - 传输：OpenAI 兼容 `POST {base_url}/chat/completions`（标准库 `urllib`，不新增依赖）；
    - 配置：`config/ai.yaml` 提供 `base_url / model / timeout_s`；环境变量 `CAE_AUTO_AI_BASE_URL / CAE_AUTO_AI_MODEL / CAE_AUTO_AI_API_KEY / CAE_AUTO_AI_TIMEOUT_S` 覆盖；`api_key` 只来自环境变量，不写入仓库或输出；
    - 模式：`llm`（在线成功）/ `offline`（未配置，基于 `next` 的规则回答）/ `offline_fallback`（在线失败后降级，`error` 字段记录原因）；

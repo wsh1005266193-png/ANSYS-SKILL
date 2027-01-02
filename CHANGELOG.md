@@ -17,6 +17,15 @@ All notable versions of `ANSYS-SKILL` / `cae_auto`.
 - `engineering_checks`：`modal.mass_participation` 在 RV/SRS 家族中改为仅在 `metrics` 出现有效质量读回键（`modal_effective_mass_ratios` / `modal_effective_mass_ratio_*`）时才追加检查——当前 solver 无该读回生产者，原无条件接入会让所有 RV/SRS 永久 `unverified` 并阻断 `accepted_for_engineering`；check 函数自身缺证据时仍 fail-closed（`unverified` / `blocks_adoption=True`），待读回生产者落地自动生效。
 - 验证：`pytest -q tests/unit` **4269 passed / 1 skipped**（+8 回归测试）；`python scripts/audit_docs.py` exit 0；构造临时副本 `build_wheel` 确认 56 个 `*.py.tmpl` 已入 wheel。
 
+### Added — AI 模型列表（2027-01-02）
+
+- `cae_auto ai models`：只读 `GET {base_url}/models` 返回去重排序的模型 id 列表（`models` + `provider` + `error`，错误脱敏、`api_key` 只走环境变量）；只需接口地址 + API Key，模型名可留空；未配置时退出码 2。
+- 验证：`pytest -q tests/unit` **4273 passed / 1 skipped**（+4）；`audit_docs` exit 0；真实 DeepSeek 网关 `ai models` 返回 `['deepseek-flash', 'deepseek-v4-pro']` 且输出无 Key。
+
+### 真机验证（2027-01-02）
+
+- **全量 `release_check` 20/20 `passed`**：HEAD `af491ec`（v1.3.11，`git_dirty=false`），v252 真机 20 条 flow，总求解 1698.58 s，一次跑完；矩阵 `evidence/selfiter4_release_20270102/release_matrix/verified_matrix_2027-01-02_031356.json`；已登记 `docs/VERIFIED_MATRIX.md`（前一轮 `e7a139b` / 1.3.10 的 20/20 记录保留）。
+
 ### Changed — 结构治理（2027-01-02）
 
 - `guide.build_next_payload` 拆分为 `_GuideContext` + 阶段函数（`_stage_pre_plan` / `_preview_plan` / `_fix_input_payload` / `_compute_study_status` / `_study_status_unavailable_payload` / `_latest_run_state` / `_case_unconfirmed_payload` / `_confirm_required_payload` / `_run_convergence_payload` / `_run_once_payload`）；行为不变（27 条 guide 单测通过），该函数退出热点榜。

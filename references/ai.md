@@ -25,6 +25,7 @@ cae-auto next <study_dir>/03_case/case.yaml
 
 ```bash
 cae-auto ai status                       # 查看配置（只显示 api_key_set 布尔值）
+cae-auto ai models                       # GET {base_url}/models 列出可用模型（只需接口地址+Key）
 cae-auto ai ask --question "现在卡在哪？" --study <study_dir>
 cae-auto ai diagnose --study <study_dir> # 固定诊断问题，等价于 ai ask
 ```
@@ -37,6 +38,9 @@ cae-auto ai diagnose --study <study_dir> # 固定诊断问题，等价于 ai ask
 | `offline` | 未配置在线接口，使用基于 `next` 的离线规则回答 |
 | `llm` | 已配置且请求成功（OpenAI 兼容 `POST {base_url}/chat/completions`） |
 | `offline_fallback` | 已配置但请求/解析失败，回退离线规则，`error` 记录原因 |
+
+`ai models` 输出 `{"schema_version","provider","models":[...],"error":null}`；
+请求失败时 `models=[]` 且 `error` 已脱敏；未配置接口地址 / Key 时退出码 2。
 
 ## 配置（非敏感项在 `config/ai.yaml`，密钥只走环境变量）
 

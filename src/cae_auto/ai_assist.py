@@ -224,6 +224,79 @@ def _default_transport(
     return json.loads(raw)
 
 
+def _default_get_json(url: str, headers: dict[str, str], timeout_s: float) -> Any:
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(request, timeout=timeout_s) as response:
+        raw = response.read().decode("utf-8", errors="replace")
+    return json.loads(raw)
+
+
+def _extract_model_ids(response: Any) -> list[str]:
+    """从 OpenAI 兼容 ``/models`` 响应提取模型 id（data[].id 或纯字符串列表）。"""
+    items: Any = None
+    if isinstance(response, Mapping):
+        items = response.get("data")
+        if not isinstance(items, list):
+            items = response.get("models")
+    elif isinstance(response, list):
+        items = response
+    if not isinstance(items, list):
+        raise ValueError("模型列表响应缺少 data / models 列表")
+    ids: list[str] = []
+    for item in items:
+        if isinstance(item, str):
+            model_id = item.strip()
+        elif isinstance(item, Mapping) and isinstance(item.get("id"), str):
+            model_id = item["id"].strip()
+        else:
+            continue
+        if model_id and model_id not in ids:
+            ids.append(model_id)
+    return sorted(ids)
+
+
+def ai_models(
+    *,
+    transport: Callable[[str, dict[str, str], float], Any] | None = None,
+    timeout_s: float | None = None,
+) -> dict[str, Any]:
+    """只读列出 OpenAI 兼容接口的模型（``GET {base_url}/models``）。
+
+    只需要 ``base_url`` + ``api_key``（模型名可留空，便于先拉列表再选模型）；
+    ``api_key`` 只来自环境变量，错误信息统一脱敏。
+    """
+    cfg = _resolve_config(timeout_s=timeout_s)
+    provider = _provider_public(cfg)
+    base_url = cfg.get("base_url")
+    api_key = cfg.get("api_key")
+    if not base_url or not api_key:
+        raise ValueError(
+            "ai models 需要配置 AI 接口地址与 API Key（环境变量 "
+            f"{ENV_BASE_URL} / {ENV_API_KEY} 或 config/ai.yaml 的 base_url）"
+        )
+    url = str(base_url).rstrip("/") + "/models"
+    headers = {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {api_key}",
+    }
+    transport_fn = transport if transport is not None else _default_get_json
+    try:
+        response = transport_fn(url, headers, float(cfg["timeout_s"]))
+        models = _extract_model_ids(response)
+    except Exception as exc:  # noqa: BLE001 - 模型拉取失败返回结构化错误
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "provider": provider,
+            "models": [],
+            "error": _sanitize(f"{type(exc).__name__}: {exc}", api_key)[:MAX_ERROR_CHARS],
+        }
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "provider": provider,
+        "models": models,
+        "error": None,
+    }
+
 def _extract_content(response: Any) -> str:
     if not isinstance(response, Mapping):
         raise ValueError("AI 响应不是 JSON 对象")
@@ -793,5 +866,6 @@ __all__ = [
     "SYSTEM_PROMPT",
     "ai_ask",
     "ai_diagnose",
+    "ai_models",
     "ai_status",
 ]

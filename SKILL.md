@@ -15,7 +15,7 @@ disable-model-invocation: true
 - 失败关闭：fatal flag（执行失败、manifest/transport 失败、readback mismatch/unavailable、非 Solved、mesh failed、convergence failed、blocking engineering check、未确认接触、材料非法、geometry gate stale/failed）只能 `rejected`。
 - standalone（无 `--study` 绑定）默认只产生探索级结论；显式确认（`--accept-standalone`）后最多 `accepted_with_limitations`，不能 formal。
 - 旧证据只读保留；不覆盖旧 run/adoption；不拿文档标签或旧真机证据冒充当前 commit 验证。
-- `next` 与 `ai`（`ai status|ask|diagnose`）只读：不写 `case.yaml`、不启动求解、不参与 `TrustState`/采用资格；AI 输出只是建议，不能替代门禁与人工确认，`api_key` 只走环境变量 `CAE_AUTO_AI_API_KEY` 且不出现在输出。
+- `next` 与 `ai`（`ai status|models|ask|diagnose`）只读：不写 `case.yaml`、不启动求解、不参与 `TrustState`/采用资格；AI 输出只是建议，不能替代门禁与人工确认，`api_key` 只走环境变量 `CAE_AUTO_AI_API_KEY` 且不出现在输出。
 
 ## 停止条件（必须先问用户 / 停下来）
 
@@ -35,7 +35,7 @@ disable-model-invocation: true
 | `chains` | 链目录/可行性与 `capability_status` |
 | `plan` | 离线预检四态：`fix_input` / `confirm_required` / `run_convergence` / `run_once` |
 | `next` | 离线只读下一步向导：读 study 状态，输出 `stage/headline/next_action/blocking`（不写文件、不启动 ANSYS） |
-| `ai status\|ask\|diagnose` | 只读 AI 顾问（OpenAI 兼容接口 + 离线规则兜底，`advisory_only=true`，不改工况/不参与采用资格） |
+| `ai status\|models\|ask\|diagnose` | 只读 AI 顾问（`models` 拉取 `{base_url}/models` 模型列表；OpenAI 兼容接口 + 离线规则兜底，`advisory_only=true`，不改工况/不参与采用资格） |
 | `run-case` | 单次求解；写 `pipeline_result.json` / `run_manifest.json` / `capability_snapshot.json` / `trust_state` |
 | `start-case` | 门 1：建 study（单模型 `skip`/`optimize`；`--assembly` 装配模式） |
 | `optimize-geometry` | 可选独立几何前处理（子技能 sim-geom-opt） |

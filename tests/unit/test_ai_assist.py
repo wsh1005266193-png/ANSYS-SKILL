@@ -18,6 +18,7 @@ from cae_auto.ai_assist import (
     ENV_TIMEOUT_S,
     ai_ask,
     ai_diagnose,
+    ai_models,
     ai_status,
 )
 
@@ -619,3 +620,53 @@ def test_question_echo_is_sanitized_if_it_contains_key(
     payload = ai_ask(f"请检查这个 key: {SECRET}", transport=transport)
     assert SECRET not in json.dumps(payload, ensure_ascii=False)
     assert "***" in payload["question"]
+
+
+def test_ai_models_lists_ids_and_sanitizes(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure_online(monkeypatch)
+    calls: list[tuple[str, dict[str, str], float]] = []
+
+    def fake_get(url: str, headers: dict[str, str], timeout_s: float):
+        calls.append((url, headers, timeout_s))
+        return {
+            "data": [
+                {"id": "deepseek-reasoner"},
+                {"id": "deepseek-chat"},
+                {"id": "deepseek-chat"},
+                {"bad": 1},
+            ]
+        }
+
+    payload = ai_models(transport=fake_get)
+    assert payload["models"] == ["deepseek-chat", "deepseek-reasoner"]
+    assert payload["error"] is None
+    assert calls and calls[0][0] == "https://ai.example.test/v1/models"
+    assert calls[0][1]["Authorization"] == f"Bearer {SECRET}"
+    assert SECRET not in json.dumps(payload, ensure_ascii=False)
+
+
+def test_ai_models_works_without_model_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV_BASE_URL, "https://ai.example.test/v1")
+    monkeypatch.setenv(ENV_API_KEY, SECRET)
+    payload = ai_models(transport=lambda url, headers, timeout: {"data": [{"id": "m1"}]})
+    assert payload["models"] == ["m1"]
+    assert payload["error"] is None
+
+
+def test_ai_models_requires_base_url_and_key() -> None:
+    with pytest.raises(ValueError, match="AI 接口地址与 API Key"):
+        ai_models()
+
+
+def test_ai_models_request_error_is_structured_and_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_online(monkeypatch)
+
+    def boom(url: str, headers: dict[str, str], timeout_s: float):
+        raise RuntimeError(f"401 for key {SECRET}")
+
+    payload = ai_models(transport=boom)
+    assert payload["models"] == []
+    assert "401" in payload["error"]
+    assert SECRET not in json.dumps(payload, ensure_ascii=False)
