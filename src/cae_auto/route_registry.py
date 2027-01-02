@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
+from cae_auto.route_ids import IMPLEMENTED_ROUTES
 from cae_auto.planning.prestressed_modal_harmonic_resolver import (
     ROUTE_PRESTRESSED_MODAL_HARMONIC_RESPONSE,
 )
@@ -299,6 +300,14 @@ ROUTE_REGISTRY: dict[str, RouteMetadata] = {
         ),
     )
 }
+
+
+if set(IMPLEMENTED_ROUTES) != set(ROUTE_REGISTRY):
+    raise RuntimeError(
+        "route_ids.IMPLEMENTED_ROUTES 与 ROUTE_REGISTRY 不一致: "
+        f"missing={sorted(set(IMPLEMENTED_ROUTES) - set(ROUTE_REGISTRY))} "
+        f"extra={sorted(set(ROUTE_REGISTRY) - set(IMPLEMENTED_ROUTES))}"
+    )
 
 
 def registered_routes() -> tuple[str, ...]:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping
 
+from cae_auto._utils import finite_float as _valid_number
 from cae_auto._utils import require_finite_number as _require_number
 
 GATE_KEYS = (
@@ -88,14 +89,6 @@ def parse_metric_value(value: Any) -> float | None:
             return None
         return number if math.isfinite(number) else None
     return None
-
-
-def _valid_number(value: Any) -> float | None:
-    """Only real finite numbers are accepted; bool is not a number here."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    number = float(value)
-    return number if math.isfinite(number) else None
 
 
 def normalize_mechanical_metrics(raw_metrics: Any) -> dict[str, dict[str, float | None]]:

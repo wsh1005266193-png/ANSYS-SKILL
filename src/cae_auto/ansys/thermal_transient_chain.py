@@ -40,7 +40,9 @@ from ._iron_helpers import (
     iron_string as _iron_string,
     is_finite_number as _is_finite_number,
 )
+from ._iron_helpers import heat_generation_w_m3 as _heat_generation_w_m3
 from .mesh_script import MeshOptions, render_mesh_block
+from .templates.template_engine import render_thermal_chain_journal as _render_thermal_chain_journal
 from .templates.template_engine import render_with_snippets
 from .run_staging import write_runner_scripts
 from .runtime import SolverLease, workbench_batch_launch, workbench_executable
@@ -111,10 +113,7 @@ class ThermalTransientChainSetup:
 
     @property
     def heat_generation_W_m3(self) -> float | None:
-        if self.body_heat_power_W is None:
-            return None
-        assert self.body_volume_m3 is not None
-        return float(self.body_heat_power_W) / float(self.body_volume_m3)
+        return _heat_generation_w_m3(self.body_heat_power_W, self.body_volume_m3)
 
     def validate(self) -> None:
         from .mechanical_thermal import MechanicalThermalSetup
@@ -2319,21 +2318,17 @@ def render_thermal_transient_chain_journal(
     finalize_update: bool = True,
 ) -> str:
     """Return an ASCII IronPython 2.7 Workbench journal linking steady -> transient thermal."""
-    rdir = Path(round_dir).resolve()
-    geom = Path(geometry_file).resolve()
-    if not str(geom).isascii():
-        raise ValueError(f"geometry_file 必须为 ASCII 路径: {geom}")
-    if readback_script_name is not None and not finalize_update:
-        raise ValueError("finalize_update=False 时不能提供 readback_script_name")
-    replacements = {
-        "@ROUND_DIR@": _iron_string(rdir),
-        "@GEOM_FILE@": _iron_string(geom),
-        "@SETUP_NAME@": _iron_string(setup_script_name),
-        "@READBACK_NAME@": _iron_string(readback_script_name) if readback_script_name else "None",
-        "@SETUP_TIMEOUT_S@": str(int(setup_timeout_s)),
-        "@FINALIZE_UPDATE@": "True" if finalize_update else "False",
-    }
-    return _render_template(_JOURNAL_TEMPLATE, replacements, ())
+    return _render_thermal_chain_journal(
+        _JOURNAL_TEMPLATE,
+        round_dir,
+        geometry_file=geometry_file,
+        setup_script_name=setup_script_name,
+        readback_script_name=readback_script_name,
+        setup_timeout_s=setup_timeout_s,
+        finalize_update=finalize_update,
+        ascii_message="生成的纯热链 Mechanical 脚本不是 ASCII",
+    )
+
 
 
 def run_thermal_transient_chain(

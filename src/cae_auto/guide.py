@@ -335,37 +335,70 @@ def _plan_command(case_path: Path, study_dir: Path | None) -> list[str]:
     return command
 
 
-def build_next_payload(target: str | Path) -> dict[str, Any]:
-    """返回离线向导输出（纯函数式只读；不修改任何文件）。"""
-    study_dir, case_path, inventory_path = _resolve_targets(target)
-    steps: dict[str, str] = {key: "todo" for key, _ in STEP_DEFS}
-    warnings: list[str] = []
-    blocking: list[dict[str, str]] = []
-    details: dict[str, Any] = {
-        "target": str(Path(target).expanduser().resolve()),
-        "study_dir": str(study_dir) if study_dir is not None else None,
-        "study_id": None,
-        "case_path": str(case_path),
-        "inventory_path": str(inventory_path),
-        "study_error": None,
-        "study_status": None,
-        "plan": None,
-        "latest_run": None,
-        "run_dir": None,
-        "review_summary_path": None,
-        "adoption_path": None,
-    }
+class _GuideContext:
+    """一次 next 计算的共享状态（路径 / steps / warnings / blocking / details）。"""
+
+    def __init__(
+        self,
+        *,
+        study_dir: Path | None,
+        case_path: Path,
+        inventory_path: Path,
+        target: str | Path,
+    ) -> None:
+        self.study_dir = study_dir
+        self.case_path = case_path
+        self.inventory_path = inventory_path
+        self.study_id: str | None = None
+        self.steps: dict[str, str] = {key: "todo" for key, _ in STEP_DEFS}
+        self.warnings: list[str] = []
+        self.blocking: list[dict[str, str]] = []
+        self.details: dict[str, Any] = {
+            "target": str(Path(target).expanduser().resolve()),
+            "study_dir": str(study_dir) if study_dir is not None else None,
+            "study_id": None,
+            "case_path": str(case_path),
+            "inventory_path": str(inventory_path),
+            "study_error": None,
+            "study_status": None,
+            "plan": None,
+            "latest_run": None,
+            "run_dir": None,
+            "review_summary_path": None,
+            "adoption_path": None,
+        }
+
+    def payload(
+        self, *, stage: str, headline: str, next_action: dict[str, Any]
+    ) -> dict[str, Any]:
+        return _payload(
+            study_dir=self.study_dir,
+            study_id=self.study_id,
+            stage=stage,
+            headline=headline,
+            next_action=next_action,
+            blocking=self.blocking,
+            warnings=self.warnings,
+            steps=self.steps,
+            details=self.details,
+        )
+
+
+def _stage_pre_plan(
+    ctx: _GuideContext,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """步骤 1-3：study.json / inventory / case.yaml 存在性；返回 (提前返回 payload, study_data)。"""
+    study_data: dict[str, Any] | None = None
 
     # 1. study.json 读取（仅目录目标 / 带 study 的 case 目标）
-    study_data: dict[str, Any] | None = None
-    if study_dir is not None:
+    if ctx.study_dir is not None:
         try:
-            study_data = study_module.load_study(study_dir)
+            study_data = study_module.load_study(ctx.study_dir)
         except (FileNotFoundError, ValueError, OSError) as exc:
             error_text = str(exc)
-            details["study_error"] = error_text
-            steps["inventory"] = "blocked"
-            blocking.append(
+            ctx.details["study_error"] = error_text
+            ctx.steps["inventory"] = "blocked"
+            ctx.blocking.append(
                 _block(
                     "study_invalid",
                     f"study.json 缺失或损坏: {error_text}",
@@ -373,321 +406,306 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
                     "或重新运行 cae-auto start-case 生成 study 结构。",
                 )
             )
-            if not inventory_path.is_file():
-                blocking.append(
+            if not ctx.inventory_path.is_file():
+                ctx.blocking.append(
                     _block(
                         "inventory_missing",
-                        f"盘点文件不存在: {inventory_path}",
+                        f"盘点文件不存在: {ctx.inventory_path}",
                         "补齐 02_inventory/observed_inventory.json（或重新 start-case / inventory）。",
                     )
                 )
-            return _payload(
-                study_dir=study_dir,
-                study_id=None,
-                stage="inventory_missing",
-                headline="study.json 缺失或损坏，无法确认研究状态",
-                next_action=_action(
-                    "repair_study",
-                    "修复或重建 study（study.json 无效）",
-                    error_text,
-                    command=[],
-                    manual=True,
+            return (
+                ctx.payload(
+                    stage="inventory_missing",
+                    headline="study.json 缺失或损坏，无法确认研究状态",
+                    next_action=_action(
+                        "repair_study",
+                        "修复或重建 study（study.json 无效）",
+                        error_text,
+                        command=[],
+                        manual=True,
+                    ),
                 ),
-                blocking=blocking,
-                warnings=warnings,
-                steps=steps,
-                details=details,
+                None,
             )
         study_id = study_data.get("study_id")
         if isinstance(study_id, str):
-            details["study_id"] = study_id
-    study_id = details["study_id"]
+            ctx.details["study_id"] = study_id
+    ctx.study_id = ctx.details["study_id"]
 
     # 2. inventory
-    if not inventory_path.is_file():
-        steps["inventory"] = "blocked"
-        blocking.append(
+    if not ctx.inventory_path.is_file():
+        ctx.steps["inventory"] = "blocked"
+        ctx.blocking.append(
             _block(
                 "inventory_missing",
-                f"盘点文件不存在: {inventory_path}",
-                f"先运行 cae-auto inventory {case_path} --run-id <run_id> 生成盘点，"
+                f"盘点文件不存在: {ctx.inventory_path}",
+                f"先运行 cae-auto inventory {ctx.case_path} --run-id <run_id> 生成盘点，"
                 "或重新运行 cae-auto start-case 生成 study 结构。",
             )
         )
-        if not case_path.is_file():
-            steps["case"] = "blocked"
-            blocking.append(
+        if not ctx.case_path.is_file():
+            ctx.steps["case"] = "blocked"
+            ctx.blocking.append(
                 _block(
                     "case_missing",
-                    f"case.yaml 不存在: {case_path}",
+                    f"case.yaml 不存在: {ctx.case_path}",
                     "在 03_case/case.yaml 写入工况（可参考 cases/_benchmarks 样例），"
                     "或重新运行 cae-auto start-case 生成骨架。",
                 )
             )
-            return _payload(
-                study_dir=study_dir,
-                study_id=study_id,
-                stage="inventory_missing",
-                headline="study 缺少盘点与工况文件，请先补齐 study 目录",
-                next_action=_action(
-                    "repair_study",
-                    "补齐 study 产物（盘点 / case.yaml）",
-                    f"缺少 {inventory_path.name} 与 {case_path.name}",
-                    command=[],
-                    manual=True,
+            return (
+                ctx.payload(
+                    stage="inventory_missing",
+                    headline="study 缺少盘点与工况文件，请先补齐 study 目录",
+                    next_action=_action(
+                        "repair_study",
+                        "补齐 study 产物（盘点 / case.yaml）",
+                        f"缺少 {ctx.inventory_path.name} 与 {ctx.case_path.name}",
+                        command=[],
+                        manual=True,
+                    ),
                 ),
-                blocking=blocking,
-                warnings=warnings,
-                steps=steps,
-                details=details,
+                None,
             )
         command = [
             "cae-auto",
             "inventory",
-            str(case_path),
+            str(ctx.case_path),
             "--run-id",
             _RUN_ID_PLACEHOLDER,
         ]
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
-            stage="inventory_missing",
-            headline="缺少几何盘点 observed_inventory.json",
-            next_action=_action(
-                "run_inventory",
-                "生成几何盘点（inventory）",
-                f"盘点文件不存在: {inventory_path}",
-                command=command,
-                manual=False,
+        return (
+            ctx.payload(
+                stage="inventory_missing",
+                headline="缺少几何盘点 observed_inventory.json",
+                next_action=_action(
+                    "run_inventory",
+                    "生成几何盘点（inventory）",
+                    f"盘点文件不存在: {ctx.inventory_path}",
+                    command=command,
+                    manual=False,
+                ),
             ),
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
+            None,
         )
     inventory_error: str | None = None
     try:
-        inventory_data = json.loads(inventory_path.read_text(encoding="utf-8"))
+        inventory_data = json.loads(ctx.inventory_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         inventory_data = None
         inventory_error = f"盘点文件无法解析: {exc}"
     if inventory_error is None and not isinstance(inventory_data, dict):
-        inventory_error = f"盘点文件顶层不是 JSON 对象: {inventory_path}"
+        inventory_error = f"盘点文件顶层不是 JSON 对象: {ctx.inventory_path}"
     if inventory_error is not None:
-        steps["inventory"] = "blocked"
-        blocking.append(
+        ctx.steps["inventory"] = "blocked"
+        ctx.blocking.append(
             _block(
                 "inventory_unreadable",
                 inventory_error,
-                f"重新生成盘点: cae-auto inventory {case_path} --run-id <run_id>。",
+                f"重新生成盘点: cae-auto inventory {ctx.case_path} --run-id <run_id>。",
             )
         )
         command = (
-            ["cae-auto", "inventory", str(case_path), "--run-id", _RUN_ID_PLACEHOLDER]
-            if case_path.is_file()
+            ["cae-auto", "inventory", str(ctx.case_path), "--run-id", _RUN_ID_PLACEHOLDER]
+            if ctx.case_path.is_file()
             else []
         )
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
-            stage="inventory_missing",
-            headline="几何盘点文件不可读，需要重新生成",
-            next_action=_action(
-                "run_inventory",
-                "重新生成几何盘点（inventory）",
-                inventory_error,
-                command=command,
-                manual=not command,
+        return (
+            ctx.payload(
+                stage="inventory_missing",
+                headline="几何盘点文件不可读，需要重新生成",
+                next_action=_action(
+                    "run_inventory",
+                    "重新生成几何盘点（inventory）",
+                    inventory_error,
+                    command=command,
+                    manual=not command,
+                ),
             ),
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
+            None,
         )
-    steps["inventory"] = "done"
+    ctx.steps["inventory"] = "done"
 
     # 3. case.yaml 存在性
-    if not case_path.is_file():
-        steps["case"] = "blocked"
-        blocking.append(
+    if not ctx.case_path.is_file():
+        ctx.steps["case"] = "blocked"
+        ctx.blocking.append(
             _block(
                 "case_missing",
-                f"case.yaml 不存在: {case_path}",
+                f"case.yaml 不存在: {ctx.case_path}",
                 "在 03_case/ 下写入 case.yaml（materials / loads / supports / selection_rules / mesh），"
                 "可参考 cases/_benchmarks 样例；或重新运行 cae-auto start-case 生成骨架。",
             )
         )
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
-            stage="case_missing",
-            headline="缺少工况文件 03_case/case.yaml",
-            next_action=_action(
-                "author_case",
-                "编写 03_case/case.yaml",
-                f"未找到 {case_path}",
-                command=[],
-                manual=True,
+        return (
+            ctx.payload(
+                stage="case_missing",
+                headline="缺少工况文件 03_case/case.yaml",
+                next_action=_action(
+                    "author_case",
+                    "编写 03_case/case.yaml",
+                    f"未找到 {ctx.case_path}",
+                    command=[],
+                    manual=True,
+                ),
             ),
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
+            None,
         )
+    return None, study_data
 
-    # 4. 预检 preview_case（任何异常都转成结构化 blocking）
+
+def _preview_plan(
+    ctx: _GuideContext,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """步骤 4：调用 preview_case（异常转结构化 blocking）；返回 (提前返回 payload, preview)。"""
     preview: dict[str, Any] | None = None
     preview_error: str | None = None
     try:
         preview = preview_case(
-            case_path,
-            inventory_path=inventory_path,
-            study_dir=study_dir,
+            ctx.case_path,
+            inventory_path=ctx.inventory_path,
+            study_dir=ctx.study_dir,
         )
     except Exception as exc:  # noqa: BLE001 - 预检异常必须转结构化 blocking
         preview_error = f"{type(exc).__name__}: {exc}"
-    details["plan_case_path"] = str(case_path)
+    ctx.details["plan_case_path"] = str(ctx.case_path)
 
     if preview is None or preview_error is not None:
-        steps["case"] = "blocked"
-        steps["plan"] = "blocked"
+        ctx.steps["case"] = "blocked"
+        ctx.steps["plan"] = "blocked"
         message = preview_error or "preview_case 未返回结果"
-        blocking.append(
+        ctx.blocking.append(
             _block(
                 "case_invalid",
                 f"case.yaml 无法通过预检: {message}",
                 "按错误修正 case.yaml（必填项 / 字段取值 / 选择规则），再运行 "
-                f"{_command_text(_plan_command(case_path, study_dir))} 复核。",
+                f"{_command_text(_plan_command(ctx.case_path, ctx.study_dir))} 复核。",
             )
         )
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
-            stage="plan_fix_input",
-            headline="case.yaml 无法解析或未通过预检，需要修正输入",
-            next_action=_action(
-                "fix_case",
-                "修正 case.yaml 使预检通过",
-                message.splitlines()[0][:300],
-                command=_plan_command(case_path, study_dir),
-                manual=True,
+        return (
+            ctx.payload(
+                stage="plan_fix_input",
+                headline="case.yaml 无法解析或未通过预检，需要修正输入",
+                next_action=_action(
+                    "fix_case",
+                    "修正 case.yaml 使预检通过",
+                    message.splitlines()[0][:300],
+                    command=_plan_command(ctx.case_path, ctx.study_dir),
+                    manual=True,
+                ),
             ),
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
+            None,
         )
 
-    details["plan"] = _plan_summary(preview)
-    warnings.extend(_plan_preview_issue_warnings(preview))
-    plan_next = preview.get("next_action")
-    ask_message = next(
-        (
-            str(item)
-            for item in (preview.get("blockers") or [])
-            if _MESH_ASK_TOKEN in str(item)
+    ctx.details["plan"] = _plan_summary(preview)
+    ctx.warnings.extend(_plan_preview_issue_warnings(preview))
+    return None, preview
+
+
+def _fix_input_payload(
+    ctx: _GuideContext, preview: dict[str, Any]
+) -> dict[str, Any] | None:
+    """预检 next_action == fix_input：汇总 blockers 并返回修复输入 payload。"""
+    if preview.get("next_action") != "fix_input":
+        return None
+    ctx.steps["case"] = "blocked"
+    ctx.steps["plan"] = "blocked"
+    for item in preview.get("blockers") or []:
+        text = str(item)
+        code = "mesh_decision" if _MESH_ASK_TOKEN in text else "plan_blocker"
+        ctx.blocking.append(
+            _block(
+                code,
+                text,
+                _CONFIRMATION_FIXES.get(
+                    code,
+                    f"按提示修正 case.yaml 后重跑 plan: {_command_text(_plan_command(ctx.case_path, ctx.study_dir))}",
+                ),
+            )
+        )
+    route_error = preview.get("route_error")
+    if route_error:
+        ctx.blocking.append(
+            _block(
+                "route_error",
+                f"route 判定失败: {route_error}",
+                "按错误修正 case.yaml 的 analysis_chain / 载荷 / 支撑配置。",
+            )
+        )
+    if not ctx.blocking:
+        ctx.blocking.append(
+            _block(
+                "plan_blocker",
+                "预检判定需要修改输入（fix_input）",
+                f"运行 {_command_text(_plan_command(ctx.case_path, ctx.study_dir))} 查看详情。",
+            )
+        )
+    first_message = ctx.blocking[0]["message"]
+    return ctx.payload(
+        stage="plan_fix_input",
+        headline="预检未通过：需要修正工况输入",
+        next_action=_action(
+            "fix_input",
+            "按预检阻塞项修正 case.yaml",
+            first_message[:300],
+            command=_plan_command(ctx.case_path, ctx.study_dir),
+            manual=True,
         ),
-        "mesh.decision=ask 待用户决策；请先询问用户网格方案（default / explicit / convergence）后修改 case.mesh",
     )
 
-    if plan_next == "fix_input":
-        steps["case"] = "blocked"
-        steps["plan"] = "blocked"
-        for item in preview.get("blockers") or []:
-            text = str(item)
-            code = "mesh_decision" if _MESH_ASK_TOKEN in text else "plan_blocker"
-            blocking.append(
-                _block(
-                    code,
-                    text,
-                    _CONFIRMATION_FIXES.get(code, f"按提示修正 case.yaml 后重跑 plan: {_command_text(_plan_command(case_path, study_dir))}"),
-                )
-            )
-        route_error = preview.get("route_error")
-        if route_error:
-            blocking.append(
-                _block(
-                    "route_error",
-                    f"route 判定失败: {route_error}",
-                    "按错误修正 case.yaml 的 analysis_chain / 载荷 / 支撑配置。",
-                )
-            )
-        if not blocking:
-            blocking.append(
-                _block(
-                    "plan_blocker",
-                    "预检判定需要修改输入（fix_input）",
-                    f"运行 {_command_text(_plan_command(case_path, study_dir))} 查看详情。",
-                )
-            )
-        first_message = blocking[0]["message"]
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
-            stage="plan_fix_input",
-            headline="预检未通过：需要修正工况输入",
-            next_action=_action(
-                "fix_input",
-                "按预检阻塞项修正 case.yaml",
-                first_message[:300],
-                command=_plan_command(case_path, study_dir),
-                manual=True,
-            ),
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
-        )
 
-    steps["case"] = "done"
-    steps["plan"] = "done"
-
-    # study_status / 最新 run（study 目标才可用）
+def _compute_study_status(
+    ctx: _GuideContext, study_data: dict[str, Any] | None
+) -> tuple[dict[str, Any] | None, str | None]:
+    """读取 study_status（异常降级为 warnings + 返回 status_error 供 fail-closed）。"""
     status_payload: dict[str, Any] | None = None
     status_error: str | None = None
-    if study_dir is not None and study_data is not None:
+    if ctx.study_dir is not None and study_data is not None:
         try:
-            status_payload = study_module.study_status(study_dir)
+            status_payload = study_module.study_status(ctx.study_dir)
         except Exception as exc:  # noqa: BLE001 - study_status 异常降级为警告
             status_error = f"{type(exc).__name__}: {exc}"
-            warnings.append(f"study_status 计算失败: {status_error}")
-        details["study_status"] = _study_status_summary(status_payload)
-    if status_error is not None and study_dir is not None:
-        # fail-closed：study_status 计算失败时无法判断过期/复核/采用状态，
-        # 不得落入 done（否则权限错误或内部异常会被误判为"流程齐备"）。
-        status_command = ["cae-auto", "study-status", str(study_dir)]
-        blocking.append(
-            _block(
-                "study_status_failed",
-                f"study_status 计算失败: {status_error}",
-                "先排查 study.json / 运行目录并运行 "
-                f"{_command_text(status_command)} 确认状态后重试 next。",
-            )
-        )
-        steps["run"] = "warning"
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
-            stage="study_status_unavailable",
-            headline="无法计算 study 状态：需先排查 status 错误（不做完成判定）",
-            next_action=_action(
-                "diagnose_study_status",
-                "排查 study_status 错误（只读）",
-                f"study_status 抛出异常: {status_error}",
-                command=status_command,
-                manual=True,
-            ),
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
-        )
-    status_runs = {
-        item.get("run_id"): item
-        for item in ((status_payload or {}).get("runs") or [])
-        if isinstance(item, dict) and isinstance(item.get("run_id"), str)
-    }
+            ctx.warnings.append(f"study_status 计算失败: {status_error}")
+        ctx.details["study_status"] = _study_status_summary(status_payload)
+    return status_payload, status_error
 
+
+def _study_status_unavailable_payload(
+    ctx: _GuideContext, status_error: str | None
+) -> dict[str, Any] | None:
+    """study_status 异常 → fail-closed，不做 done 判定。"""
+    if status_error is None or ctx.study_dir is None:
+        return None
+    status_command = ["cae-auto", "study-status", str(ctx.study_dir)]
+    ctx.blocking.append(
+        _block(
+            "study_status_failed",
+            f"study_status 计算失败: {status_error}",
+            "先排查 study.json / 运行目录并运行 "
+            f"{_command_text(status_command)} 确认状态后重试 next。",
+        )
+    )
+    ctx.steps["run"] = "warning"
+    return ctx.payload(
+        stage="study_status_unavailable",
+        headline="无法计算 study 状态：需先排查 status 错误（不做完成判定）",
+        next_action=_action(
+            "diagnose_study_status",
+            "排查 study_status 错误（只读）",
+            f"study_status 抛出异常: {status_error}",
+            command=status_command,
+            manual=True,
+        ),
+    )
+
+
+def _latest_run_state(
+    ctx: _GuideContext,
+    study_data: dict[str, Any] | None,
+    status_runs: dict[Any, dict[str, Any]],
+) -> tuple[dict[str, Any] | None, Path | None]:
+    """取 study.json 中最后一条非收敛档 run 的摘要与目录。"""
     raw_runs: list[dict[str, Any]] = []
     if isinstance(study_data, dict) and isinstance(study_data.get("runs"), list):
         raw_runs = [item for item in study_data["runs"] if isinstance(item, dict)]
@@ -697,42 +715,48 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
     chosen_run = (non_level or raw_runs)[-1] if (non_level or raw_runs) else None
     run_dir_path: Path | None = None
     latest_run: dict[str, Any] | None = None
-    if chosen_run is not None:
-        raw_dir = chosen_run.get("run_dir")
-        if isinstance(raw_dir, str) and raw_dir.strip():
-            candidate = Path(raw_dir)
-            if not candidate.is_absolute() and study_dir is not None:
-                candidate = study_dir / candidate
-            run_dir_path = candidate
-        run_id = chosen_run.get("run_id")
-        status_entry = status_runs.get(run_id) if isinstance(run_id, str) else None
-        latest_run = {
-            "run_id": run_id,
-            "kind": chosen_run.get("kind"),
-            "status": chosen_run.get("status"),
-            "run_dir": str(run_dir_path) if run_dir_path is not None else None,
-            "run_dir_exists": bool(run_dir_path is not None and run_dir_path.is_dir()),
-            "error": chosen_run.get("error"),
-            "next_step": chosen_run.get("next_step"),
-            "stale": bool(status_entry.get("stale")) if status_entry else None,
-            "result_current": (
-                bool(status_entry.get("result_current")) if status_entry else None
-            ),
-            "review_summary_exists": bool(
-                run_dir_path is not None
-                and (run_dir_path / "review_summary.json").is_file()
-            ),
-            "adoption_exists": bool(
-                run_dir_path is not None and (run_dir_path / "adoption.json").is_file()
-            ),
-        }
-        details["latest_run"] = latest_run
-        if run_dir_path is not None:
-            details["run_dir"] = str(run_dir_path)
-            details["review_summary_path"] = str(run_dir_path / "review_summary.json")
-            details["adoption_path"] = str(run_dir_path / "adoption.json")
+    if chosen_run is None:
+        return latest_run, run_dir_path
+    raw_dir = chosen_run.get("run_dir")
+    if isinstance(raw_dir, str) and raw_dir.strip():
+        candidate = Path(raw_dir)
+        if not candidate.is_absolute() and ctx.study_dir is not None:
+            candidate = ctx.study_dir / candidate
+        run_dir_path = candidate
+    run_id = chosen_run.get("run_id")
+    status_entry = status_runs.get(run_id) if isinstance(run_id, str) else None
+    latest_run = {
+        "run_id": run_id,
+        "kind": chosen_run.get("kind"),
+        "status": chosen_run.get("status"),
+        "run_dir": str(run_dir_path) if run_dir_path is not None else None,
+        "run_dir_exists": bool(run_dir_path is not None and run_dir_path.is_dir()),
+        "error": chosen_run.get("error"),
+        "next_step": chosen_run.get("next_step"),
+        "stale": bool(status_entry.get("stale")) if status_entry else None,
+        "result_current": (
+            bool(status_entry.get("result_current")) if status_entry else None
+        ),
+        "review_summary_exists": bool(
+            run_dir_path is not None
+            and (run_dir_path / "review_summary.json").is_file()
+        ),
+        "adoption_exists": bool(
+            run_dir_path is not None and (run_dir_path / "adoption.json").is_file()
+        ),
+    }
+    ctx.details["latest_run"] = latest_run
+    if run_dir_path is not None:
+        ctx.details["run_dir"] = str(run_dir_path)
+        ctx.details["review_summary_path"] = str(run_dir_path / "review_summary.json")
+        ctx.details["adoption_path"] = str(run_dir_path / "adoption.json")
+    return latest_run, run_dir_path
 
-    # 5. case_unconfirmed：已有确认基线但当前 case 被改动且无成功运行
+
+def _case_unconfirmed_payload(
+    ctx: _GuideContext, status_payload: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """步骤 5：已有确认基线但当前 case 被改动且无成功运行。"""
     case_status = (status_payload or {}).get("case") if status_payload else None
     confirmed_sha = (
         case_status.get("confirmed_sha256") if isinstance(case_status, dict) else None
@@ -742,8 +766,8 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
         isinstance(item, dict) and item.get("status") == "succeeded"
         for item in ((status_payload or {}).get("runs") or [])
     )
-    if (
-        study_dir is not None
+    if not (
+        ctx.study_dir is not None
         and isinstance(confirmed_sha, str)
         and confirmed_sha.strip()
         and isinstance(actual_sha, str)
@@ -751,144 +775,147 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
         and confirmed_sha.strip().lower() != actual_sha.strip().lower()
         and not has_succeeded_run
     ):
-        steps["case"] = "warning"
-        confirm_cmd = ["cae-auto", "study-confirm-case", str(study_dir)]
-        blocking.append(
-            _block(
-                "case_unconfirmed",
-                "case.yaml 的 SHA-256 与 study 确认基线不一致（当前为未确认草稿）",
-                "若改动仅涉及载荷/网格且几何未变，运行 "
-                f"{_command_text(confirm_cmd)} 更新基线；否则继续修改 case.yaml 后重新 plan/run。",
-            )
+        return None
+    ctx.steps["case"] = "warning"
+    confirm_cmd = ["cae-auto", "study-confirm-case", str(ctx.study_dir)]
+    ctx.blocking.append(
+        _block(
+            "case_unconfirmed",
+            "case.yaml 的 SHA-256 与 study 确认基线不一致（当前为未确认草稿）",
+            "若改动仅涉及载荷/网格且几何未变，运行 "
+            f"{_command_text(confirm_cmd)} 更新基线；否则继续修改 case.yaml 后重新 plan/run。",
         )
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
-            stage="case_unconfirmed",
-            headline="case.yaml 已相对确认基线改动，需要重新确认基线",
-            next_action=_action(
-                "confirm_case",
-                "确认工况基线（study-confirm-case）",
-                "case.yaml 与 study 的 confirmed_sha256 不一致，且尚无成功的运行记录。",
-                command=confirm_cmd,
-                manual=False,
-            ),
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
-        )
+    )
+    return ctx.payload(
+        stage="case_unconfirmed",
+        headline="case.yaml 已相对确认基线改动，需要重新确认基线",
+        next_action=_action(
+            "confirm_case",
+            "确认工况基线（study-confirm-case）",
+            "case.yaml 与 study 的 confirmed_sha256 不一致，且尚无成功的运行记录。",
+            command=confirm_cmd,
+            manual=False,
+        ),
+    )
 
-    # 6. plan_confirm_required
-    if plan_next == "confirm_required":
-        confirmations = [str(item) for item in (preview.get("required_confirmations") or [])]
-        mesh_gate = preview.get("mesh_gate") if isinstance(preview.get("mesh_gate"), dict) else {}
-        mesh_pending = bool(mesh_gate.get("pending"))
-        if mesh_pending:
-            blocking.append(
-                _block(
-                    "mesh_decision",
-                    ask_message,
-                    _CONFIRMATION_FIXES["mesh_decision"],
-                )
-            )
-        for item in confirmations:
-            if item == "mesh_decision" and mesh_pending:
-                continue
-            blocking.append(
-                _block(
-                    "confirmation",
-                    f"需要用户显式确认: {item}",
-                    _CONFIRMATION_FIXES.get(item, "按预检提示显式确认后重跑 plan。"),
-                )
-            )
-        for item in preview.get("blockers") or []:
-            text = str(item)
-            if _MESH_ASK_TOKEN in text and mesh_pending:
-                continue
-            blocking.append(
-                _block(
-                    "plan_blocker",
-                    text,
-                    f"按提示修正后重跑 plan: {_command_text(_plan_command(case_path, study_dir))}",
-                )
-            )
-        needs_model_default_flag = "allow_model_default_material" in confirmations
-        if mesh_pending:
-            next_action = _action(
-                "decide_mesh",
-                "选择网格方案（mesh.decision=ask）",
+
+def _confirm_required_payload(
+    ctx: _GuideContext, preview: dict[str, Any], plan_next: Any, ask_message: str
+) -> dict[str, Any] | None:
+    """步骤 6：预检 next_action == confirm_required。"""
+    if plan_next != "confirm_required":
+        return None
+    confirmations = [str(item) for item in (preview.get("required_confirmations") or [])]
+    mesh_gate = preview.get("mesh_gate") if isinstance(preview.get("mesh_gate"), dict) else {}
+    mesh_pending = bool(mesh_gate.get("pending"))
+    if mesh_pending:
+        ctx.blocking.append(
+            _block(
+                "mesh_decision",
                 ask_message,
-                command=[],
-                manual=True,
+                _CONFIRMATION_FIXES["mesh_decision"],
             )
-            headline = "预检待用户决策：mesh.decision=ask 需要选择网格方案"
-        elif needs_model_default_flag:
-            command = _run_command(
-                preview,
-                case_path,
-                study_dir,
-                allow_model_default_material=True,
-            )
-            next_action = _action(
-                "confirm_and_run",
-                "显式确认后运行（--allow-model-default-material）",
-                "预检需要显式确认沿用模型默认材质。",
-                command=command,
-                manual=False,
-            )
-            headline = "预检待显式确认：需在运行命令中加 --allow-model-default-material"
-        else:
-            first = blocking[0]["message"] if blocking else "预检需要显式确认"
-            next_action = _action(
-                "confirm_required",
-                "按预检提示人工确认后再运行",
-                first[:300],
-                command=[],
-                manual=True,
-            )
-            headline = "预检待确认：需要人工确认后才能运行"
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
-            stage="plan_confirm_required",
-            headline=headline,
-            next_action=next_action,
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
         )
-
-    # 7. plan_run_convergence
-    if plan_next == "run_convergence":
-        command = _run_command(preview, case_path, study_dir)
-        blocking.append(
+    for item in confirmations:
+        if item == "mesh_decision" and mesh_pending:
+            continue
+        ctx.blocking.append(
             _block(
-                "run_pending",
-                "网格门 decision=convergence：需完成网格收敛研究（2-5 档网格）后才有可复核结果",
-                f"运行 {_command_text(command)}（--run-id 换成新 id）。",
+                "confirmation",
+                f"需要用户显式确认: {item}",
+                _CONFIRMATION_FIXES.get(item, "按预检提示显式确认后重跑 plan。"),
             )
         )
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
-            stage="plan_run_convergence",
-            headline="预检通过：网格门要求先做网格收敛研究",
-            next_action=_action(
-                "run_convergence",
-                "运行网格收敛研究（mesh-convergence）",
-                str(preview.get("next_action_label_zh") or "做收敛研究"),
-                command=command,
-                manual=False,
-            ),
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
+    for item in preview.get("blockers") or []:
+        text = str(item)
+        if _MESH_ASK_TOKEN in text and mesh_pending:
+            continue
+        ctx.blocking.append(
+            _block(
+                "plan_blocker",
+                text,
+                f"按提示修正后重跑 plan: {_command_text(_plan_command(ctx.case_path, ctx.study_dir))}",
+            )
         )
+    needs_model_default_flag = "allow_model_default_material" in confirmations
+    if mesh_pending:
+        next_action = _action(
+            "decide_mesh",
+            "选择网格方案（mesh.decision=ask）",
+            ask_message,
+            command=[],
+            manual=True,
+        )
+        headline = "预检待用户决策：mesh.decision=ask 需要选择网格方案"
+    elif needs_model_default_flag:
+        command = _run_command(
+            preview,
+            ctx.case_path,
+            ctx.study_dir,
+            allow_model_default_material=True,
+        )
+        next_action = _action(
+            "confirm_and_run",
+            "显式确认后运行（--allow-model-default-material）",
+            "预检需要显式确认沿用模型默认材质。",
+            command=command,
+            manual=False,
+        )
+        headline = "预检待显式确认：需在运行命令中加 --allow-model-default-material"
+    else:
+        first = ctx.blocking[0]["message"] if ctx.blocking else "预检需要显式确认"
+        next_action = _action(
+            "confirm_required",
+            "按预检提示人工确认后再运行",
+            first[:300],
+            command=[],
+            manual=True,
+        )
+        headline = "预检待确认：需要人工确认后才能运行"
+    return ctx.payload(
+        stage="plan_confirm_required",
+        headline=headline,
+        next_action=next_action,
+    )
 
-    # 8. run_once 分支：ready_to_run / review / adoption / stale / done
+
+def _run_convergence_payload(
+    ctx: _GuideContext, preview: dict[str, Any], plan_next: Any
+) -> dict[str, Any] | None:
+    """步骤 7：预检 next_action == run_convergence。"""
+    if plan_next != "run_convergence":
+        return None
+    command = _run_command(preview, ctx.case_path, ctx.study_dir)
+    ctx.blocking.append(
+        _block(
+            "run_pending",
+            "网格门 decision=convergence：需完成网格收敛研究（2-5 档网格）后才有可复核结果",
+            f"运行 {_command_text(command)}（--run-id 换成新 id）。",
+        )
+    )
+    return ctx.payload(
+        stage="plan_run_convergence",
+        headline="预检通过：网格门要求先做网格收敛研究",
+        next_action=_action(
+            "run_convergence",
+            "运行网格收敛研究（mesh-convergence）",
+            str(preview.get("next_action_label_zh") or "做收敛研究"),
+            command=command,
+            manual=False,
+        ),
+    )
+
+
+def _run_once_payload(
+    ctx: _GuideContext,
+    preview: dict[str, Any],
+    status_payload: dict[str, Any] | None,
+    status_runs: dict[Any, dict[str, Any]],
+    latest_run: dict[str, Any] | None,
+    run_dir_path: Path | None,
+) -> dict[str, Any]:
+    """步骤 8：ready_to_run / review / adoption / stale / done。"""
+
     def _retry_ready(
         *,
         headline: str,
@@ -900,12 +927,10 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
         fix: str,
         run_status: str,
     ) -> dict[str, Any]:
-        command = _run_command(preview, case_path, study_dir)
-        blocking.append(_block(code, message, fix))
-        steps["run"] = run_status
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
+        command = _run_command(preview, ctx.case_path, ctx.study_dir)
+        ctx.blocking.append(_block(code, message, fix))
+        ctx.steps["run"] = run_status
+        return ctx.payload(
             stage="ready_to_run",
             headline=headline,
             next_action=_action(
@@ -915,17 +940,13 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
                 command=command,
                 manual=False,
             ),
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
         )
 
     if latest_run is None:
-        command = _run_command(preview, case_path, study_dir)
+        command = _run_command(preview, ctx.case_path, ctx.study_dir)
         reason = (
             "目标为独立 case（无 study），运行结果不会登记到 study"
-            if study_dir is None
+            if ctx.study_dir is None
             else "尚未完成求解运行（study.json 无 run 记录）"
         )
         return _retry_ready(
@@ -956,9 +977,9 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
             run_status="blocked",
         )
 
-    steps["run"] = "done" if latest_run.get("result_current") is not False else "warning"
+    ctx.steps["run"] = "done" if latest_run.get("result_current") is not False else "warning"
     if latest_run.get("stale"):
-        warnings.append(
+        ctx.warnings.append(
             f"最新运行 {latest_run.get('run_id')} 相对当前输入已过期（diff: "
             f"{status_runs.get(str(latest_run.get('run_id')), {}).get('diff_from_current') or 'unknown'}）。"
         )
@@ -970,9 +991,9 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
         latest_run.get("review_summary_exists") and latest_run.get("adoption_exists")
     ):
         # 过期运行不能进入复核/采用：先重跑当前 case，否则会把旧输入的结论当成本次结果。
-        command = _run_command(preview, case_path, study_dir)
+        command = _run_command(preview, ctx.case_path, ctx.study_dir)
         diff_text = str(latest_diff or "unknown")
-        blocking.append(
+        ctx.blocking.append(
             _block(
                 "latest_run_stale",
                 f"最新运行 {latest_run.get('run_id')} 相对当前输入已过期（diff: {diff_text}）；"
@@ -981,9 +1002,7 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
                 "若当前 case 改动并非本意，先恢复/修正 case.yaml 再重新预检。",
             )
         )
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
+        return ctx.payload(
             stage="results_stale",
             headline="最新运行结果已过期：先重新运行，再做复核与采用",
             next_action=_action(
@@ -993,10 +1012,6 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
                 command=command,
                 manual=False,
             ),
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
         )
 
     if not latest_run.get("review_summary_exists"):
@@ -1011,17 +1026,15 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
                 fix="使用新的 --run-id 重新运行，并以新运行产物为准。",
                 run_status="blocked",
             )
-        steps["review"] = "todo"
-        blocking.append(
+        ctx.steps["review"] = "todo"
+        ctx.blocking.append(
             _block(
                 "review_missing",
                 f"最新运行 {latest_run.get('run_id')} 尚未生成 review_summary.json",
                 f"运行 cae-auto review-run {run_dir_path}。",
             )
         )
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
+        return ctx.payload(
             stage="run_needs_review",
             headline="运行已完成：下一步生成结果复核摘要（review-run）",
             next_action=_action(
@@ -1031,16 +1044,12 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
                 command=["cae-auto", "review-run", str(run_dir_path)],
                 manual=False,
             ),
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
         )
-    steps["review"] = "done"
+    ctx.steps["review"] = "done"
 
     if not latest_run.get("adoption_exists"):
-        steps["adoption"] = "todo"
-        blocking.append(
+        ctx.steps["adoption"] = "todo"
+        ctx.blocking.append(
             _block(
                 "adoption_missing",
                 f"最新运行 {latest_run.get('run_id')} 尚无 adoption.json（采用结论未记录）",
@@ -1049,9 +1058,7 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
                 "--reason <理由> --scope <适用范围> --operator <操作人> --reviewer <评审人>。",
             )
         )
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
+        return ctx.payload(
             stage="run_needs_adoption",
             headline="复核摘要已就绪：下一步由人工记录采用结论（record-adoption）",
             next_action=_action(
@@ -1075,19 +1082,15 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
                 ],
                 manual=True,
             ),
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
         )
-    steps["adoption"] = "done"
+    ctx.steps["adoption"] = "done"
 
     stale_reasons = list((status_payload or {}).get("stale_reasons") or [])
     latest_stale = bool(latest_run.get("stale")) or latest_run.get("result_current") is False
     if stale_reasons or latest_stale:
         reasons = stale_reasons or ["latest_run_stale"]
-        command = _run_command(preview, case_path, study_dir)
-        blocking.append(
+        command = _run_command(preview, ctx.case_path, ctx.study_dir)
+        ctx.blocking.append(
             _block(
                 "results_stale",
                 "已采用的结果相对当前输入已过期: " + ", ".join(reasons),
@@ -1097,10 +1100,8 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
         )
         status_next = (status_payload or {}).get("next_step")
         if isinstance(status_next, str) and status_next:
-            warnings.append(status_next)
-        return _payload(
-            study_dir=study_dir,
-            study_id=study_id,
+            ctx.warnings.append(status_next)
+        return ctx.payload(
             stage="results_stale",
             headline="结果已过期：需要更新产物并重新运行",
             next_action=_action(
@@ -1110,15 +1111,9 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
                 command=command,
                 manual=False,
             ),
-            blocking=blocking,
-            warnings=warnings,
-            steps=steps,
-            details=details,
         )
 
-    return _payload(
-        study_dir=study_dir,
-        study_id=study_id,
+    return ctx.payload(
         stage="done",
         headline="研究流程已齐备：盘点、工况、运行、复核与采用结论均完成且未过期",
         next_action=_action(
@@ -1129,10 +1124,76 @@ def build_next_payload(target: str | Path) -> dict[str, Any]:
             blocking=False,
             manual=False,
         ),
-        blocking=blocking,
-        warnings=warnings,
-        steps=steps,
-        details=details,
+    )
+
+
+def build_next_payload(target: str | Path) -> dict[str, Any]:
+    """返回离线向导输出（纯函数式只读；不修改任何文件）。"""
+    study_dir, case_path, inventory_path = _resolve_targets(target)
+    ctx = _GuideContext(
+        study_dir=study_dir,
+        case_path=case_path,
+        inventory_path=inventory_path,
+        target=target,
+    )
+
+    early, study_data = _stage_pre_plan(ctx)
+    if early is not None:
+        return early
+
+    early, preview = _preview_plan(ctx)
+    if early is not None:
+        return early
+    assert preview is not None
+
+    early = _fix_input_payload(ctx, preview)
+    if early is not None:
+        return early
+
+    ctx.steps["case"] = "done"
+    ctx.steps["plan"] = "done"
+
+    status_payload, status_error = _compute_study_status(ctx, study_data)
+    early = _study_status_unavailable_payload(ctx, status_error)
+    if early is not None:
+        return early
+
+    status_runs = {
+        item.get("run_id"): item
+        for item in ((status_payload or {}).get("runs") or [])
+        if isinstance(item, dict) and isinstance(item.get("run_id"), str)
+    }
+    latest_run, run_dir_path = _latest_run_state(ctx, study_data, status_runs)
+
+    early = _case_unconfirmed_payload(ctx, status_payload)
+    if early is not None:
+        return early
+
+    plan_next = preview.get("next_action")
+    ask_message = next(
+        (
+            str(item)
+            for item in (preview.get("blockers") or [])
+            if _MESH_ASK_TOKEN in str(item)
+        ),
+        "mesh.decision=ask 待用户决策；请先询问用户网格方案（default / explicit / convergence）后修改 case.mesh",
+    )
+
+    early = _confirm_required_payload(ctx, preview, plan_next, ask_message)
+    if early is not None:
+        return early
+
+    early = _run_convergence_payload(ctx, preview, plan_next)
+    if early is not None:
+        return early
+
+    return _run_once_payload(
+        ctx,
+        preview,
+        status_payload,
+        status_runs,
+        latest_run,
+        run_dir_path,
     )
 
 

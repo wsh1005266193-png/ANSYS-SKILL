@@ -21,6 +21,13 @@ def is_finite_number(value: object) -> bool:
     )
 
 
+def finite_float(value: object) -> float | None:
+    """有限数值转 float；非数值 / bool / 非有限返回 None。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
 def is_int(value: object) -> bool:
     """判断 value 是否为 int（显式排除 bool）。"""
     return isinstance(value, int) and not isinstance(value, bool)

@@ -11,6 +11,8 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping, Sequence
 
+from cae_auto._utils import finite_float as _finite
+
 EPS_ZERO_REL = 1e-12
 RHO_TOL = 1e-9
 P_MAX = 50.0
@@ -42,13 +44,6 @@ def _order_result(
         "rho": rho,
         "iterations": iterations,
     }
-
-
-def _finite(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    number = float(value)
-    return number if math.isfinite(number) else None
 
 
 def effective_refinement_ratio(n_coarse: Any, n_fine: Any, dimension: int = 3) -> float | None:

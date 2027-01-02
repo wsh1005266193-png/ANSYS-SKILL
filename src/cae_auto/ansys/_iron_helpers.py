@@ -171,11 +171,23 @@ def parse_quantity_string(text: str) -> tuple[float, str]:
     return value, match.group(2).strip()
 
 
+def heat_generation_w_m3(
+    body_heat_power_W: float | None, body_volume_m3: float | None
+) -> float | None:
+    """单位体积发热率；功率为空返回 None，体积缺失按既有约定断言失败。"""
+    if body_heat_power_W is None:
+        return None
+    assert body_volume_m3 is not None
+    return float(body_heat_power_W) / float(body_volume_m3)
+
+
+
 # 直接暴露共享的数值校验，供旧模块 re-export。
 __all__ = [
     "check_face_ids",
     "check_ids",
     "check_int_ids",
+    "heat_generation_w_m3",
     "history_lists",
     "history_tuple",
     "iron_number",

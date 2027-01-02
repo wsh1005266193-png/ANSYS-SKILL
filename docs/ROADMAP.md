@@ -5,7 +5,7 @@
 
 ## 0. 现状基线
 
-- **离线（2027-01-01 分支 `auto/self-iter-20270101` 最终快照；2027-01-02 独立评审修复后）**：Core `pytest tests/unit -q` 4269 passed / 1 skipped；UI `vitest` 264 passed、`cargo test` 56 passed、`tsc --noEmit` 通过。
+- **离线（2027-01-01 分支 `auto/self-iter-20270101` 最终快照；2027-01-02 独立评审修复后）**：Core `pytest tests/unit -q` 4269 passed / 1 skipped；UI `vitest` 264 passed、`cargo test` 57 passed、`tsc --noEmit` 通过。
 - **真机（2027-01-01，HEAD `e7a139b`）**：`release_check` 默认 20 条 flow **20/20 passed**（v252，矩阵 `evidence/selfiter3_final_20270101/release_matrix/verified_matrix_2027-01-01_233420.json`，已登记 `docs/VERIFIED_MATRIX.md`）。
 - **2026-12-27 基线（历史）**：Core 4057 passed / 1 skipped；UI 102 passed、cargo 44 passed。当时真机全量最后一次通过为 v1.3.1（2026-12-24），v1.3.9 零真机记录已被 2027-01-01 的 20/20 覆盖。
 - **链目录**：20 条链，17 条 `supported`，3 条 `planned`（均为热应力，见 §2）；`shared_model` 支持 4 种类型。

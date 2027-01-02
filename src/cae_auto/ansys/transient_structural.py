@@ -63,7 +63,7 @@ from ._iron_helpers import (
 )
 from .mechanical_static import SingleMaterialOverride
 from .mesh_script import MeshOptions, render_mesh_block
-from .templates.template_engine import expand_snippets
+from .templates.template_engine import expand_snippets, render_readback_script
 
 METHOD_MSUP = "msup"
 METHOD_DIRECT = "direct"
@@ -1207,12 +1207,4 @@ def render_transient_structural_setup(
 
 def render_transient_structural_readback() -> str:
     """Render the ASCII IronPython 2.7 readback script."""
-
-    script = expand_snippets(_READBACK_TEMPLATE)
-    leftover = sorted(set(re.findall(r"@[A-Z0-9_]+@", script)))
-    unexpected = [token for token in leftover if token != "@ROUND_DIR@"]
-    if unexpected:
-        raise RuntimeError(f"生成的 Mechanical readback 含未替换占位符: {unexpected!r}")
-    if not script.isascii():
-        raise RuntimeError("生成的 Mechanical readback 不是 ASCII")
-    return script
+    return render_readback_script(_READBACK_TEMPLATE)

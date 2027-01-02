@@ -17,6 +17,12 @@ All notable versions of `ANSYS-SKILL` / `cae_auto`.
 - `engineering_checks`：`modal.mass_participation` 在 RV/SRS 家族中改为仅在 `metrics` 出现有效质量读回键（`modal_effective_mass_ratios` / `modal_effective_mass_ratio_*`）时才追加检查——当前 solver 无该读回生产者，原无条件接入会让所有 RV/SRS 永久 `unverified` 并阻断 `accepted_for_engineering`；check 函数自身缺证据时仍 fail-closed（`unverified` / `blocks_adoption=True`），待读回生产者落地自动生效。
 - 验证：`pytest -q tests/unit` **4269 passed / 1 skipped**（+8 回归测试）；`python scripts/audit_docs.py` exit 0；构造临时副本 `build_wheel` 确认 56 个 `*.py.tmpl` 已入 wheel。
 
+### Changed — 结构治理（2027-01-02）
+
+- `guide.build_next_payload` 拆分为 `_GuideContext` + 阶段函数（`_stage_pre_plan` / `_preview_plan` / `_fix_input_payload` / `_compute_study_status` / `_study_status_unavailable_payload` / `_latest_run_state` / `_case_unconfirmed_payload` / `_confirm_required_payload` / `_run_convergence_payload` / `_run_once_payload`）；行为不变（27 条 guide 单测通过），该函数退出热点榜。
+- 重复实现抽取：`heat_generation_W_m3` 4 份属性 → `_iron_helpers.heat_generation_w_m3`；3 份 `render_*_readback` → `template_engine.render_readback_script`；2 份 thermal journal 渲染 → `template_engine.render_thermal_chain_journal`（保留各模块 `ascii_message` 差异）；`gci._finite` / `quality._valid_number` → `_utils.finite_float`。架构审计重复组 5 组 / 9 份 → **1 组 / 2 份**（剩余为 benchmark 夹具）。
+- 依赖：新增叶子模块 `cae_auto/route_ids.py`（`IMPLEMENTED_ROUTES`）供 `capability._implemented_routes` 使用，`route_registry` 导入时校验与 `ROUTE_REGISTRY` 一致；原 11 模块条件导入环解除（审计直接/条件强连通组均为 0，评分 69 → 83）。
+
 ### Fixed — 真机启动根因（2027-01-01 第三轮，实测）
 
 - **修复 v1.3.10 引入的真机回归阻断**：`workbench_batch_launch()` 曾额外注入 `ANS_CLR_HOST=Mono` / `ANSYS_USE_QT=1` / `KMP_WARNINGS=0`，其中 `ANS_CLR_HOST=Mono` 在装有 .NET Framework 4.7.2 的本机上强制 Workbench 框架走 Mono，导致 Mechanical 编辑器 IPC 回连 `Invalid port number 0`（`Ans.IPC.Remoting`）→ 全部 flow 卡在 `target.Update()`。现与官方 `runwb2.bat` 环境完全一致并主动清除外壳残留 `ANS_CLR_HOST`；**直启 `AnsysFW.exe` + `CREATE_NO_WINDOW` 防黑窗保持不变**；`verification.py` 另修 setup-only 初始回读误判 fatal（含回归测试）（A/B 10 轮实证：`evidence/diag_ab_20270101/diag_report.md`；修复后 `static_bolts` 110.5s、`static_modal_harmonic` 112.8s 真机通过）。`test_runtime.py` 新增防回归断言。

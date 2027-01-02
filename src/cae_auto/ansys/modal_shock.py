@@ -39,7 +39,7 @@ from .modal_random import (
 )
 from .mechanical_static import SingleMaterialOverride
 from .mesh_script import MeshOptions, render_mesh_block
-from .templates.template_engine import expand_snippets
+from .templates.template_engine import expand_snippets, render_readback_script
 from .runtime import SolverLease, workbench_batch_launch, workbench_executable
 from .workbench_batch import WorkbenchBatchResult, render_unit_sync_script
 from .run_staging import write_runner_scripts
@@ -1090,15 +1090,7 @@ def render_modal_shock_setup(
 
 def render_modal_shock_readback() -> str:
     """Render the ASCII IronPython 2.7 readback script."""
-
-    script = expand_snippets(_READBACK_TEMPLATE)
-    leftover = sorted(set(re.findall(r"@[A-Z0-9_]+@", script)))
-    unexpected = [token for token in leftover if token != "@ROUND_DIR@"]
-    if unexpected:
-        raise RuntimeError(f"生成的 Mechanical readback 含未替换占位符: {unexpected!r}")
-    if not script.isascii():
-        raise RuntimeError("生成的 Mechanical readback 不是 ASCII")
-    return script
+    return render_readback_script(_READBACK_TEMPLATE)
 
 
 _JOURNAL_TEMPLATE = r'''# CAE-AUTO Workbench journal: Modal -> Response Spectrum linked systems. ASCII only.

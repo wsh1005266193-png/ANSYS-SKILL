@@ -46,9 +46,9 @@ def _implemented_routes() -> frozenset[str]:
     global _IMPLEMENTED_ROUTE_CACHE
     if _IMPLEMENTED_ROUTE_CACHE is None:
         try:
-            from cae_auto.route_registry import registered_routes
+            from cae_auto.route_ids import IMPLEMENTED_ROUTES
 
-            _IMPLEMENTED_ROUTE_CACHE = frozenset(registered_routes())
+            _IMPLEMENTED_ROUTE_CACHE = frozenset(IMPLEMENTED_ROUTES)
         except Exception:
             _IMPLEMENTED_ROUTE_CACHE = frozenset()
     return _IMPLEMENTED_ROUTE_CACHE

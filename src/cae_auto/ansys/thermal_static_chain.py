@@ -45,6 +45,7 @@ from ._iron_helpers import (
     check_int_ids as _check_int_ids,
     is_finite_number as _finite,
 )
+from ._iron_helpers import heat_generation_w_m3 as _heat_generation_w_m3
 from .mechanical_static_loads import ForceLoad, GravityLoad, PressureLoad
 from .mesh_script import MeshOptions, render_mesh_block
 from .templates.template_engine import render_with_snippets
@@ -126,10 +127,7 @@ class ThermalStaticChainSetup:
 
     @property
     def heat_generation_W_m3(self) -> float | None:
-        if self.body_heat_power_W is None:
-            return None
-        assert self.body_volume_m3 is not None
-        return float(self.body_heat_power_W) / float(self.body_volume_m3)
+        return _heat_generation_w_m3(self.body_heat_power_W, self.body_volume_m3)
 
     def validate(self) -> None:
         _check_int_ids("active_body_indices", tuple(self.active_body_indices), allow_empty=False)
